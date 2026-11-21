@@ -2321,8 +2321,8 @@ YYYY-MM-DD | no --noconfirm for pacman
            | retried whole — its own full step, so pacman is `-Syu` again,
            | never a partial upgrade. A failure `ignore_failures` names is
            | not narrowed to (#23 says it is not worth stopping for). The
-           | CLI has no retry: `paclens update` has no per-source flag, and
-           | one more is not needed to rerun a tool by hand.
+           | CLI needs nothing new: `paclens update --source <id>` already
+           | reruns one source.
 
 ```
 
