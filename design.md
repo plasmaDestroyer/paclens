@@ -2345,11 +2345,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | `--check` does not use the `[sources]` settings, so it checks
            | against the last cached scan's sources; with no cache it
            | prints `?` without checking ids — it has nothing to check
-           | them against. With pacman left out, its repo-architecture and
-           | mirror warnings go too: they say nothing about the sources
-           | asked for. A source that is listed but cannot be checked
-           | (cargo without cargo-update) makes `--check` a floor, `0+`
-           | exit 2, never `0`. The TUI takes no flag: space is the toggle
+           | them against. With pacman left out, its repo-architecture,
+           | mirror and outranked-repo warnings go too: they say nothing
+           | about the sources asked for. Packages stay, so the reboot
+           | check still sees the kernel. A source that cannot be checked
+           | (cargo without cargo-update) but has packages installed makes
+           | `--check` a floor, `0+` exit 2, never `0`; with nothing
+           | installed from it, nothing is unknown. The TUI takes no flag: space is the toggle
            | there.
 
 ```

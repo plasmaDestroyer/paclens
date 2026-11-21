@@ -313,15 +313,14 @@ fn the_filter_reaches_the_plan_the_status_table_and_check() {
             out.status.code(),
         )
     };
-    // No AUR helper in the sandbox: aur is unchecked, so the full count is a
-    // floor, as the status headline says ("aur unchecked").
+    // No AUR helper in the sandbox, but no AUR package either: nothing is
+    // unknown, so the count is an answer.
     assert_eq!(
         check(&[]),
-        ("1+".to_string(), Some(2)),
+        ("1".to_string(), Some(1)),
         "cache kept the full scan"
     );
-    assert_eq!(check(&["--disable", "aur"]), ("1".to_string(), Some(1)));
-    assert_eq!(check(&["--disable", "pacman"]), ("0+".to_string(), Some(2)));
+    assert_eq!(check(&["--disable", "pacman"]), ("0".to_string(), Some(0)));
     assert_eq!(check(&["--only", "pacman"]), ("1".to_string(), Some(1)));
     let bad = run_faked(&home, &["status", "--check", "--only", "bogus"]);
     assert_eq!(bad.status.code(), Some(2));

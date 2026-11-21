@@ -73,11 +73,13 @@ fn check_line(scan: Option<&ScanResult>) -> (String, u8) {
     };
     let total = scan.updates.len();
     // A count with an unchecked source in it is a floor, not an answer.
-    if scan
-        .sources
-        .iter()
-        .any(|s| s.updates_unknown() || (s.available && s.last_scanned.is_none()))
-    {
+    if scan.sources.iter().any(|s| {
+        // Listed but uncheckable counts only when something is installed:
+        // an empty inventory has nothing whose state is unknown.
+        let uncheckable = s.updates_unknown()
+            && (s.scan_error.is_some() || scan.packages.iter().any(|p| p.source_id == s.id));
+        uncheckable || (s.available && s.last_scanned.is_none())
+    }) {
         return (format!("{total}+"), 2);
     }
     // A cached index is a floor too, but what it found is pending (#17).
@@ -431,6 +433,10 @@ mod tests {
         }
         assert_eq!(check_line(Some(&scan)), ("0".to_string(), 0));
         scan.sources[0].available = false;
+        // Nothing installed from it: nothing is unknown.
+        assert_eq!(check_line(Some(&scan)), ("0".to_string(), 0));
+        let id = scan.sources[0].id.clone();
+        scan.packages.push(pkg("foo", id));
         assert_eq!(check_line(Some(&scan)), ("0+".to_string(), 2));
     }
 
@@ -447,8 +453,14 @@ mod tests {
         let mut kept = scan.clone();
         filter(&["pacman"], &[]).narrow(&mut kept).unwrap();
         assert!(crate::analyzer::outranked::arch_summary(&kept).is_some());
+        let mut linux = pkg("linux", SourceId::pacman());
+        linux.repo_version = Some(("core".to_string(), "9-1".to_string()));
+        scan.packages.push(linux);
         filter(&["flatpak"], &[]).narrow(&mut scan).unwrap();
+        assert!(scan.packages.iter().all(|p| p.repo_version.is_none()));
         assert!(crate::analyzer::outranked::arch_summary(&scan).is_none());
+        // The reboot check still sees the installed kernel.
+        assert!(scan.packages.iter().any(|p| p.name == "linux"));
     }
 
     /// `--disable` a failing source and the count is an answer again; the
