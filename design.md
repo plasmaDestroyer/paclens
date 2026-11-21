@@ -2342,10 +2342,15 @@ YYYY-MM-DD | no --noconfirm for pacman
            | line above still works. Ids are checked against the sources
            | the scan has, as `--source` was: a config-disabled source is
            | unknown, and a typo errors instead of filtering nothing.
-           | `--check` reads no config, so it checks against the last
-           | cached scan's sources; with no cache it prints `?` without
-           | checking ids — it has nothing to check them against. The TUI takes no flag:
-           | space is the toggle there.
+           | `--check` does not use the `[sources]` settings, so it checks
+           | against the last cached scan's sources; with no cache it
+           | prints `?` without checking ids — it has nothing to check
+           | them against. With pacman left out, its repo-architecture and
+           | mirror warnings go too: they say nothing about the sources
+           | asked for. A source that is listed but cannot be checked
+           | (cargo without cargo-update) makes `--check` a floor, `0+`
+           | exit 2, never `0`. The TUI takes no flag: space is the toggle
+           | there.
 
 ```
 

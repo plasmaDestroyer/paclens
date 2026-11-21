@@ -53,6 +53,13 @@ impl SourceFilter {
         self.check(&known)?;
         scan.sources.retain(|s| self.allows(&s.id));
         scan.updates.retain(|u| self.allows(&u.source_id));
+        scan.packages.retain(|p| self.allows(&p.source_id));
+        // Repo architecture and mirror freshness are about pacman's repos:
+        // with pacman left out they say nothing about what was asked for.
+        if !self.allows(&SourceId::pacman()) {
+            scan.repo_arch = Default::default();
+            scan.mirror = None;
+        }
         Ok(())
     }
 }

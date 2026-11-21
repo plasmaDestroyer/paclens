@@ -76,7 +76,7 @@ fn check_line(scan: Option<&ScanResult>) -> (String, u8) {
     if scan
         .sources
         .iter()
-        .any(|s| s.scan_error.is_some() || (s.available && s.last_scanned.is_none()))
+        .any(|s| s.updates_unknown() || (s.available && s.last_scanned.is_none()))
     {
         return (format!("{total}+"), 2);
     }
@@ -419,6 +419,36 @@ mod tests {
             only: only.iter().map(|s| s.to_string()).collect(),
             disable: disable.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    /// A source listed but not checkable (cargo without cargo-update) is a
+    /// floor, never "up to date" — `--only cargo` must not print `0` (#30).
+    #[test]
+    fn an_inventory_only_source_makes_the_count_a_floor() {
+        let mut scan = scan_with(Vec::new(), Vec::new(), true);
+        for s in scan.sources.iter_mut() {
+            s.last_scanned = Some(Utc::now());
+        }
+        assert_eq!(check_line(Some(&scan)), ("0".to_string(), 0));
+        scan.sources[0].available = false;
+        assert_eq!(check_line(Some(&scan)), ("0+".to_string(), 2));
+    }
+
+    /// pacman's repo warnings go with pacman: `--only flatpak` must not say
+    /// "updates will fail" over a pacman repo (#30).
+    #[test]
+    fn leaving_pacman_out_drops_its_repo_warnings() {
+        let mut scan = scan_with(Vec::new(), Vec::new(), true);
+        scan.repo_arch = crate::providers::pacman::RepoArch {
+            accepted: vec!["x86_64".to_string()],
+            served: vec![("core".to_string(), "aarch64".to_string())],
+        };
+        assert!(crate::analyzer::outranked::arch_summary(&scan).is_some());
+        let mut kept = scan.clone();
+        filter(&["pacman"], &[]).narrow(&mut kept).unwrap();
+        assert!(crate::analyzer::outranked::arch_summary(&kept).is_some());
+        filter(&["flatpak"], &[]).narrow(&mut scan).unwrap();
+        assert!(crate::analyzer::outranked::arch_summary(&scan).is_none());
     }
 
     /// `--disable` a failing source and the count is an answer again; the
