@@ -2330,6 +2330,22 @@ YYYY-MM-DD | no --noconfirm for pacman
            | CLI needs nothing new: `paclens update --source <id>` already
            | reruns one source.
 
+2026-11-21 | `--only` / `--disable`: the toggles, on the CLI (#30)
+           | `update`, `status` and `status --check` take `--only a,b` or
+           | `--disable c` (clap refuses both at once). They narrow what
+           | the command looks at — the plan's steps, the status rows and
+           | the counts — never what a step does: pacman stays `-Syu`, so
+           | §3 holds. `--disable pacman` leaving `paru -Sua` in is the
+           | same plan the dashboard's space and `--source aur` already
+           | made; the helper syncs nothing. `--source` is now `--only`'s
+           | old name rather than a second mechanism, so the #22 rerun
+           | line above still works. Ids are checked against the sources
+           | the scan has, as `--source` was: a config-disabled source is
+           | unknown, and a typo errors instead of filtering nothing.
+           | `--check` with no cache prints `?` without checking ids — it
+           | has nothing to check them against. The TUI takes no flag:
+           | space is the toggle there.
+
 ```
 
 ---
