@@ -1231,7 +1231,9 @@ impl App {
             .into_iter()
             .map(|s| s.source_id)
             .collect();
-        let offer = !self.retry.is_empty()
+        // While a run is behind the dashboard, `u` shows it instead.
+        let offer = self.exec.is_none()
+            && !self.retry.is_empty()
             && plan.iter().all(|id| self.retry.contains(id))
             && self.retry.iter().all(|id| plan.contains(id));
         let outcome = match offer {
@@ -2193,6 +2195,19 @@ mod tests {
         assert!(app.is_enabled(&SourceId::pacman()), "plan left alone");
         let (outcome, _) = app.last_run().expect("outcome kept");
         assert!(!outcome.contains("retries"), "{outcome}");
+    }
+
+    #[test]
+    fn a_hidden_run_drops_the_retry_offer() {
+        let mut app = app();
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
+        app.start_exec(24, 80, ExecKind::Update);
+        app.hide_exec();
+        let (outcome, _) = app.last_run().expect("outcome kept");
+        assert!(
+            !outcome.contains("retries"),
+            "u shows the console now: {outcome}"
+        );
     }
 
     #[test]
