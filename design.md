@@ -2342,8 +2342,9 @@ YYYY-MM-DD | no --noconfirm for pacman
            | line above still works. Ids are checked against the sources
            | the scan has, as `--source` was: a config-disabled source is
            | unknown, and a typo errors instead of filtering nothing.
-           | `--check` with no cache prints `?` without checking ids — it
-           | has nothing to check them against. The TUI takes no flag:
+           | `--check` reads no config, so it checks against the last
+           | cached scan's sources; with no cache it prints `?` without
+           | checking ids — it has nothing to check them against. The TUI takes no flag:
            | space is the toggle there.
 
 ```
