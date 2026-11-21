@@ -230,6 +230,102 @@ fn only_and_disable_together_are_refused_before_anything_runs() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Run with PATH holding only fake tools: pacman and flatpak that print
+/// nothing, and a checkupdates that reports one pacman update. Hermetic —
+/// no real package manager is reachable, so nothing can run for real.
+fn run_faked(home: &Path, args: &[&str]) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).expect("fake bin dir");
+    for (name, body) in [
+        ("pacman", ""),
+        ("flatpak", ""),
+        ("sudo", ""),
+        ("checkupdates", "echo 'foo 1-1 -> 2-1'\n"),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}exit 0\n")).expect("fake tool");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake tool");
+    }
+    Command::new(BIN)
+        .args(["--no-color"])
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", &bin)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .output()
+        .expect("run paclens")
+}
+
+#[test]
+fn the_filter_reaches_the_plan_the_status_table_and_check() {
+    let home = sandbox("filter-faked");
+    let text = |out: std::process::Output| String::from_utf8_lossy(&out.stdout).into_owned();
+
+    let all = text(run_faked(&home, &["update", "--dry-run"]));
+    assert!(
+        all.contains("pacman -Syu") && all.contains("flatpak update"),
+        "{all}"
+    );
+    let off = text(run_faked(
+        &home,
+        &["update", "--dry-run", "--disable", "pacman"],
+    ));
+    assert!(
+        !off.contains("pacman -Syu") && off.contains("flatpak update"),
+        "{off}"
+    );
+    let only = text(run_faked(
+        &home,
+        &["update", "--dry-run", "--only", "pacman"],
+    ));
+    assert!(
+        only.contains("pacman -Syu") && !only.contains("flatpak update"),
+        "{only}"
+    );
+
+    // The first status scans the fakes and writes the cache; the narrowed
+    // one reads it, drops pacman's row and update, and must not write back.
+    let full = text(run_faked(&home, &["status"]));
+    assert!(full.contains("1 update"), "{full}");
+    let narrowed = text(run_faked(&home, &["status", "--disable", "pacman"]));
+    assert!(
+        !narrowed
+            .lines()
+            .any(|l| l.trim_start().starts_with("pacman ")),
+        "{narrowed}"
+    );
+    assert!(
+        narrowed
+            .lines()
+            .any(|l| l.trim_start().starts_with("flatpak "))
+    );
+    assert!(!narrowed.contains("1 update"), "{narrowed}");
+
+    let check = |args: &[&str]| {
+        let out = run_faked(&home, &[&["status", "--check"][..], args].concat());
+        (
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            out.status.code(),
+        )
+    };
+    assert_eq!(
+        check(&[]),
+        ("1".to_string(), Some(1)),
+        "cache kept the full scan"
+    );
+    assert_eq!(check(&["--disable", "pacman"]), ("0".to_string(), Some(0)));
+    assert_eq!(check(&["--only", "pacman"]), ("1".to_string(), Some(1)));
+    let bad = run_faked(&home, &["status", "--check", "--only", "bogus"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown source \"bogus\""));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn check_without_a_cache_is_unknown_whatever_the_filter() {
     let home = sandbox("filter-check-nocache");
