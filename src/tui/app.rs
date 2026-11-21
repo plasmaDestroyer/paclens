@@ -240,6 +240,9 @@ pub struct App {
     exec_hidden: bool,
     /// The last update's outcome line, and whether it failed (#21).
     last_run: Option<(String, bool)>,
+    /// The sources whose step failed (not ignored) in the last run: the plan
+    /// stays narrowed to them, across rescans, until the next run (#22).
+    retry: Vec<SourceId>,
     /// Inline execution console overlay (any screen).
     exec: Option<ExecView>,
     /// Dashboard: which pane has focus (←/→ or h/l switches).
@@ -410,6 +413,7 @@ impl App {
             help: false,
             exec_hidden: false,
             last_run: None,
+            retry: Vec::new(),
             exec: None,
             dash_focus: DashPane::Sources,
             updates_scroll: 0,
@@ -546,6 +550,7 @@ impl App {
             (n, Some(i)) => Some(i.min(n - 1)),
         };
         self.enabled = default_toggles(&self.scan);
+        self.narrow_to_retry();
         self.scanning = false;
         self.carried.clear();
         self.scan_started = None;
@@ -1180,6 +1185,27 @@ impl App {
                 false => s.label.clone(),
             })
             .collect();
+        // ponytail: retry is the plan narrowed, not a key — `u` stays the
+        // only key that runs anything (design §13, 2026-11-21 #22).
+        self.retry.clear();
+        for s in &report.steps {
+            let failed = matches!(s.status, crate::executor::StepStatus::Failed { .. });
+            if failed && !update.ignores(&s.source_id) && !self.retry.contains(&s.source_id) {
+                self.retry.push(s.source_id.clone());
+            }
+        }
+        self.narrow_to_retry();
+        let retry = match self.retry.is_empty() {
+            true => String::new(),
+            false => format!(
+                " · u retries {}",
+                self.retry
+                    .iter()
+                    .map(|id| id.0.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
         let executed = report.executed();
         self.last_run = Some(if executed == 0 {
             ("cancelled — nothing ran".to_string(), false)
@@ -1187,10 +1213,21 @@ impl App {
             (format!("{executed} ok"), false)
         } else {
             (
-                format!("{} failed · L for the log", failed.join(", ")),
+                format!("{} failed{retry} · L for the log", failed.join(", ")),
                 report.fatal(|id| update.ignores(id)) > 0,
             )
         });
+    }
+
+    /// After a run with failures, only the failed sources stay on.
+    fn narrow_to_retry(&mut self) {
+        if self.retry.is_empty() {
+            return;
+        }
+        for s in &self.scan.sources {
+            self.enabled
+                .insert(s.id.clone(), self.retry.contains(&s.id));
+        }
     }
 
     /// The last update's outcome, and whether anything in it failed.
@@ -2068,6 +2105,87 @@ mod tests {
         let (outcome, failed) = app.last_run().expect("outcome kept");
         assert!(!failed, "an ignored failure must not turn the outcome red");
         assert!(outcome.contains("flatpak (ignored) failed"), "{outcome}");
+    }
+
+    fn failed_on(ids: &[SourceId]) -> ExecutionReport {
+        use crate::executor::{StepReport, StepStatus};
+        let step = |id: &SourceId, failed: bool| StepReport {
+            label: id.0.clone(),
+            source_id: id.clone(),
+            targets: 0,
+            status: match failed {
+                true => StepStatus::Failed {
+                    detail: "exit 1".to_string(),
+                },
+                false => StepStatus::Succeeded,
+            },
+        };
+        ExecutionReport {
+            steps: [SourceId::pacman(), SourceId::flatpak()]
+                .iter()
+                .map(|id| step(id, ids.contains(id)))
+                .collect(),
+            log_path: std::path::PathBuf::from("/tmp/x.log"),
+        }
+    }
+
+    #[test]
+    fn a_failed_source_narrows_the_plan_to_itself() {
+        let mut app = app();
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
+        assert!(app.is_enabled(&SourceId::flatpak()));
+        assert!(!app.is_enabled(&SourceId::pacman()), "pacman ran fine");
+        let (outcome, _) = app.last_run().expect("outcome kept");
+        assert!(outcome.contains("u retries flatpak"), "{outcome}");
+        let plan = app.update_plan();
+        assert!(
+            plan.steps
+                .iter()
+                .all(|s| s.source_id == SourceId::flatpak())
+        );
+        assert!(!plan.is_empty());
+    }
+
+    #[test]
+    fn the_narrowed_plan_survives_the_rescan_after_the_run() {
+        let mut app = app();
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
+        app.replace_scan(scan_with_sources(three_sources()));
+        assert!(!app.is_enabled(&SourceId::pacman()));
+        assert!(app.is_enabled(&SourceId::flatpak()));
+    }
+
+    #[test]
+    fn a_clean_run_gives_the_whole_plan_back_on_rescan() {
+        let mut app = app();
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
+        app.finish_update(&failed_on(&[]), &Default::default());
+        let (outcome, _) = app.last_run().expect("outcome kept");
+        assert!(!outcome.contains("retries"), "{outcome}");
+        app.replace_scan(scan_with_sources(three_sources()));
+        assert!(app.is_enabled(&SourceId::pacman()));
+        assert!(app.is_enabled(&SourceId::flatpak()));
+    }
+
+    #[test]
+    fn an_ignored_failure_is_not_offered_for_retry() {
+        let mut app = app();
+        let update = crate::config::schema::Update {
+            ignore_failures: vec!["flatpak".to_string()],
+            ..Default::default()
+        };
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &update);
+        assert!(app.is_enabled(&SourceId::pacman()), "plan left alone");
+        let (outcome, _) = app.last_run().expect("outcome kept");
+        assert!(!outcome.contains("retries"), "{outcome}");
+    }
+
+    #[test]
+    fn space_still_toggles_a_source_back_into_the_narrowed_plan() {
+        let mut app = app();
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
+        app.toggle_selected(); // row 0 = pacman
+        assert!(app.is_enabled(&SourceId::pacman()));
     }
 
     // --- package list ---
