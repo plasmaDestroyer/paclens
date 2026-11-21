@@ -2316,8 +2316,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | retries flatpak`. No retry key: `u` stays the only key that
            | runs anything (2026-09-08), and the narrowed plan is on the
            | dashboard before it is pressed (P1). Nothing retries by
-           | itself. The narrowing outlives the rescan the run starts and
-           | lasts until the next run; space still toggles. A source is
+           | itself. Toggles now outlive every rescan, partial or full:
+           | space works once a source has reported, and each lane landing
+           | reset them, undoing it. A run sets them: only the failed
+           | sources on, or all on after a clean run. The `u retries` words
+           | show only while the plan is exactly the failed sources, so a
+           | toggle or a source gone from the plan drops them. A source is
            | retried whole — its own full step, so pacman is `-Syu` again,
            | never a partial upgrade. A failure `ignore_failures` names is
            | not narrowed to (#23 says it is not worth stopping for). The

@@ -240,8 +240,8 @@ pub struct App {
     exec_hidden: bool,
     /// The last update's outcome line, and whether it failed (#21).
     last_run: Option<(String, bool)>,
-    /// The sources whose step failed (not ignored) in the last run: the plan
-    /// stays narrowed to them, across rescans, until the next run (#22).
+    /// The sources whose step failed (not ignored) in the last run; the run
+    /// left only them on (#22).
     retry: Vec<SourceId>,
     /// Inline execution console overlay (any screen).
     exec: Option<ExecView>,
@@ -549,8 +549,16 @@ impl App {
             (_, None) => Some(0),
             (n, Some(i)) => Some(i.min(n - 1)),
         };
-        self.enabled = default_toggles(&self.scan);
-        self.narrow_to_retry();
+        // A toggle outlives a rescan: a partial result lands after each lane,
+        // and space works mid-scan, so a reset here undid it (#22).
+        let old = std::mem::take(&mut self.enabled);
+        self.enabled = default_toggles(&self.scan)
+            .into_iter()
+            .map(|(id, on)| {
+                let on = old.get(&id).copied().unwrap_or(on);
+                (id, on)
+            })
+            .collect();
         self.scanning = false;
         self.carried.clear();
         self.scan_started = None;
@@ -1194,18 +1202,11 @@ impl App {
                 self.retry.push(s.source_id.clone());
             }
         }
-        self.narrow_to_retry();
-        let retry = match self.retry.is_empty() {
-            true => String::new(),
-            false => format!(
-                " · u retries {}",
-                self.retry
-                    .iter()
-                    .map(|id| id.0.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        };
+        // Only the failed sources stay on; a clean run turns every one on.
+        for s in &self.scan.sources {
+            let on = self.retry.is_empty() || self.retry.contains(&s.id);
+            self.enabled.insert(s.id.clone(), on);
+        }
         let executed = report.executed();
         self.last_run = Some(if executed == 0 {
             ("cancelled — nothing ran".to_string(), false)
@@ -1213,26 +1214,38 @@ impl App {
             (format!("{executed} ok"), false)
         } else {
             (
-                format!("{} failed{retry} · L for the log", failed.join(", ")),
+                format!("{} failed{LOG_HINT}", failed.join(", ")),
                 report.fatal(|id| update.ignores(id)) > 0,
             )
         });
     }
 
-    /// After a run with failures, only the failed sources stay on.
-    fn narrow_to_retry(&mut self) {
-        if self.retry.is_empty() {
-            return;
-        }
-        for s in &self.scan.sources {
-            self.enabled
-                .insert(s.id.clone(), self.retry.contains(&s.id));
-        }
-    }
-
-    /// The last update's outcome, and whether anything in it failed.
-    pub fn last_run(&self) -> Option<(&str, bool)> {
-        self.last_run.as_ref().map(|(s, f)| (s.as_str(), *f))
+    /// The last update's outcome, and whether anything in it failed. While
+    /// `u` would run exactly the failed sources, it says so (#22); a toggle
+    /// or a source gone from the plan drops the offer.
+    pub fn last_run(&self) -> Option<(String, bool)> {
+        let (outcome, failed) = self.last_run.as_ref()?;
+        let plan: Vec<SourceId> = self
+            .update_plan()
+            .steps
+            .into_iter()
+            .map(|s| s.source_id)
+            .collect();
+        let offer = !self.retry.is_empty()
+            && plan.iter().all(|id| self.retry.contains(id))
+            && self.retry.iter().all(|id| plan.contains(id));
+        let outcome = match offer {
+            true => {
+                let ids: Vec<&str> = self.retry.iter().map(|id| id.0.as_str()).collect();
+                outcome.replacen(
+                    LOG_HINT,
+                    &format!(" · u retries {}{LOG_HINT}", ids.join(", ")),
+                    1,
+                )
+            }
+            false => outcome.clone(),
+        };
+        Some((outcome, *failed))
     }
 
     // --- migration execution ---
@@ -1743,6 +1756,8 @@ fn derive_overlaps(scan: &ScanResult, opts: &AppOptions) -> Vec<OverlapCandidate
         .collect()
 }
 
+const LOG_HINT: &str = " · L for the log";
+
 fn default_toggles(scan: &ScanResult) -> HashMap<SourceId, bool> {
     scan.sources.iter().map(|s| (s.id.clone(), true)).collect()
 }
@@ -2046,7 +2061,7 @@ mod tests {
         let mut app = app();
         app.finish_update(&sample_report(), &Default::default());
         assert_eq!(app.screen(), Screen::Dashboard);
-        assert_eq!(app.last_run(), Some(("1 ok", false)));
+        assert_eq!(app.last_run(), Some(("1 ok".to_string(), false)));
         // Unlike a flash, a key press does not clear it.
         app.clear_flash();
         assert!(app.last_run().is_some());
@@ -2181,11 +2196,62 @@ mod tests {
     }
 
     #[test]
-    fn space_still_toggles_a_source_back_into_the_narrowed_plan() {
+    fn a_toggle_drops_the_retry_offer() {
         let mut app = app();
         app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
-        app.toggle_selected(); // row 0 = pacman
+        app.toggle_selected(); // row 0 = pacman back on
         assert!(app.is_enabled(&SourceId::pacman()));
+        let (outcome, failed) = app.last_run().expect("outcome kept");
+        assert!(failed);
+        assert!(
+            !outcome.contains("retries"),
+            "u no longer runs just flatpak: {outcome}"
+        );
+        assert!(outcome.ends_with(" · L for the log"), "{outcome}");
+    }
+
+    #[test]
+    fn a_source_gone_from_the_plan_drops_the_retry_offer() {
+        let mut app = app();
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
+        let mut sources = three_sources();
+        sources.retain(|s| s.id != SourceId::flatpak());
+        app.replace_scan(scan_with_sources(sources));
+        let (outcome, _) = app.last_run().expect("outcome kept");
+        assert!(!outcome.contains("retries"), "{outcome}");
+    }
+
+    #[test]
+    fn a_partial_scan_after_the_run_keeps_a_space_choice() {
+        let mut app = app();
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
+        app.toggle_selected(); // pacman on
+        app.dash_selected = Some(1);
+        app.toggle_selected(); // flatpak off
+        app.replace_scan_partial(scan_with_sources(three_sources()));
+        assert!(app.is_enabled(&SourceId::pacman()), "lane undid space");
+        assert!(!app.is_enabled(&SourceId::flatpak()), "lane undid space");
+    }
+
+    #[test]
+    fn two_failed_steps_of_one_source_retry_it_once() {
+        use crate::executor::{StepReport, StepStatus};
+        let mut app = app();
+        let step = |label: &str| StepReport {
+            label: label.to_string(),
+            source_id: SourceId::flatpak(),
+            targets: 0,
+            status: StepStatus::Failed {
+                detail: "exit 1".to_string(),
+            },
+        };
+        let report = ExecutionReport {
+            steps: vec![step("flatpak · user"), step("flatpak · system")],
+            log_path: std::path::PathBuf::from("/tmp/x.log"),
+        };
+        app.finish_update(&report, &Default::default());
+        let (outcome, _) = app.last_run().expect("outcome kept");
+        assert!(outcome.contains("u retries flatpak · L"), "{outcome}");
     }
 
     // --- package list ---
@@ -3140,7 +3206,7 @@ mod tests {
     }
 
     #[test]
-    fn replace_scan_reinitializes_toggles() {
+    fn replace_scan_keeps_a_toggle() {
         let mut app = app();
         app.toggle_selected(); // pacman off
         assert!(!app.is_enabled(&SourceId::pacman()));
@@ -3152,7 +3218,7 @@ mod tests {
             accurate_updates: true,
             scan_error: None,
         }]));
-        assert!(app.is_enabled(&SourceId::pacman())); // toggles reset to on
+        assert!(!app.is_enabled(&SourceId::pacman())); // space outlives a rescan (#22)
     }
 
     /// A cached brew index found no update for the rest; the header must not
