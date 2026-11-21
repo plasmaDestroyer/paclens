@@ -2310,6 +2310,19 @@ YYYY-MM-DD | no --noconfirm for pacman
            | Listing it warns and does nothing. Unknown ids and the
            | report-only sources (npm, fwupd) warn too — an entry that
            | changes nothing is a knob nobody consumed.
+2026-11-21 | retry a failed source = the plan narrowed to it (#22)
+           | After a TUI run whose step failed, the dashboard plan keeps
+           | only the failed sources on, and the last-run line says `u
+           | retries flatpak`. No retry key: `u` stays the only key that
+           | runs anything (2026-09-08), and the narrowed plan is on the
+           | dashboard before it is pressed (P1). Nothing retries by
+           | itself. The narrowing outlives the rescan the run starts and
+           | lasts until the next run; space still toggles. A source is
+           | retried whole — its own full step, so pacman is `-Syu` again,
+           | never a partial upgrade. A failure `ignore_failures` names is
+           | not narrowed to (#23 says it is not worth stopping for). The
+           | CLI has no retry: `paclens update` has no per-source flag, and
+           | one more is not needed to rerun a tool by hand.
 
 ```
 
