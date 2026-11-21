@@ -1195,19 +1195,23 @@ impl App {
             .collect();
         // ponytail: retry is the plan narrowed, not a key — `u` stays the
         // only key that runs anything (design §13, 2026-11-21 #22).
-        self.retry.clear();
-        for s in &report.steps {
-            let failed = matches!(s.status, crate::executor::StepStatus::Failed { .. });
-            if failed && !update.ignores(&s.source_id) && !self.retry.contains(&s.source_id) {
-                self.retry.push(s.source_id.clone());
+        let executed = report.executed();
+        // A cancelled run changed nothing, so the plan stays as it was: a
+        // cancelled retry must not turn pacman back on.
+        if executed > 0 {
+            self.retry.clear();
+            for s in &report.steps {
+                let failed = matches!(s.status, crate::executor::StepStatus::Failed { .. });
+                if failed && !update.ignores(&s.source_id) && !self.retry.contains(&s.source_id) {
+                    self.retry.push(s.source_id.clone());
+                }
+            }
+            // Only the failed sources stay on; a clean run turns every one on.
+            for s in &self.scan.sources {
+                let on = self.retry.is_empty() || self.retry.contains(&s.id);
+                self.enabled.insert(s.id.clone(), on);
             }
         }
-        // Only the failed sources stay on; a clean run turns every one on.
-        for s in &self.scan.sources {
-            let on = self.retry.is_empty() || self.retry.contains(&s.id);
-            self.enabled.insert(s.id.clone(), on);
-        }
-        let executed = report.executed();
         self.last_run = Some(if executed == 0 {
             ("cancelled — nothing ran".to_string(), false)
         } else if failed.is_empty() {
@@ -1232,7 +1236,9 @@ impl App {
             .map(|s| s.source_id)
             .collect();
         // While a run is behind the dashboard, `u` shows it instead.
+        // While a scan runs, `u` waits for it, so it would retry nothing yet.
         let offer = self.exec.is_none()
+            && self.scan_settled()
             && !self.retry.is_empty()
             && plan.iter().all(|id| self.retry.contains(id))
             && self.retry.iter().all(|id| plan.contains(id));
@@ -2195,6 +2201,36 @@ mod tests {
         assert!(app.is_enabled(&SourceId::pacman()), "plan left alone");
         let (outcome, _) = app.last_run().expect("outcome kept");
         assert!(!outcome.contains("retries"), "{outcome}");
+    }
+
+    #[test]
+    fn a_cancelled_retry_keeps_the_narrowed_plan() {
+        let mut app = app();
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
+        let cancelled = ExecutionReport {
+            steps: Vec::new(),
+            log_path: std::path::PathBuf::from("/tmp/x.log"),
+        };
+        app.finish_update(&cancelled, &Default::default());
+        assert!(
+            !app.is_enabled(&SourceId::pacman()),
+            "cancel turned pacman on"
+        );
+        assert!(app.is_enabled(&SourceId::flatpak()));
+        let (outcome, _) = app.last_run().expect("outcome kept");
+        assert_eq!(outcome, "cancelled — nothing ran");
+    }
+
+    #[test]
+    fn a_running_scan_drops_the_retry_offer() {
+        let mut app = app();
+        app.finish_update(&failed_on(&[SourceId::flatpak()]), &Default::default());
+        app.replace_scan_partial(scan_with_sources(three_sources()));
+        let (outcome, _) = app.last_run().expect("outcome kept");
+        assert!(
+            !outcome.contains("retries"),
+            "u waits for the scan: {outcome}"
+        );
     }
 
     #[test]

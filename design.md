@@ -2319,9 +2319,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | itself. Toggles now outlive every rescan, partial or full:
            | space works once a source has reported, and each lane landing
            | reset them, undoing it. A run sets them: only the failed
-           | sources on, or all on after a clean run. The `u retries` words
-           | show only while the plan is exactly the failed sources, so a
-           | toggle or a source gone from the plan drops them. A source is
+           | sources on, or all on after a clean run; a cancelled run, where
+           | nothing ran, leaves them as they were. The `u retries` words
+           | show only while the plan is exactly the failed sources and no
+           | scan is running, so a toggle or a source gone from the plan
+           | drops them. A source is
            | retried whole — its own full step, so pacman is `-Syu` again,
            | never a partial upgrade. A failure `ignore_failures` names is
            | not narrowed to (#23 says it is not worth stopping for). The
