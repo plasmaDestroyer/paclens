@@ -1,6 +1,7 @@
 //! CLI entry: argument parsing, the init sequence, and subcommand dispatch.
 
 mod cleanup;
+pub(crate) mod filter;
 pub(crate) mod history;
 mod migrate;
 mod overlaps;
@@ -23,6 +24,7 @@ use crate::config::ColorTheme;
 use crate::logging;
 use crate::tui;
 
+use filter::SourceFilter;
 use style::Styles;
 
 /// A TUI-first pacman + Flatpak inspection and update tool for Arch Linux.
@@ -73,15 +75,16 @@ pub enum Command {
         /// date, 1 updates pending, 2 unknown. Never scans.
         #[arg(long)]
         check: bool,
+        #[command(flatten)]
+        filter: SourceFilter,
     },
-    /// Update all sources or a specific one.
+    /// Update all sources, or the ones --only / --disable pick.
     Update {
         /// Print the plan without executing anything.
         #[arg(long)]
         dry_run: bool,
-        /// Limit the update to a single source id.
-        #[arg(long, value_name = "ID")]
-        source: Option<String>,
+        #[command(flatten)]
+        filter: SourceFilter,
         /// Run the sources that ask no questions at the same time, while
         /// pacman and the AUR helper take the terminal in turn.
         #[arg(long)]
@@ -200,21 +203,33 @@ pub fn run() -> ExitCode {
             tui::run(&config, cli.refresh, config_path.as_deref(), cli.no_color),
             &err_styles,
         ),
-        Command::Status { check: true } => status::check(),
-        Command::Status { check: false } => {
+        Command::Status {
+            check: true,
+            filter,
+        } => status::check(&filter),
+        Command::Status {
+            check: false,
+            filter,
+        } => {
             let out_styles = Styles::resolve(
                 cli.no_color,
                 config.general.color_theme(),
                 std::io::stdout().is_terminal(),
             );
             report(
-                status::run(&config, cli.refresh, config_path.as_deref(), &out_styles),
+                status::run(
+                    &config,
+                    cli.refresh,
+                    config_path.as_deref(),
+                    &filter,
+                    &out_styles,
+                ),
                 &err_styles,
             )
         }
         Command::Update {
             dry_run,
-            source,
+            filter,
             parallel,
         } => {
             let out_styles = Styles::resolve(
@@ -226,7 +241,7 @@ pub fn run() -> ExitCode {
                 update::run(
                     &config,
                     dry_run,
-                    source.as_deref(),
+                    &filter,
                     parallel,
                     std::io::stdin().is_terminal(),
                     &out_styles,
@@ -459,14 +474,57 @@ mod tests {
         match cli.command {
             Some(Command::Update {
                 dry_run,
-                source,
+                filter,
                 parallel,
             }) => {
                 assert!(dry_run);
-                assert_eq!(source.as_deref(), Some("pacman"));
+                assert_eq!(filter.only, ["pacman"], "--source is --only's old name");
                 assert!(!parallel, "sequential unless asked");
             }
             other => panic!("expected update, got {other:?}"),
+        }
+    }
+
+    fn filter_of(args: &[&str]) -> Result<SourceFilter, clap::Error> {
+        match Cli::try_parse_from(args)?.command {
+            Some(Command::Update { filter, .. } | Command::Status { filter, .. }) => Ok(filter),
+            other => panic!("expected update or status, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_and_disable_split_on_commas_on_update_status_and_check() {
+        for cmd in [
+            &["paclens", "update"][..],
+            &["paclens", "status"],
+            &["paclens", "status", "--check"],
+        ] {
+            let only = filter_of(&[cmd, &["--only", "pacman,flatpak"]].concat()).unwrap();
+            assert_eq!(only.only, ["pacman", "flatpak"], "{cmd:?}");
+            assert!(only.disable.is_empty());
+            let off = filter_of(&[cmd, &["--disable", "aur"]].concat()).unwrap();
+            assert_eq!(off.disable, ["aur"], "{cmd:?}");
+            assert!(off.only.is_empty());
+        }
+    }
+
+    #[test]
+    fn only_and_disable_together_are_rejected() {
+        for cmd in [
+            &["paclens", "update"][..],
+            &["paclens", "status", "--check"],
+        ] {
+            let err =
+                filter_of(&[cmd, &["--only", "pacman", "--disable", "aur"]].concat()).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{cmd:?}"
+            );
+            // --source is --only by another name, so it conflicts too.
+            assert!(
+                filter_of(&[cmd, &["--source", "pacman", "--disable", "aur"]].concat()).is_err()
+            );
         }
     }
 

@@ -12,6 +12,7 @@
 use std::path::Path;
 
 use crate::analyzer::dblock::DbLock;
+use crate::cli::filter::SourceFilter;
 use crate::cli::style::Styles;
 use crate::config::Config;
 use crate::format::{human_bytes, relative_time};
@@ -23,10 +24,12 @@ pub fn run(
     config: &Config,
     refresh: bool,
     config_path: Option<&Path>,
+    filter: &SourceFilter,
     styles: &Styles,
 ) -> anyhow::Result<()> {
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
-    let scan = scanner::load_or_scan(&runner, config, refresh, config_path)?;
+    let mut scan = scanner::load_or_scan(&runner, config, refresh, config_path)?;
+    filter.narrow(&mut scan)?;
     let since = crate::cli::history::read_tail(
         Path::new(crate::cli::history::PACMAN_LOG),
         crate::cli::history::TAIL_BYTES,
@@ -44,12 +47,20 @@ pub fn run(
 /// the cache only — never a scan, so a bar can call it every few seconds.
 /// Exit 0 when up to date, 1 when updates are pending, 2 when the answer is
 /// unknown (no cache, a source whose check failed or never ran, or one read
-/// against a cached index — #17).
-pub fn check() -> std::process::ExitCode {
-    let scan = scanner::cache::Cache::locate()
+/// against a cached index — #17), or an `--only`/`--disable` id the cache
+/// does not know (#30).
+pub fn check(filter: &SourceFilter) -> std::process::ExitCode {
+    let mut scan = scanner::cache::Cache::locate()
         .and_then(|c| c.read())
         .ok()
         .flatten();
+    // No cache, nothing to check the ids against: the answer is `?` anyway.
+    if let Some(scan) = scan.as_mut()
+        && let Err(err) = filter.narrow(scan)
+    {
+        eprintln!("error: {err:#}");
+        return std::process::ExitCode::from(2);
+    }
     let (line, code) = check_line(scan.as_ref());
     println!("{line}");
     std::process::ExitCode::from(code)
@@ -401,6 +412,60 @@ mod tests {
         scan.sources[0].scan_error = Some("checkupdates exited 1".to_string());
         assert_eq!(check_line(Some(&scan)), ("1+".to_string(), 2));
         assert_eq!(check_line(None), ("?".to_string(), 2));
+    }
+
+    fn filter(only: &[&str], disable: &[&str]) -> SourceFilter {
+        SourceFilter {
+            only: only.iter().map(|s| s.to_string()).collect(),
+            disable: disable.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// `--disable` a failing source and the count is an answer again; the
+    /// row, its updates and the headline all go with it (#30).
+    #[test]
+    fn a_narrowed_scan_counts_only_the_sources_asked_for() {
+        let mut scan = scan_with(
+            Vec::new(),
+            vec![
+                upd("a", SourceId::pacman()),
+                upd("app", SourceId::flatpak()),
+            ],
+            true,
+        );
+        for s in scan.sources.iter_mut() {
+            s.last_scanned = Some(Utc::now());
+        }
+        scan.sources[0].scan_error = Some("checkupdates exited 1".to_string());
+        assert_eq!(check_line(Some(&scan)), ("2+".to_string(), 2));
+
+        let mut off = scan.clone();
+        filter(&[], &["pacman"]).narrow(&mut off).unwrap();
+        assert_eq!(check_line(Some(&off)), ("1".to_string(), 1));
+        let text = render_status(&off, &plain_styles());
+        assert!(text.starts_with("1 update available"), "{text}");
+        assert!(
+            !text.lines().any(|l| l.trim_start().starts_with("pacman ")),
+            "{text}"
+        );
+
+        let mut only = scan.clone();
+        filter(&["pacman"], &[]).narrow(&mut only).unwrap();
+        assert_eq!(check_line(Some(&only)), ("1+".to_string(), 2));
+        assert_eq!(only.updates.len(), 1);
+        assert_eq!(only.updates[0].source_id, SourceId::pacman());
+    }
+
+    #[test]
+    fn narrowing_by_an_unknown_id_fails_and_leaves_the_scan_alone() {
+        let mut scan = scan_with(Vec::new(), vec![upd("a", SourceId::pacman())], true);
+        let before = scan.clone();
+        let err = filter(&["pacmna"], &[]).narrow(&mut scan).unwrap_err();
+        assert!(
+            err.to_string().contains("unknown source \"pacmna\""),
+            "{err}"
+        );
+        assert_eq!(scan, before);
     }
 
     #[test]

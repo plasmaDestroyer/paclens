@@ -1,4 +1,4 @@
-//! `paclens update [--dry-run] [--source <id>] [--parallel]` — run every
+//! `paclens update [--dry-run] [--only|--disable <ids>] [--parallel]` — run every
 //! source's update after one sudo prompt; the tools ask their own questions
 //! (design §13, 2026-10-06). `--dry-run` prints the exact commands instead.
 //!
@@ -16,7 +16,7 @@ use crate::{planner, scanner};
 pub fn run(
     config: &Config,
     dry_run: bool,
-    source: Option<&str>,
+    filter: &crate::cli::filter::SourceFilter,
     parallel: bool,
     stdin_is_tty: bool,
     styles: &Styles,
@@ -37,20 +37,9 @@ pub fn run(
     // probes only.
     let scan = scanner::detect_sources(&runner, config);
 
-    if let Some(requested) = source
-        && !scan.sources.iter().any(|s| s.id.as_str() == requested)
-    {
-        let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
-        anyhow::bail!(
-            "unknown source {requested:?}; known sources: {}",
-            known.join(", ")
-        );
-    }
-
-    let plan = planner::plan_full_upgrade(&scan, |id| match source {
-        Some(requested) => id.as_str() == requested,
-        None => true,
-    });
+    let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
+    filter.check(&known)?;
+    let plan = planner::plan_full_upgrade(&scan, |id| filter.allows(id));
 
     // Typing `update` is the decision: no plan and no [Y/n] of paclens's
     // own. pacman and the helper show what they will change and ask for
@@ -405,6 +394,32 @@ mod tests {
             mirror: None,
             shadows: Vec::new(),
         }
+    }
+
+    #[test]
+    fn disable_drops_a_source_from_the_plan_and_only_keeps_one() {
+        let s = scan(Vec::new());
+        let sources = |f: &crate::cli::filter::SourceFilter| -> Vec<SourceId> {
+            planner::plan_full_upgrade(&s, |id| f.allows(id))
+                .steps
+                .into_iter()
+                .map(|st| st.source_id)
+                .collect()
+        };
+        let all = sources(&Default::default());
+        assert!(all.contains(&SourceId::pacman()) && all.contains(&SourceId::flatpak()));
+        let off = crate::cli::filter::SourceFilter {
+            disable: vec!["pacman".to_string()],
+            ..Default::default()
+        };
+        assert!(!sources(&off).is_empty());
+        assert!(sources(&off).iter().all(|id| *id == SourceId::flatpak()));
+        let only = crate::cli::filter::SourceFilter {
+            only: vec!["pacman".to_string()],
+            ..Default::default()
+        };
+        assert!(!sources(&only).is_empty());
+        assert!(sources(&only).iter().all(|id| *id == SourceId::pacman()));
     }
 
     #[test]

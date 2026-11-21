@@ -196,6 +196,50 @@ fn update_rejects_unknown_source() {
 }
 
 #[test]
+fn only_and_disable_reject_unknown_sources() {
+    let home = sandbox("filter-bad-source");
+    for flag in ["--only", "--disable"] {
+        let out = run(&home, &["update", "--dry-run", flag, "pacman,bogus"]);
+        assert!(!out.status.success(), "{flag}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("unknown source \"bogus\""),
+            "{flag} stderr was: {stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn only_and_disable_together_are_refused_before_anything_runs() {
+    let home = sandbox("filter-conflict");
+    for args in [
+        &["update", "--dry-run"][..],
+        &["status"],
+        &["status", "--check"],
+    ] {
+        let out = run(
+            &home,
+            &[args, &["--only", "pacman", "--disable", "flatpak"]].concat(),
+        );
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("cannot be used with"), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}: nothing may run");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn check_without_a_cache_is_unknown_whatever_the_filter() {
+    let home = sandbox("filter-check-nocache");
+    let out = run(&home, &["status", "--check", "--disable", "bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "?");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn pacman_refusal_exits_nonzero_before_running() {
     let home = sandbox("pacman-refuse");
     let out = run(&home, &["pacman", "-Rns", "foo"]);

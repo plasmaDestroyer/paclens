@@ -1,0 +1,122 @@
+//! `--only` / `--disable`: which sources one run covers (#30). The CLI's
+//! version of the dashboard's `space` toggles — it narrows what a command
+//! looks at, never what a source's own step does (pacman is still `-Syu`).
+
+use crate::model::{ScanResult, SourceId};
+
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct SourceFilter {
+    /// Only these sources, comma-separated (`--source` is the old name).
+    #[arg(
+        long,
+        alias = "source",
+        value_name = "IDS",
+        value_delimiter = ',',
+        conflicts_with = "disable"
+    )]
+    pub only: Vec<String>,
+    /// Every source except these, comma-separated.
+    #[arg(long, value_name = "IDS", value_delimiter = ',')]
+    pub disable: Vec<String>,
+}
+
+impl SourceFilter {
+    pub fn allows(&self, id: &SourceId) -> bool {
+        if self.only.is_empty() {
+            !self.disable.iter().any(|d| d == id.as_str())
+        } else {
+            self.only.iter().any(|o| o == id.as_str())
+        }
+    }
+
+    /// Every id named must be one the scan has: a typo that filters
+    /// nothing would run, or report, more than was asked for.
+    pub fn check(&self, known: &[&str]) -> anyhow::Result<()> {
+        if let Some(bad) = self
+            .only
+            .iter()
+            .chain(&self.disable)
+            .find(|id| !known.contains(&id.as_str()))
+        {
+            anyhow::bail!(
+                "unknown source {bad:?}; known sources: {}",
+                known.join(", ")
+            );
+        }
+        Ok(())
+    }
+
+    /// [`check`](Self::check), then drop the sources left out and their
+    /// pending updates, so every count after it covers only what was asked.
+    pub fn narrow(&self, scan: &mut ScanResult) -> anyhow::Result<()> {
+        let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
+        self.check(&known)?;
+        scan.sources.retain(|s| self.allows(&s.id));
+        scan.updates.retain(|u| self.allows(&u.source_id));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn no_flag_allows_everything() {
+        let f = SourceFilter::default();
+        assert!(f.allows(&SourceId::pacman()));
+        assert!(f.allows(&SourceId::flatpak()));
+    }
+
+    #[test]
+    fn only_allows_just_the_named_sources() {
+        let f = SourceFilter {
+            only: ids(&["flatpak", "cargo"]),
+            ..Default::default()
+        };
+        assert!(f.allows(&SourceId::flatpak()));
+        assert!(f.allows(&SourceId::cargo()));
+        assert!(!f.allows(&SourceId::pacman()));
+    }
+
+    #[test]
+    fn disable_allows_all_but_the_named_sources() {
+        let f = SourceFilter {
+            disable: ids(&["pacman"]),
+            ..Default::default()
+        };
+        assert!(!f.allows(&SourceId::pacman()));
+        assert!(f.allows(&SourceId::flatpak()));
+    }
+
+    #[test]
+    fn an_unknown_id_in_either_list_is_named() {
+        let known = ["pacman", "flatpak"];
+        for f in [
+            SourceFilter {
+                only: ids(&["pacman", "flatpack"]),
+                ..Default::default()
+            },
+            SourceFilter {
+                disable: ids(&["flatpack"]),
+                ..Default::default()
+            },
+        ] {
+            let err = f.check(&known).unwrap_err().to_string();
+            assert!(err.contains("unknown source \"flatpack\""), "{err}");
+            assert!(err.contains("known sources: pacman, flatpak"), "{err}");
+        }
+        assert!(
+            SourceFilter {
+                only: ids(&["flatpak"]),
+                ..Default::default()
+            }
+            .check(&known)
+            .is_ok()
+        );
+    }
+}
