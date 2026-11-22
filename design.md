@@ -2297,9 +2297,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | row can hold upgrades and a failure at once. The TUI history
            | screen does not show these yet.
 2026-11-21 | `update.ignore_failures`: a source's failure, shown but not fatal (#23)
-           | Steps never stopped on a failure — every step of a plan runs
-           | whatever the one before did — so this changes only the
-           | outcome: the exit code of `paclens update`, the report
+           | A failure never stopped the steps after it — the one
+           | exception, a step on pacman's db after a pacman step that did
+           | not succeed, came later (#85, 2026-11-22) — so this changes
+           | only the outcome: the exit code of `paclens update`, the report
            | headline and the dashboard's last-run line. The failed step
            | still shows as failed, with `· ignored` (CLI) or `(ignored)`
            | (dashboard), and the log gets one line naming it after the
@@ -2319,7 +2320,9 @@ YYYY-MM-DD | no --noconfirm for pacman
            | itself. Toggles now outlive every rescan, partial or full:
            | space works once a source has reported, and each lane landing
            | reset them, undoing it. A run sets them: only the failed
-           | sources on, or all on after a clean run; a cancelled run, where
+           | sources on, or all on after a clean run — plus a source held
+           | back behind a failed pacman (#85), retried with it; a
+           | cancelled run, where
            | nothing ran, leaves them as they were. The `u retries` words
            | show only while the plan is exactly the failed sources and no
            | scan is running, so a toggle or a source gone from the plan
@@ -2353,6 +2356,27 @@ YYYY-MM-DD | no --noconfirm for pacman
            | `--check` a floor, `0+` exit 2, never `0`; with nothing
            | installed from it, nothing is unknown. The TUI takes no flag: space is the toggle
            | there.
+
+2026-11-22 | a pacman step that did not succeed holds back the AUR helper (#85)
+           | A real run: `-Syu` synced the dbs, then failed on a dependency
+           | conflict, and `paru -Sua` went on to plan 7 repo packages from
+           | the new sync db onto the un-upgraded system — a partial upgrade
+           | (§3), stopped only by Ctrl-C at its prompt. Now, in one run,
+           | once a step that takes pacman's db (`pacman_db`, declared,
+           | 2026-09-07) has not succeeded — failed, killed, Ctrl-C,
+           | skipped — every later one is Skipped with `pacman did not
+           | finish; repo deps would be installed onto an un-upgraded
+           | system`. Skipped, not failed, and shown in the report, the log
+           | and the console. Steps off the db (flatpak, cargo, …) still
+           | run: they cannot make a partial upgrade. One function
+           | (`executor::held_back`) for `update` and `--parallel`, where a
+           | db step no longer runs in the background whatever else it
+           | declares; the TUI's one-shell script guards the step on
+           | pacman's recorded exit code. `ignore_failures` cannot lift
+           | it: pacman is never ignorable (#23). A plan with no pacman step
+           | (`--only aur`, a #22 retry of aur alone) is unchanged — nothing
+           | in this run synced; whether to warn about a sync db newer than
+           | the last full upgrade is a separate design question.
 
 ```
 
