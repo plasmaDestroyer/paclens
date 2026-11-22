@@ -175,6 +175,29 @@ fn run_session(
         };
     }
 
+    // A run cut short (Ctrl-C) never reached the later steps; the ones on
+    // pacman's db behind a step that did not succeed were held back (#85),
+    // which is what retry needs to know.
+    for i in 0..steps.len() {
+        let never_started =
+            matches!(&steps[i].status, StepStatus::Skipped { reason } if reason == "cancelled");
+        let earlier = plan
+            .steps
+            .iter()
+            .zip(steps.iter().map(|s| &s.status))
+            .take(i);
+        if never_started && executor::held_back(&plan.steps[i], earlier) {
+            log.line(&format!(
+                "{}: skipped — {}",
+                steps[i].label,
+                executor::DB_NOT_FINISHED
+            ));
+            steps[i].status = StepStatus::Skipped {
+                reason: executor::DB_NOT_FINISHED.to_string(),
+            };
+        }
+    }
+
     let report = ExecutionReport {
         steps,
         log_path: log.path().to_path_buf(),
@@ -214,14 +237,20 @@ fn session_script(
     status_file: &std::path::Path,
 ) -> String {
     let file = sh_quote(&status_file.to_string_lossy());
-    // Ctrl-C anywhere stops the run, not just the step it lands in.
-    let mut script = String::from("trap 'exit 130' INT\ndb=0\n");
+    // Ctrl-C anywhere stops the run, not just the step it lands in; the step
+    // it lands in is recorded as exit 130, so it reads as failed, not as
+    // never started (#85).
+    let mut script = format!(
+        "f={file}; cur=\ntrap '[ -n \"$cur\" ] && echo \"$cur 130\" >> \"$f\"; exit 130' INT\ndb=0\n"
+    );
     if prime {
         // No password, no run: a cancelled or failed prompt ends it here.
         script.push_str("sudo -v || exit 1\n");
         if let Some(every) = keepalive {
             script.push_str(&format!(
-                "(while sleep {}; do sudo -n -v 2>/dev/null; done) & ka=$!\ntrap 'kill $ka 2>/dev/null' EXIT INT TERM\n",
+                // Not on INT: that would replace the trap above, and Ctrl-C
+                // would carry on to the next step.
+                "(while sleep {}; do sudo -n -v 2>/dev/null; done) & ka=$!\ntrap 'kill $ka 2>/dev/null' EXIT\ntrap 'exit 143' TERM\n",
                 every.as_secs().max(1)
             ));
         }
@@ -230,7 +259,7 @@ fn session_script(
         let cmd: Vec<String> = argv.iter().map(|a| sh_quote(a)).collect();
         let shown = sh_quote(&argv.join(" "));
         let run = format!(
-            "printf '\\033[1m:: %s\\033[0m\\n' {shown}\n{}\nrc=$?\necho \"{i} $rc\" >> {file}\n",
+            "printf '\\033[1m:: %s\\033[0m\\n' {shown}\ncur={i}\n{}\nrc=$?\necho \"{i} $rc\" >> {file}\ncur=\n",
             cmd.join(" ")
         );
         if *pacman_db {
@@ -442,9 +471,25 @@ mod tests {
             script.contains("sudo -v || exit 1"),
             "a cancelled prompt must stop the run"
         );
-        assert!(script.starts_with("trap 'exit 130' INT"), "{script}");
+        assert!(script.contains("exit 130' INT"), "{script}");
         assert!(script.contains("echo \"0 $rc\" >> '/tmp/s'"), "{script}");
         assert!(script.contains("echo \"2 $rc\" >> '/tmp/s'"), "{script}");
+    }
+
+    #[test]
+    fn the_keepalive_leaves_ctrl_c_stopping_the_run() {
+        let script = session_script(
+            &[(0, vec!["true".into()], false)],
+            true,
+            Some(std::time::Duration::from_secs(60)),
+            std::path::Path::new("/tmp/s"),
+        );
+        assert_eq!(
+            script.matches(" INT").count(),
+            1,
+            "INT trap replaced:\n{script}"
+        );
+        assert!(script.contains("exit 130' INT"), "{script}");
     }
 
     /// The bug this pins: each step got a fresh pty, and sudo caches a
@@ -669,6 +714,17 @@ mod tests {
     fn ctrl_c_in_pacman_stops_before_the_aur_command() {
         let (text, report, _) = run_db_plan("int", db_plan("kill -INT $PPID; sleep 1"), None);
         assert!(!text.contains("AUR-42"), "{text}");
-        assert!(!matches!(report.steps[2].status, StepStatus::Succeeded));
+        assert_eq!(
+            report.steps[0].status,
+            StepStatus::Failed {
+                detail: "exit 130".to_string()
+            },
+            "the interrupted step ran; it must not read as never started"
+        );
+        assert!(
+            held(&report.steps[2].status),
+            "{:?}",
+            report.steps[2].status
+        );
     }
 }

@@ -1205,9 +1205,10 @@ impl App {
                 // it, or `u` would rerun pacman and quietly leave aur out.
                 let failed = match &s.status {
                     crate::executor::StepStatus::Failed { .. } => !update.ignores(&s.source_id),
-                    crate::executor::StepStatus::Skipped { reason } => {
-                        reason == crate::executor::DB_NOT_FINISHED
-                    }
+                    // Skipped for a reason (no privilege tool) is retried too,
+                    // or aur could be retried alone; only a step the run never
+                    // reached stays off.
+                    crate::executor::StepStatus::Skipped { reason } => reason != "cancelled",
                     _ => false,
                 };
                 if failed && !self.retry.contains(&s.source_id) {
@@ -2212,6 +2213,19 @@ mod tests {
             "aur dropped from the retry"
         );
         assert!(!app.is_enabled(&SourceId::flatpak()), "flatpak ran fine");
+
+        // No privilege tool: pacman skipped, not failed — still retried, so
+        // the retry is never aur alone.
+        let mut report = report;
+        report.steps[0].status = StepStatus::Skipped {
+            reason: "no privilege tool found (sudo/doas/pkexec)".into(),
+        };
+        app.finish_update(&report, &Default::default());
+        assert!(
+            app.is_enabled(&SourceId::pacman()),
+            "aur would be retried alone"
+        );
+        assert!(app.is_enabled(&SourceId::aur()));
     }
 
     #[test]

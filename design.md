@@ -2372,7 +2372,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | (`executor::held_back`) for `update` and `--parallel`, where a
            | db step no longer runs in the background whatever else it
            | declares; the TUI's one-shell script guards the step on
-           | pacman's recorded exit code. `ignore_failures` cannot lift
+           | pacman's recorded exit code. Ctrl-C there still ends the
+           | whole run, as before, but the step it lands in is now recorded
+           | as exit 130 rather than read as never started, and the
+           | keepalive's trap no longer replaces that one. A #22 retry keeps
+           | a held-back source on with pacman, and a pacman skipped for
+           | want of sudo is retried too, so the retry is never aur
+           | alone. `ignore_failures` cannot lift
            | it: pacman is never ignorable (#23). A plan with no pacman step
            | (`--only aur`, a #22 retry of aur alone) is unchanged — nothing
            | in this run synced; whether to warn about a sync db newer than
