@@ -2383,6 +2383,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | (`--only aur`, a #22 retry of aur alone) is unchanged — nothing
            | in this run synced; whether to warn about a sync db newer than
            | the last full upgrade is a separate design question.
+           | Lead review: a held step brings every earlier step that did not
+           | succeed into the #22 retry, whatever its record says — a lost
+           | status file reads pacman as "cancelled", and aur retried alone
+           | is the partial upgrade this entry stops. A plan with the AUR
+           | helper and no pacman step (`--only aur`, toggles) says so: the
+           | helper uses the current sync db. Whether to warn when that db is
+           | newer than the last full upgrade is still open.
 
 ```
 

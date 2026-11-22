@@ -175,6 +175,9 @@ fn render_plan(
     };
 
     let mut out = format!("{}\n", summary);
+    if executor::aur_without_pacman(plan) {
+        out.push_str(&s.dim(&format!("  note: {}\n", executor::AUR_ON_CURRENT_DB)));
+    }
     let label_w = plan
         .steps
         .iter()

@@ -1215,6 +1215,21 @@ impl App {
                     self.retry.push(s.source_id.clone());
                 }
             }
+            // A step held back (#85) brings every earlier step that did not
+            // succeed with it, whatever that step's record says: a pacman whose
+            // status was lost reads "cancelled", and aur retried without it is
+            // the partial upgrade #85 exists to stop.
+            if let Some(held) = report.steps.iter().position(|s| {
+                matches!(&s.status, crate::executor::StepStatus::Skipped { reason }
+                    if reason == crate::executor::DB_NOT_FINISHED)
+            }) {
+                for s in &report.steps[..held] {
+                    let unfinished = s.status != crate::executor::StepStatus::Succeeded;
+                    if unfinished && !self.retry.contains(&s.source_id) {
+                        self.retry.push(s.source_id.clone());
+                    }
+                }
+            }
             // Only the failed sources stay on; a clean run turns every one on.
             for s in &self.scan.sources {
                 let on = self.retry.is_empty() || self.retry.contains(&s.id);
@@ -2226,6 +2241,19 @@ mod tests {
             "aur would be retried alone"
         );
         assert!(app.is_enabled(&SourceId::aur()));
+
+        // pacman's status was lost (the status file write failed), so it reads
+        // as never reached; aur is still held. The retry must not be aur alone.
+        report.steps[0].status = StepStatus::Skipped {
+            reason: "cancelled".into(),
+        };
+        app.finish_update(&report, &Default::default());
+        assert!(
+            app.is_enabled(&SourceId::pacman()),
+            "a lost pacman status left aur to be retried alone"
+        );
+        assert!(app.is_enabled(&SourceId::aur()));
+        assert!(!app.is_enabled(&SourceId::flatpak()));
     }
 
     #[test]

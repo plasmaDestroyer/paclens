@@ -195,6 +195,19 @@ pub fn held_back<'a>(
             .any(|(s, status)| s.pacman_db && *status != StepStatus::Succeeded)
 }
 
+/// The note for a plan that runs the AUR helper with no pacman step (#85):
+/// `-Sua` installs repo deps from whatever sync db is on disk, and no `-Syu`
+/// in this run brings the rest of the system level with it.
+pub const AUR_ON_CURRENT_DB: &str =
+    "AUR helper installs repo deps from the current sync db; pacman is not in this run";
+
+/// Whether [`AUR_ON_CURRENT_DB`] applies: a db step runs, and pacman's is not
+/// in the plan.
+pub fn aur_without_pacman(plan: &ActionPlan) -> bool {
+    plan.steps.iter().any(|s| s.pacman_db)
+        && !plan.steps.iter().any(|s| s.source_id == SourceId::pacman())
+}
+
 /// How many steps would actually run.
 pub fn executable_steps(plan: &ActionPlan, tool: Option<&str>) -> usize {
     plan.steps
@@ -1274,6 +1287,20 @@ mod tests {
         );
         assert_eq!(report.steps[1].status, StepStatus::Succeeded);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aur_without_pacman_is_noted_only_when_pacman_is_out() {
+        let flatpak = ActionStep {
+            pacman_db: false,
+            source_id: SourceId::flatpak(),
+            ..aur_step()
+        };
+        assert!(aur_without_pacman(&plan(vec![aur_step()])));
+        assert!(aur_without_pacman(&plan(vec![aur_step(), flatpak.clone()])));
+        assert!(!aur_without_pacman(&plan(vec![pacman_step(), aur_step()])));
+        assert!(!aur_without_pacman(&plan(vec![flatpak])));
+        assert!(!aur_without_pacman(&plan(Vec::new())));
     }
 
     #[test]
