@@ -98,6 +98,9 @@ fn run_session(
     // A step on pacman's db skipped before the run still holds back the
     // later ones (#85); one that runs is guarded inside the script.
     let mut db_skipped = false;
+    // What was skipped before the run, said on the console too, not only in
+    // the log: a skipped step is never hidden (#85).
+    let mut notes = String::new();
     for (i, step) in plan.steps.iter().enumerate() {
         steps.push(StepReport {
             source_id: step.source_id.clone(),
@@ -117,6 +120,11 @@ fn run_session(
             Some(reason) => {
                 db_skipped |= step.pacman_db;
                 log.line(&format!("{}: skipped — {reason}", step.label));
+                notes.push_str(&format!(
+                    "printf ':: %s skipped — %s\\n' {} {}\n",
+                    sh_quote(&step.label),
+                    sh_quote(reason)
+                ));
                 steps[i].status = StepStatus::Skipped {
                     reason: reason.to_string(),
                 };
@@ -133,12 +141,13 @@ fn run_session(
         .path()
         .with_extension(format!("status-{}", std::process::id()));
     let _ = std::fs::remove_file(&status_file);
-    let script = session_script(
-        &runnable,
-        executor::sudo::worth_priming(&plan, tool),
-        update.loop_interval(),
-        &status_file,
-    );
+    let script = notes
+        + &session_script(
+            &runnable,
+            executor::sudo::worth_priming(&plan, tool),
+            update.loop_interval(),
+            &status_file,
+        );
     tracing::info!(script = %script, "executing update session (pty)");
     let _ = run_step(
         &["sh".to_string(), "-c".to_string(), script],
@@ -703,6 +712,10 @@ mod tests {
         plan.steps[0].privileged = true; // no tool → skipped before the script
         let (text, report, _) = run_db_plan("notool", plan, None);
         assert!(!text.contains("AUR-42"), "{text}");
+        assert!(
+            text.contains(&format!(":: aur skipped — {}", executor::DB_NOT_FINISHED)),
+            "reason not on the console:\n{text}"
+        );
         assert!(
             held(&report.steps[2].status),
             "{:?}",
