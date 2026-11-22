@@ -1201,8 +1201,16 @@ impl App {
         if executed > 0 {
             self.retry.clear();
             for s in &report.steps {
-                let failed = matches!(s.status, crate::executor::StepStatus::Failed { .. });
-                if failed && !update.ignores(&s.source_id) && !self.retry.contains(&s.source_id) {
+                // A step held back behind a failed pacman (#85) is retried with
+                // it, or `u` would rerun pacman and quietly leave aur out.
+                let failed = match &s.status {
+                    crate::executor::StepStatus::Failed { .. } => !update.ignores(&s.source_id),
+                    crate::executor::StepStatus::Skipped { reason } => {
+                        reason == crate::executor::DB_NOT_FINISHED
+                    }
+                    _ => false,
+                };
+                if failed && !self.retry.contains(&s.source_id) {
                     self.retry.push(s.source_id.clone());
                 }
             }
@@ -2167,6 +2175,43 @@ mod tests {
                 .all(|s| s.source_id == SourceId::flatpak())
         );
         assert!(!plan.is_empty());
+    }
+
+    #[test]
+    fn a_source_held_back_behind_pacman_is_retried_with_it() {
+        use crate::executor::{StepReport, StepStatus};
+        let mut app = app();
+        let row = |id: SourceId, status| StepReport {
+            label: id.to_string(),
+            source_id: id,
+            targets: 0,
+            status,
+        };
+        let report = ExecutionReport {
+            steps: vec![
+                row(
+                    SourceId::pacman(),
+                    StepStatus::Failed {
+                        detail: "exit 1".into(),
+                    },
+                ),
+                row(SourceId::flatpak(), StepStatus::Succeeded),
+                row(
+                    SourceId::aur(),
+                    StepStatus::Skipped {
+                        reason: crate::executor::DB_NOT_FINISHED.to_string(),
+                    },
+                ),
+            ],
+            log_path: std::path::PathBuf::from("/tmp/x.log"),
+        };
+        app.finish_update(&report, &Default::default());
+        assert!(app.is_enabled(&SourceId::pacman()));
+        assert!(
+            app.is_enabled(&SourceId::aur()),
+            "aur dropped from the retry"
+        );
+        assert!(!app.is_enabled(&SourceId::flatpak()), "flatpak ran fine");
     }
 
     #[test]
