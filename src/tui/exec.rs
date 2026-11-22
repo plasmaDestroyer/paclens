@@ -94,7 +94,10 @@ fn run_session(
     // per terminal session, so a fresh pty per step asked again for pacman
     // and again for the AUR helper; one session asks once (2026-10-08).
     let mut steps: Vec<StepReport> = Vec::new();
-    let mut runnable: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut runnable: Vec<(usize, Vec<String>, bool)> = Vec::new();
+    // A step on pacman's db skipped before the run still holds back the
+    // later ones (#85); one that runs is guarded inside the script.
+    let mut db_skipped = false;
     for (i, step) in plan.steps.iter().enumerate() {
         steps.push(StepReport {
             source_id: step.source_id.clone(),
@@ -106,8 +109,13 @@ fn run_session(
                 reason: "cancelled".to_string(),
             },
         });
-        match skip_reason(step, tool) {
+        let reason = match (step.pacman_db && db_skipped, skip_reason(step, tool)) {
+            (true, _) => Some(executor::DB_NOT_FINISHED),
+            (false, reason) => reason,
+        };
+        match reason {
             Some(reason) => {
+                db_skipped |= step.pacman_db;
                 log.line(&format!("{}: skipped — {reason}", step.label));
                 steps[i].status = StepStatus::Skipped {
                     reason: reason.to_string(),
@@ -116,7 +124,7 @@ fn run_session(
             None => {
                 let argv = executor::effective_command(step, tool);
                 log.line(&format!("{}: running {}", step.label, argv.join(" ")));
-                runnable.push((i, argv));
+                runnable.push((i, argv, step.pacman_db));
             }
         }
     }
@@ -145,10 +153,20 @@ fn run_session(
         let Some(step) = steps.get_mut(i) else {
             continue;
         };
-        step.status = if code == 0 {
+        step.status = if code.is_none() {
+            log.line(&format!(
+                "{}: skipped — {}",
+                step.label,
+                executor::DB_NOT_FINISHED
+            ));
+            StepStatus::Skipped {
+                reason: executor::DB_NOT_FINISHED.to_string(),
+            }
+        } else if code == Some(0) {
             log.line(&format!("{}: completed, exit 0", step.label));
             StepStatus::Succeeded
         } else {
+            let code = code.unwrap_or_default();
             log.line(&format!("{}: failed, exit {code}", step.label));
             tracing::error!(source = %step.source_id, code, "update step failed");
             StepStatus::Failed {
@@ -186,16 +204,18 @@ fn sh_quote(arg: &str) -> String {
 
 /// The shell script for one run: optionally one `sudo -v` (and a keepalive
 /// loop that dies with the script), then each step behind a `::` header,
-/// appending `<index> <exit code>` to `status_file` as it finishes.
+/// appending `<index> <exit code>` to `status_file` as it finishes. A step on
+/// pacman's db (the bool) runs only while every earlier one exited 0; else it
+/// prints why and records `<index> held` (#85, design §3).
 fn session_script(
-    steps: &[(usize, Vec<String>)],
+    steps: &[(usize, Vec<String>, bool)],
     prime: bool,
     keepalive: Option<std::time::Duration>,
     status_file: &std::path::Path,
 ) -> String {
     let file = sh_quote(&status_file.to_string_lossy());
     // Ctrl-C anywhere stops the run, not just the step it lands in.
-    let mut script = String::from("trap 'exit 130' INT\n");
+    let mut script = String::from("trap 'exit 130' INT\ndb=0\n");
     if prime {
         // No password, no run: a cancelled or failed prompt ends it here.
         script.push_str("sudo -v || exit 1\n");
@@ -206,23 +226,36 @@ fn session_script(
             ));
         }
     }
-    for (i, argv) in steps {
+    for (i, argv, pacman_db) in steps {
         let cmd: Vec<String> = argv.iter().map(|a| sh_quote(a)).collect();
-        script.push_str(&format!(
-            "printf '\\033[1m:: %s\\033[0m\\n' {}\n{}\necho \"{i} $?\" >> {file}\n",
-            sh_quote(&argv.join(" ")),
+        let shown = sh_quote(&argv.join(" "));
+        let run = format!(
+            "printf '\\033[1m:: %s\\033[0m\\n' {shown}\n{}\nrc=$?\necho \"{i} $rc\" >> {file}\n",
             cmd.join(" ")
-        ));
+        );
+        if *pacman_db {
+            script.push_str(&format!(
+                "if [ \"$db\" = 0 ]; then\n{run}[ \"$rc\" = 0 ] || db=1\nelse\nprintf ':: %s skipped — %s\\n' {shown} {}\necho \"{i} held\" >> {file}\nfi\n",
+                sh_quote(executor::DB_NOT_FINISHED)
+            ));
+        } else {
+            script.push_str(&run);
+        }
     }
     script
 }
 
-/// `<index> <exit code>` lines, as `session_script` writes them.
-fn parse_statuses(text: &str) -> Vec<(usize, i32)> {
+/// `<index> <exit code>` lines, as `session_script` writes them; `held` is
+/// `None` (#85).
+fn parse_statuses(text: &str) -> Vec<(usize, Option<i32>)> {
     text.lines()
         .filter_map(|l| {
             let (i, code) = l.split_once(' ')?;
-            Some((i.parse().ok()?, code.trim().parse().ok()?))
+            let code = match code.trim() {
+                "held" => None,
+                code => Some(code.parse().ok()?),
+            };
+            Some((i.parse().ok()?, code))
         })
         .collect()
 }
@@ -387,15 +420,18 @@ mod tests {
 
     #[test]
     fn statuses_parse_and_garbage_is_skipped() {
-        assert_eq!(parse_statuses("0 0\n1 2\nnope\n"), vec![(0, 0), (1, 2)]);
+        assert_eq!(
+            parse_statuses("0 0\n1 2\nnope\n2 held\n3 x\n"),
+            vec![(0, Some(0)), (1, Some(2)), (2, None)]
+        );
     }
 
     #[test]
     fn the_script_primes_once_and_records_every_step() {
         let script = session_script(
             &[
-                (0, vec!["sudo".into(), "pacman".into(), "-Syu".into()]),
-                (2, vec!["paru".into(), "-Sua".into()]),
+                (0, vec!["sudo".into(), "pacman".into(), "-Syu".into()], true),
+                (2, vec!["paru".into(), "-Sua".into()], true),
             ],
             true,
             None,
@@ -407,8 +443,8 @@ mod tests {
             "a cancelled prompt must stop the run"
         );
         assert!(script.starts_with("trap 'exit 130' INT"), "{script}");
-        assert!(script.contains("echo \"0 $?\" >> '/tmp/s'"), "{script}");
-        assert!(script.contains("echo \"2 $?\" >> '/tmp/s'"), "{script}");
+        assert!(script.contains("echo \"0 $rc\" >> '/tmp/s'"), "{script}");
+        assert!(script.contains("echo \"2 $rc\" >> '/tmp/s'"), "{script}");
     }
 
     /// The bug this pins: each step got a fresh pty, and sudo caches a
@@ -543,5 +579,96 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pacman (a db step running `pacman`), flatpak, then paru (a db step).
+    fn db_plan(pacman: &str) -> ActionPlan {
+        let mut plan = plan_for(pacman);
+        plan.steps[0].label = "pacman".to_string();
+        plan.steps[0].source_id = SourceId::pacman();
+        plan.steps[0].pacman_db = true;
+        let mut flatpak = plan_for("echo FLATPAK-RAN").steps.remove(0);
+        flatpak.label = "flatpak".to_string();
+        let mut aur = plan_for("echo AUR-$((40+2))").steps.remove(0);
+        aur.label = "aur".to_string();
+        aur.source_id = SourceId::aur();
+        aur.pacman_db = true;
+        plan.steps.push(flatpak);
+        plan.steps.push(aur);
+        plan
+    }
+
+    fn run_db_plan(
+        tag: &str,
+        plan: ActionPlan,
+        tool: Option<&str>,
+    ) -> (String, ExecutionReport, String) {
+        let dir = std::env::temp_dir().join(format!("paclens-exec-{tag}-{}", std::process::id()));
+        let session = start(
+            plan,
+            tool.map(str::to_string),
+            (24, 200),
+            Some(dir.clone()),
+            Default::default(),
+        );
+        let (text, report) = drain(&session, None);
+        let log = std::fs::read_to_string(&report.log_path).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        (text, report, log)
+    }
+
+    fn held(status: &StepStatus) -> bool {
+        matches!(status, StepStatus::Skipped { reason } if reason == executor::DB_NOT_FINISHED)
+    }
+
+    #[test]
+    fn a_failed_pacman_step_never_reaches_the_aur_command() {
+        let (text, report, log) = run_db_plan("held", db_plan("exit 1"), None);
+        assert!(!text.contains("AUR-42"), "paru ran:\n{text}");
+        assert!(
+            text.contains("FLATPAK-RAN"),
+            "flatpak must still run:\n{text}"
+        );
+        assert!(
+            text.contains(executor::DB_NOT_FINISHED),
+            "reason not shown:\n{text}"
+        );
+        assert!(
+            held(&report.steps[2].status),
+            "{:?}",
+            report.steps[2].status
+        );
+        assert_eq!(report.fatal(|_| false), 1);
+        assert!(
+            log.contains(&format!("aur: skipped — {}", executor::DB_NOT_FINISHED)),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_succeeded_pacman_step_lets_the_aur_command_run() {
+        let (text, report, _) = run_db_plan("ok", db_plan("true"), None);
+        assert!(text.contains("AUR-42"), "{text}");
+        assert_eq!(report.succeeded(), 3, "{:?}", report.steps);
+    }
+
+    #[test]
+    fn a_pacman_step_skipped_before_the_run_holds_the_aur_command() {
+        let mut plan = db_plan("true");
+        plan.steps[0].privileged = true; // no tool → skipped before the script
+        let (text, report, _) = run_db_plan("notool", plan, None);
+        assert!(!text.contains("AUR-42"), "{text}");
+        assert!(
+            held(&report.steps[2].status),
+            "{:?}",
+            report.steps[2].status
+        );
+    }
+
+    #[test]
+    fn ctrl_c_in_pacman_stops_before_the_aur_command() {
+        let (text, report, _) = run_db_plan("int", db_plan("kill -INT $PPID; sleep 1"), None);
+        assert!(!text.contains("AUR-42"), "{text}");
+        assert!(!matches!(report.steps[2].status, StepStatus::Succeeded));
     }
 }
