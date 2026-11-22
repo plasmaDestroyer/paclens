@@ -61,6 +61,9 @@ pub fn run(
     if let Some(why) = blocked {
         anyhow::bail!("nothing ran: {why}");
     }
+    if let Some(note) = aur_note(&plan, styles) {
+        print!("{note}");
+    }
     execute_flow(config, &plan, parallel, styles)
 }
 
@@ -151,6 +154,13 @@ fn prime_privilege(plan: &ActionPlan, tool: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+/// The #85 note, on a real run and a dry run alike: the AUR helper runs and
+/// pacman's `-Syu` does not, so its repo deps come from the current sync db.
+fn aur_note(plan: &ActionPlan, s: &Styles) -> Option<String> {
+    executor::aur_without_pacman(plan)
+        .then(|| s.dim(&format!("  note: {}\n", executor::AUR_ON_CURRENT_DB)))
+}
+
 /// The plan, once: each step's label and the exact command that will run,
 /// privilege prefix included, so the preview and the run cannot disagree
 /// (P1). No package list, because none was looked up (2026-09-17). Under
@@ -175,8 +185,8 @@ fn render_plan(
     };
 
     let mut out = format!("{}\n", summary);
-    if executor::aur_without_pacman(plan) {
-        out.push_str(&s.dim(&format!("  note: {}\n", executor::AUR_ON_CURRENT_DB)));
+    if let Some(note) = aur_note(plan, s) {
+        out.push_str(&note);
     }
     let label_w = plan
         .steps
@@ -397,6 +407,31 @@ mod tests {
             mirror: None,
             shadows: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_aur_plan_without_pacman_carries_the_sync_db_note() {
+        let aur = crate::model::ActionStep {
+            source_id: SourceId::aur(),
+            pacman_db: true,
+            ..plan_step("paru -Sua", true, false)
+        };
+        let pacman = crate::model::ActionStep {
+            pacman_db: true,
+            ..plan_step("pacman -Syu", true, true)
+        };
+        let only_aur = ActionPlan {
+            steps: vec![aur.clone()],
+        };
+        let text = render_plan(&only_aur, Some("sudo"), false, true, &plain());
+        assert!(text.contains(executor::AUR_ON_CURRENT_DB), "{text}");
+        assert!(aur_note(&only_aur, &plain()).is_some());
+        let both = ActionPlan {
+            steps: vec![pacman, aur],
+        };
+        let text = render_plan(&both, Some("sudo"), false, true, &plain());
+        assert!(!text.contains(executor::AUR_ON_CURRENT_DB), "{text}");
+        assert!(aur_note(&both, &plain()).is_none());
     }
 
     #[test]
