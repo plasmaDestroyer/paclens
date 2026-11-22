@@ -171,7 +171,28 @@ pub fn effective_command(step: &ActionStep, tool: Option<&str>) -> Vec<String> {
 /// The CLI preview and the executor both call this, so what the plan promises
 /// and what runs cannot diverge (the same contract as [`effective_command`]).
 pub fn runs_in_background(step: &ActionStep, tool: Option<&str>) -> bool {
-    !step.interactive && !step.privileged && skip_reason(step, tool).is_none()
+    // A step on pacman's db waits its turn: it shares the lock, and [`held_back`]
+    // needs the one before it to have finished.
+    !step.interactive && !step.privileged && !step.pacman_db && skip_reason(step, tool).is_none()
+}
+
+/// Why a step on pacman's db is not run after one that did not succeed (#85).
+pub const DB_NOT_FINISHED: &str =
+    "pacman did not finish; repo deps would be installed onto an un-upgraded system";
+
+/// Must `step` be skipped because an earlier step on pacman's db did not
+/// succeed (#85)? A failed `-Syu` can leave the sync db newer than the system,
+/// and an AUR helper's `-Sua` then installs repo packages from it — a partial
+/// upgrade (design §3). Anything short of `Succeeded` counts: failed, killed,
+/// skipped. Steps that never touch the db are not held.
+pub fn held_back<'a>(
+    step: &ActionStep,
+    earlier: impl IntoIterator<Item = (&'a ActionStep, &'a StepStatus)>,
+) -> bool {
+    step.pacman_db
+        && earlier
+            .into_iter()
+            .any(|(s, status)| s.pacman_db && *status != StepStatus::Succeeded)
 }
 
 /// How many steps would actually run.
@@ -299,6 +320,25 @@ fn foreground_step(step: &ActionStep, runner: &impl StepRunner, tool: Option<&st
     }
 }
 
+/// Run the terminal-owning steps one after another, in plan order — both
+/// paths, so the #85 guard lives in one place.
+fn foreground_steps<'a>(
+    steps: impl Iterator<Item = (usize, &'a ActionStep)>,
+    runner: &impl StepRunner,
+    tool: Option<&str>,
+) -> Vec<(usize, StepOutcome)> {
+    let mut done: Vec<(usize, &ActionStep, StepOutcome)> = Vec::new();
+    for (i, step) in steps {
+        let outcome = if held_back(step, done.iter().map(|(_, s, o)| (*s, &o.status))) {
+            skipped_step(step, DB_NOT_FINISHED)
+        } else {
+            foreground_step(step, runner, tool)
+        };
+        done.push((i, step, outcome));
+    }
+    done.into_iter().map(|(i, _, o)| (i, o)).collect()
+}
+
 /// The session header, identical for both paths.
 fn open_session(plan: &ActionPlan, log: &mut UpdateLog, tool: Option<&str>) {
     log.line("update session started");
@@ -347,8 +387,9 @@ fn close_session(
 }
 
 /// Execute a pre-built plan, step by step, logging every command before and
-/// after. One step failing never blocks the next (roadmap behavior rules); a
-/// failed launch is reported, not raised. Infallible by design: every outcome
+/// after. One step failing never blocks the next (roadmap behavior rules) —
+/// except that a step on pacman's db does not run after one that did not
+/// succeed ([`held_back`], #85). A failed launch is reported, not raised. Infallible by design: every outcome
 /// lands in the report.
 pub fn execute(
     plan: &ActionPlan,
@@ -357,10 +398,9 @@ pub fn execute(
     tool: Option<&str>,
 ) -> ExecutionReport {
     open_session(plan, log, tool);
-    let outcomes = plan
-        .steps
-        .iter()
-        .map(|step| foreground_step(step, runner, tool))
+    let outcomes = foreground_steps(plan.steps.iter().enumerate(), runner, tool)
+        .into_iter()
+        .map(|(_, o)| o)
         .collect();
     close_session(plan, outcomes, log)
 }
@@ -414,13 +454,14 @@ pub fn execute_concurrent(
 
         // The terminal belongs to these, one at a time, in plan order — this
         // is where pacman asks its questions and sudo asks for a password.
-        let mut done: Vec<(usize, StepOutcome)> = plan
-            .steps
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !in_background[*i])
-            .map(|(i, step)| (i, foreground_step(step, runner, tool)))
-            .collect();
+        let mut done = foreground_steps(
+            plan.steps
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !in_background[*i]),
+            runner,
+            tool,
+        );
 
         for (i, handle) in handles {
             let outcome = handle.join().unwrap_or_else(|_| StepOutcome {
@@ -1123,5 +1164,156 @@ mod tests {
             ignored_line(&report, |id| *id != SourceId::aur()).as_deref(),
             Some("ignored by update.ignore_failures, not counted against the run — flatpak")
         );
+    }
+
+    // --- #85: a pacman step that did not succeed holds back the AUR helper ---
+
+    fn pacman_step() -> ActionStep {
+        let mut st = step(SourceId::pacman(), &[], &["pacman", "-Syu"]);
+        st.pacman_db = true;
+        st
+    }
+
+    fn aur_step() -> ActionStep {
+        let mut st = privileged_step(SourceId::aur(), &[], &["paru", "-Sua"], false);
+        st.pacman_db = true;
+        st
+    }
+
+    fn held(report: &ExecutionReport, i: usize) -> bool {
+        report.steps[i].status
+            == StepStatus::Skipped {
+                reason: DB_NOT_FINISHED.to_string(),
+            }
+    }
+
+    /// pacman's outcome → did paru run? Every non-zero outcome, the signal
+    /// (Ctrl-C) and a launch error included, holds it back; flatpak runs.
+    fn run_after_pacman(
+        tag: &str,
+        pacman: anyhow::Result<Option<i32>>,
+    ) -> (ExecutionReport, Vec<Vec<String>>, String) {
+        let dir = sandbox(tag);
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        let runner = ScriptedRunner::new(vec![pacman]);
+        let p = plan(vec![pacman_step(), flatpak_user_step(), aur_step()]);
+        let report = execute(&p, &runner, &mut log, Some("sudo"));
+        let calls = runner.calls.borrow().clone();
+        let text = log_text(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        (report, calls, text)
+    }
+
+    #[test]
+    fn a_failed_pacman_step_skips_the_aur_helper_with_the_reason() {
+        let (report, calls, log) = run_after_pacman("held-fail", Ok(Some(1)));
+        assert!(held(&report, 2), "{:?}", report.steps[2].status);
+        assert!(!calls.iter().any(|c| c[0] == "paru"), "{calls:?}");
+        assert_eq!(
+            report.steps[1].status,
+            StepStatus::Succeeded,
+            "flatpak still runs"
+        );
+        assert_eq!(report.fatal(|_| false), 1, "the run fails on pacman");
+        assert_eq!(
+            report.skipped(),
+            1,
+            "held back counts as skipped, not failed"
+        );
+        assert!(
+            log.contains(&format!("aur: skipped — {DB_NOT_FINISHED}")),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_killed_or_unlaunched_pacman_step_holds_the_helper_too() {
+        for (tag, outcome) in [
+            ("held-sig", Ok(None)),
+            ("held-launch", Err(anyhow::anyhow!("no such file"))),
+        ] {
+            let (report, calls, _) = run_after_pacman(tag, outcome);
+            assert!(held(&report, 2), "{:?}", report.steps[2].status);
+            assert!(!calls.iter().any(|c| c[0] == "paru"), "{calls:?}");
+        }
+    }
+
+    #[test]
+    fn a_succeeded_pacman_step_lets_the_helper_run() {
+        let (report, calls, _) = run_after_pacman("held-ok", Ok(Some(0)));
+        assert_eq!(report.steps[2].status, StepStatus::Succeeded);
+        assert!(calls.iter().any(|c| c[0] == "paru"), "{calls:?}");
+    }
+
+    #[test]
+    fn a_pacman_step_skipped_for_want_of_sudo_holds_the_helper() {
+        let dir = sandbox("held-notool");
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        let runner = ScriptedRunner::new(vec![]);
+        let report = execute(
+            &plan(vec![pacman_step(), aur_step()]),
+            &runner,
+            &mut log,
+            None,
+        );
+        assert!(held(&report, 1), "{:?}", report.steps[1].status);
+        assert!(runner.calls.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_no_pacman_step_the_helper_runs() {
+        let dir = sandbox("held-only-aur");
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        let runner = ScriptedRunner::new(vec![]);
+        let report = execute(
+            &plan(vec![flatpak_user_step(), aur_step()]),
+            &runner,
+            &mut log,
+            None,
+        );
+        assert_eq!(report.steps[1].status, StepStatus::Succeeded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn held_back_ignores_steps_off_pacmans_db() {
+        let failed = StepStatus::Failed {
+            detail: "exit 1".into(),
+        };
+        let flatpak = flatpak_user_step();
+        assert!(
+            !held_back(&aur_step(), [(&flatpak, &failed)]),
+            "flatpak failing holds nothing"
+        );
+        assert!(
+            !held_back(&flatpak, [(&pacman_step(), &failed)]),
+            "flatpak is never held"
+        );
+        assert!(held_back(&aur_step(), [(&pacman_step(), &failed)]));
+    }
+
+    #[test]
+    fn parallel_runs_hold_the_helper_back_too() {
+        let dir = sandbox("held-par");
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        let runner = ParallelRunner::new(Duration::ZERO, "pacman");
+        let p = plan(vec![pacman_step(), background_step("flatpak"), aur_step()]);
+        let report = execute_concurrent(&p, &runner, &mut log, Some("sudo"));
+        assert!(held(&report, 2), "{:?}", report.steps[2].status);
+        assert_eq!(
+            runner.via("terminal"),
+            vec!["sudo".to_string()],
+            "paru never ran"
+        );
+        assert_eq!(report.steps[1].status, StepStatus::Succeeded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_step_on_pacmans_db_never_runs_in_the_background() {
+        let mut aur = aur_step();
+        aur.interactive = false;
+        assert!(!runs_in_background(&aur, None));
     }
 }
