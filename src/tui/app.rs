@@ -1187,10 +1187,18 @@ impl App {
         let failed: Vec<String> = report
             .steps
             .iter()
-            .filter(|s| matches!(s.status, crate::executor::StepStatus::Failed { .. }))
-            .map(|s| match update.ignores(&s.source_id) {
-                true => format!("{} (ignored)", s.label),
-                false => s.label.clone(),
+            .filter_map(|s| match &s.status {
+                crate::executor::StepStatus::Failed { .. } => {
+                    Some(if update.ignores(&s.source_id) {
+                        format!("{} (ignored) failed", s.label)
+                    } else {
+                        format!("{} failed", s.label)
+                    })
+                }
+                status if status.missing_privilege_tool() => {
+                    Some(format!("{} could not run", s.label))
+                }
+                _ => None,
             })
             .collect();
         // ponytail: retry is the plan narrowed, not a key — `u` stays the
@@ -1236,15 +1244,15 @@ impl App {
                 self.enabled.insert(s.id.clone(), on);
             }
         }
-        self.last_run = Some(if executed == 0 {
-            ("cancelled — nothing ran".to_string(), false)
-        } else if failed.is_empty() {
-            (format!("{executed} ok"), false)
-        } else {
+        self.last_run = Some(if !failed.is_empty() {
             (
-                format!("{} failed{LOG_HINT}", failed.join(", ")),
+                format!("{}{LOG_HINT}", failed.join(", ")),
                 report.fatal(|id| update.ignores(id)) > 0,
             )
+        } else if executed == 0 {
+            ("cancelled — nothing ran".to_string(), false)
+        } else {
+            (format!("{executed} ok"), false)
         });
     }
 
@@ -2152,6 +2160,28 @@ mod tests {
         let (outcome, failed) = app.last_run().expect("outcome kept");
         assert!(!failed, "an ignored failure must not turn the outcome red");
         assert!(outcome.contains("flatpak (ignored) failed"), "{outcome}");
+    }
+
+    #[test]
+    fn finish_update_marks_a_no_tool_skip_red_even_when_nothing_ran() {
+        let mut app = app();
+        let mut report = sample_report();
+        report.steps[0].label = "pacman".to_string();
+        report.steps[0].status = crate::executor::StepStatus::Skipped {
+            reason: crate::executor::NO_PRIVILEGE_TOOL.to_string(),
+        };
+        app.finish_update(&report, &Default::default());
+        let (text, red) = app.last_run().expect("outcome kept");
+        assert!(red);
+        assert!(text.contains("pacman could not run"), "{text}");
+        report.steps.push(crate::executor::StepReport {
+            source_id: SourceId::flatpak(),
+            label: "flatpak".to_string(),
+            targets: 0,
+            status: crate::executor::StepStatus::Succeeded,
+        });
+        app.finish_update(&report, &Default::default());
+        assert!(app.last_run().expect("outcome kept").1);
     }
 
     fn failed_on(ids: &[SourceId]) -> ExecutionReport {

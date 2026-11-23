@@ -77,14 +77,6 @@ fn execute_flow(
     let sudo_loop = config.update.loop_interval();
     let tool = executor::sudo::detect();
 
-    // Counted in commands, not packages: nothing was looked up, so there is no
-    // package count to offer. Commands rather than sources, because flatpak
-    // contributes two steps and the prompt must match what runs (2026-09-17).
-    if executor::executable_steps(plan, tool) == 0 {
-        println!("\n{}", styles.dim("nothing to execute"));
-        return Ok(());
-    }
-
     // A warm timestamp only once there is one to keep warm (#24).
     let primed = prime_privilege(plan, tool);
     if executor::sudo::worth_priming(plan, tool) && !primed {
@@ -118,12 +110,29 @@ fn execute_flow(
 /// The run's exit: an ignored source's failure is in the report, never in the
 /// exit code (#23).
 fn outcome(report: &ExecutionReport, update: &crate::config::schema::Update) -> anyhow::Result<()> {
-    let fatal = report.fatal(|id| update.ignores(id));
-    if fatal > 0 {
-        anyhow::bail!(
-            "{fatal} of {} sources failed — see the log above",
+    let mut errors = Vec::new();
+    let failed = report
+        .steps
+        .iter()
+        .filter(|s| matches!(s.status, StepStatus::Failed { .. }) && !update.ignores(&s.source_id))
+        .count();
+    if failed > 0 {
+        errors.push(format!(
+            "{failed} of {} sources failed — see the log above",
             report.executed()
-        );
+        ));
+    }
+    for step in &report.steps {
+        if step.status.missing_privilege_tool() {
+            errors.push(format!(
+                "{} could not run: {}",
+                step.label,
+                executor::NO_PRIVILEGE_TOOL
+            ));
+        }
+    }
+    if !errors.is_empty() {
+        anyhow::bail!("{}", errors.join("; "));
     }
     Ok(())
 }
@@ -237,19 +246,22 @@ fn render_report(
         b = s.bullet()
     );
     let fatal = report.fatal(|id| update.ignores(id));
-    let ignored = report.failed() - fatal;
-    let headline = if report.failed() == 0 {
-        s.summary_ok(&counts)
-    } else {
-        let mut text = format!("{counts} {b} {} failed", report.failed(), b = s.bullet());
+    let ignored = report
+        .steps
+        .iter()
+        .filter(|s| matches!(s.status, StepStatus::Failed { .. }) && update.ignores(&s.source_id))
+        .count();
+    let mut text = counts;
+    if report.failed() > 0 {
+        text.push_str(&format!(" {b} {} failed", report.failed(), b = s.bullet()));
         if ignored > 0 {
             text.push_str(&format!(" ({ignored} ignored)"));
         }
-        if fatal > 0 {
-            s.error(&text)
-        } else {
-            s.summary_ok(&text)
-        }
+    }
+    let headline = if fatal > 0 {
+        s.error(&text)
+    } else {
+        s.summary_ok(&text)
     };
 
     let mut out = String::new();
@@ -703,6 +715,123 @@ mod tests {
         // Nothing ignored: no mark anywhere.
         let plain_text = render_report(&r, &Default::default(), &plain());
         assert!(!plain_text.contains("ignored"), "{plain_text}");
+    }
+
+    #[test]
+    fn a_no_tool_skip_names_the_step_in_the_error() {
+        let skipped = step(
+            SourceId::pacman(),
+            0,
+            StepStatus::Skipped {
+                reason: executor::NO_PRIVILEGE_TOOL.to_string(),
+            },
+        );
+        let mut r = report(vec![skipped]);
+        let err = outcome(&r, &Default::default()).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "pacman could not run: no privilege tool found (sudo/doas/pkexec)"
+        );
+        r.steps.push(step(
+            SourceId::aur(),
+            0,
+            StepStatus::Skipped {
+                reason: executor::DB_NOT_FINISHED.to_string(),
+            },
+        ));
+        assert_eq!(
+            outcome(&r, &Default::default()).unwrap_err().to_string(),
+            err
+        );
+        r.steps.push(step(
+            SourceId::cargo(),
+            0,
+            StepStatus::Failed {
+                detail: "exit 1".to_string(),
+            },
+        ));
+        assert_eq!(
+            outcome(&r, &Default::default()).unwrap_err().to_string(),
+            format!("1 of 1 sources failed — see the log above; {err}")
+        );
+    }
+
+    #[test]
+    fn report_headline_is_red_only_for_fatal_outcomes() {
+        let s = Styles::resolve(false, ColorTheme::Dark, true);
+        let update = crate::config::schema::Update {
+            ignore_failures: vec!["flatpak".to_string()],
+            ..Default::default()
+        };
+        for (status, red) in [
+            (
+                StepStatus::Skipped {
+                    reason: executor::NO_PRIVILEGE_TOOL.to_string(),
+                },
+                true,
+            ),
+            (
+                StepStatus::Skipped {
+                    reason: executor::DB_NOT_FINISHED.to_string(),
+                },
+                false,
+            ),
+            (
+                StepStatus::Skipped {
+                    reason: "cancelled".to_string(),
+                },
+                false,
+            ),
+            (
+                StepStatus::Failed {
+                    detail: "exit 1".to_string(),
+                },
+                false,
+            ),
+        ] {
+            let r = report(vec![step(SourceId::flatpak(), 0, status)]);
+            let plain_text = render_report(&r, &update, &plain());
+            let headline = plain_text.lines().next().unwrap();
+            let expected = if red {
+                s.error(headline)
+            } else {
+                s.summary_ok(headline)
+            };
+            assert_eq!(
+                render_report(&r, &update, &s).lines().next(),
+                Some(expected.as_str())
+            );
+            assert_eq!(outcome(&r, &update).is_err(), red);
+        }
+    }
+
+    #[test]
+    fn a_no_tool_skip_and_ignored_failure_keep_separate_counts() {
+        let r = report(vec![
+            step(
+                SourceId::pacman(),
+                0,
+                StepStatus::Skipped {
+                    reason: executor::NO_PRIVILEGE_TOOL.to_string(),
+                },
+            ),
+            step(
+                SourceId::flatpak(),
+                0,
+                StepStatus::Failed {
+                    detail: "exit 1".to_string(),
+                },
+            ),
+        ]);
+        let update = crate::config::schema::Update {
+            ignore_failures: vec!["flatpak".to_string()],
+            ..Default::default()
+        };
+        assert!(render_report(&r, &update, &plain()).contains("1 failed (1 ignored)"));
+        assert_eq!(
+            outcome(&r, &update).unwrap_err().to_string(),
+            "pacman could not run: no privilege tool found (sudo/doas/pkexec)"
+        );
     }
 
     #[test]

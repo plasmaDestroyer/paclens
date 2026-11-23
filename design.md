@@ -2391,6 +2391,14 @@ YYYY-MM-DD | no --noconfirm for pacman
            | helper uses the current sync db. Whether to warn when that db is
            | newer than the last full upgrade is still open.
 
+2026-11-23 | missing privilege tool fails the update run (follow-up to #85)
+           | A privileged step skipped for want of sudo/doas/pkexec stays
+           | Skipped with its reason, but makes the run fail: exit 0 would
+           | claim an upgrade that never ran. This follows the step's
+           | privilege requirement, not its source name. `ignore_failures`
+           | covers failed commands only, not this skip. A held-back or
+           | cancelled step alone does not fail the run.
+
 ```
 
 ---

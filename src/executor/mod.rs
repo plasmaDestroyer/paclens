@@ -86,6 +86,16 @@ pub enum StepStatus {
     Skipped { reason: String },
 }
 
+impl StepStatus {
+    /// Only privileged steps receive this skip reason; held-back and
+    /// cancelled steps do not fail the run by themselves.
+    pub fn missing_privilege_tool(&self) -> bool {
+        matches!(self, Self::Skipped { reason } if reason == NO_PRIVILEGE_TOOL)
+    }
+}
+
+pub const NO_PRIVILEGE_TOOL: &str = "no privilege tool found (sudo/doas/pkexec)";
+
 /// One step's outcome, in plan order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepReport {
@@ -119,12 +129,15 @@ impl ExecutionReport {
         self.count(|s| matches!(s, StepStatus::Skipped { .. }))
     }
 
-    /// Failed steps that fail the run: every failure except those of a source
-    /// the user chose to ignore (#23). Ignored failures stay in `steps`.
+    /// Steps that fail the run: non-ignored failures (#23), and privileged
+    /// steps that could not run. Ignoring failures does not cover skips.
     pub fn fatal(&self, ignores: impl Fn(&SourceId) -> bool) -> usize {
         self.steps
             .iter()
-            .filter(|s| matches!(s.status, StepStatus::Failed { .. }) && !ignores(&s.source_id))
+            .filter(|s| {
+                s.status.missing_privilege_tool()
+                    || (matches!(s.status, StepStatus::Failed { .. }) && !ignores(&s.source_id))
+            })
             .count()
     }
 
@@ -137,7 +150,7 @@ impl ExecutionReport {
 /// "show error, do not proceed with privileged operations").
 pub fn skip_reason(step: &ActionStep, tool: Option<&str>) -> Option<&'static str> {
     if step.privileged && tool.is_none() {
-        Some("no privilege tool found (sudo/doas/pkexec)")
+        Some(NO_PRIVILEGE_TOOL)
     } else {
         None
     }
@@ -1180,6 +1193,43 @@ mod tests {
     }
 
     // --- #85: a pacman step that did not succeed holds back the AUR helper ---
+
+    #[test]
+    fn a_privileged_no_tool_skip_is_fatal_even_for_an_ignored_source() {
+        let dir = sandbox("fatal-notool");
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        let runner = ScriptedRunner::new(vec![]);
+        let report = execute(
+            &plan(vec![step(SourceId::flatpak(), &[], &["flatpak", "update"])]),
+            &runner,
+            &mut log,
+            None,
+        );
+        assert!(report.steps[0].status.missing_privilege_tool());
+        assert_eq!(report.fatal(|_| false), 1);
+        assert_eq!(report.fatal(|_| true), 1);
+        assert_eq!(report.failed(), 0);
+        assert!(runner.calls.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn held_back_and_cancelled_steps_alone_are_not_fatal() {
+        for reason in [DB_NOT_FINISHED, "cancelled"] {
+            let report = ExecutionReport {
+                steps: vec![StepReport {
+                    source_id: SourceId::aur(),
+                    label: "aur".to_string(),
+                    targets: 0,
+                    status: StepStatus::Skipped {
+                        reason: reason.to_string(),
+                    },
+                }],
+                log_path: PathBuf::from("/tmp/x.log"),
+            };
+            assert_eq!(report.fatal(|_| false), 0, "{reason}");
+        }
+    }
 
     fn pacman_step() -> ActionStep {
         let mut st = step(SourceId::pacman(), &[], &["pacman", "-Syu"]);

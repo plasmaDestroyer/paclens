@@ -329,6 +329,56 @@ fn the_filter_reaches_the_plan_the_status_table_and_check() {
 }
 
 #[test]
+fn update_without_a_privilege_tool_exits_nonzero_and_names_the_skip() {
+    use std::io::Read;
+    for args in [vec!["update", "--only", "pacman"], vec!["update"]] {
+        let home = sandbox(if args.len() > 1 {
+            "no-tool-only"
+        } else {
+            "no-tool-mixed"
+        });
+        // Reuse the fake tools, then remove the only privilege tool. Nothing
+        // on the host's PATH can be executed, even on the mixed-source run.
+        assert!(run_faked(&home, &["update", "--dry-run"]).status.success());
+        std::fs::remove_file(home.join("bin/sudo")).expect("remove fake sudo");
+        // update requires a terminal; a pty reaches the real execution flow.
+        let pair = portable_pty::native_pty_system()
+            .openpty(Default::default())
+            .expect("open pty");
+        let mut cmd = portable_pty::CommandBuilder::new(BIN);
+        cmd.args(["--no-color"]);
+        cmd.args(&args);
+        cmd.env_clear();
+        cmd.env("HOME", &home);
+        cmd.env("PATH", home.join("bin"));
+        cmd.env("XDG_CONFIG_HOME", home.join("config"));
+        cmd.env("XDG_CACHE_HOME", home.join("cache"));
+        cmd.env("XDG_DATA_HOME", home.join("data"));
+        let mut child = pair.slave.spawn_command(cmd).expect("run update on pty");
+        drop(pair.slave);
+        let mut text = String::new();
+        pair.master
+            .try_clone_reader()
+            .expect("pty reader")
+            .read_to_string(&mut text)
+            .expect("read report");
+        assert!(!child.wait().expect("wait update").success(), "{text}");
+        assert!(
+            text.contains("pacman could not run: no privilege tool found (sudo/doas/pkexec)"),
+            "{text}"
+        );
+        assert!(
+            text.lines().any(|line| line
+                .split_whitespace()
+                .take(3)
+                .eq(["-", "pacman", "skipped"])),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+}
+
+#[test]
 fn check_without_a_cache_is_unknown_whatever_the_filter() {
     let home = sandbox("filter-check-nocache");
     let out = run(&home, &["status", "--check", "--disable", "bogus"]);
