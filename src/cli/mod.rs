@@ -4,6 +4,7 @@ mod cleanup;
 pub(crate) mod filter;
 pub(crate) mod history;
 mod migrate;
+mod output;
 mod overlaps;
 pub(crate) mod pacman;
 mod status;
@@ -25,6 +26,7 @@ use crate::logging;
 use crate::tui;
 
 use filter::SourceFilter;
+use output::OutputFormat;
 use style::Styles;
 
 /// A TUI-first pacman + Flatpak inspection and update tool for Arch Linux.
@@ -73,8 +75,12 @@ pub enum Command {
     Status {
         /// One line for status bars: the cached update count. Exit 0 up to
         /// date, 1 updates pending, 2 unknown. Never scans.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "format")]
         check: bool,
+        /// Output format (JSON implies --no-color).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+
         #[command(flatten)]
         filter: SourceFilter,
     },
@@ -94,9 +100,16 @@ pub enum Command {
     Why {
         /// The package name to explain.
         package: String,
+        /// Output format (JSON implies --no-color).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
     },
     /// List detected Flatpak/native overlaps.
-    Overlaps,
+    Overlaps {
+        /// Output format (JSON implies --no-color).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
     /// Show the migration advisory report for one overlap; --run executes it.
     Migrate {
         /// The overlap to report on: display name, package name, or app id.
@@ -113,6 +126,9 @@ pub enum Command {
         /// List every orphan, runtime and file instead of the largest few.
         #[arg(long)]
         all: bool,
+        /// Output format (JSON implies --no-color).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
     },
     /// What past upgrades changed, from pacman's own log.
     History {
@@ -129,6 +145,26 @@ pub enum Command {
     /// Everything after `pacman` goes to pacman untouched.
     #[command(disable_help_flag = true)]
     Pacman,
+}
+
+impl Command {
+    fn wants_json(&self) -> bool {
+        matches!(
+            self,
+            Command::Status {
+                format: OutputFormat::Json,
+                ..
+            } | Command::Why {
+                format: OutputFormat::Json,
+                ..
+            } | Command::Overlaps {
+                format: OutputFormat::Json
+            } | Command::Cleanup {
+                format: OutputFormat::Json,
+                ..
+            }
+        )
+    }
 }
 
 /// `--to` values for `migrate`, mapped onto the model's `Direction`.
@@ -151,6 +187,7 @@ impl From<MigrateTarget> for crate::model::Direction {
 pub fn run() -> ExitCode {
     let (argv, pacman_args) = split_pacman(std::env::args_os().collect());
     let mut cli = Cli::parse_from(argv);
+    cli.no_color |= cli.command.as_ref().is_some_and(Command::wants_json);
     cli.no_color |= no_color_requested(std::env::var_os("NO_COLOR"));
     let stderr_tty = std::io::stderr().is_terminal();
 
@@ -206,10 +243,12 @@ pub fn run() -> ExitCode {
         Command::Status {
             check: true,
             filter,
+            ..
         } => status::check(&filter),
         Command::Status {
             check: false,
             filter,
+            format,
         } => {
             let out_styles = Styles::resolve(
                 cli.no_color,
@@ -222,6 +261,7 @@ pub fn run() -> ExitCode {
                     cli.refresh,
                     config_path.as_deref(),
                     &filter,
+                    format,
                     &out_styles,
                 ),
                 &err_styles,
@@ -249,7 +289,7 @@ pub fn run() -> ExitCode {
                 &err_styles,
             )
         }
-        Command::Why { package } => {
+        Command::Why { package, format } => {
             let out_styles = Styles::resolve(
                 cli.no_color,
                 config.general.color_theme(),
@@ -261,19 +301,26 @@ pub fn run() -> ExitCode {
                     cli.refresh,
                     config_path.as_deref(),
                     &package,
+                    format,
                     &out_styles,
                 ),
                 &err_styles,
             )
         }
-        Command::Overlaps => {
+        Command::Overlaps { format } => {
             let out_styles = Styles::resolve(
                 cli.no_color,
                 config.general.color_theme(),
                 std::io::stdout().is_terminal(),
             );
             report(
-                overlaps::run(&config, cli.refresh, config_path.as_deref(), &out_styles),
+                overlaps::run(
+                    &config,
+                    cli.refresh,
+                    config_path.as_deref(),
+                    format,
+                    &out_styles,
+                ),
                 &err_styles,
             )
         }
@@ -308,7 +355,7 @@ pub fn run() -> ExitCode {
                 &err_styles,
             )
         }
-        Command::Cleanup { all } => {
+        Command::Cleanup { all, format } => {
             let out_styles = Styles::resolve(
                 cli.no_color,
                 config.general.color_theme(),
@@ -320,6 +367,7 @@ pub fn run() -> ExitCode {
                     cli.refresh,
                     config_path.as_deref(),
                     all,
+                    format,
                     &out_styles,
                 ),
                 &err_styles,
@@ -394,6 +442,72 @@ fn report(result: anyhow::Result<()>, styles: &Styles) -> ExitCode {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn wants_json_only_for_the_four_json_commands() {
+        for args in [
+            vec!["status"],
+            vec!["why", "firefox"],
+            vec!["overlaps"],
+            vec!["cleanup"],
+        ] {
+            for format in ["text", "json"] {
+                let cli = Cli::try_parse_from(
+                    [vec!["paclens"], args.clone(), vec!["--format", format]].concat(),
+                )
+                .unwrap();
+                assert_eq!(
+                    cli.command.unwrap().wants_json(),
+                    format == "json",
+                    "{args:?} {format}"
+                );
+            }
+            let cli = Cli::try_parse_from([vec!["paclens"], args].concat()).unwrap();
+            assert!(!cli.command.unwrap().wants_json(), "default is text");
+        }
+        for args in [
+            vec!["ui"],
+            vec!["update"],
+            vec!["migrate", "firefox"],
+            vec!["history"],
+            vec!["pacman"],
+            vec!["transcript"],
+        ] {
+            let cli = Cli::try_parse_from([vec!["paclens"], args].concat()).unwrap();
+            assert!(!cli.command.unwrap().wants_json());
+        }
+    }
+
+    #[test]
+    fn format_is_limited_to_four_commands_and_conflicts_with_check() {
+        for args in [
+            vec!["status"],
+            vec!["why", "firefox"],
+            vec!["overlaps"],
+            vec!["cleanup"],
+        ] {
+            assert!(
+                Cli::try_parse_from([vec!["paclens"], args, vec!["--format", "json"]].concat())
+                    .is_ok()
+            );
+        }
+        for args in [
+            vec!["update"],
+            vec!["migrate", "firefox"],
+            vec!["history"],
+            vec!["transcript"],
+            vec!["ui"],
+        ] {
+            assert!(
+                Cli::try_parse_from([vec!["paclens"], args, vec!["--format", "json"]].concat())
+                    .is_err()
+            );
+        }
+        let error =
+            Cli::try_parse_from(["paclens", "status", "--check", "--format", "json"]).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert!(Cli::try_parse_from(["paclens", "status", "--format", "xml"]).is_err());
+    }
 
     #[test]
     fn cli_definition_is_valid() {
@@ -541,7 +655,7 @@ mod tests {
     fn why_requires_a_package_argument() {
         assert!(Cli::try_parse_from(["paclens", "why"]).is_err());
         let cli = Cli::try_parse_from(["paclens", "why", "firefox"]).unwrap();
-        assert!(matches!(cli.command, Some(Command::Why { package }) if package == "firefox"));
+        assert!(matches!(cli.command, Some(Command::Why { package, .. }) if package == "firefox"));
     }
 
     #[test]

@@ -234,6 +234,10 @@ fn only_and_disable_together_are_refused_before_anything_runs() {
 /// nothing, and a checkupdates that reports one pacman update. Hermetic —
 /// no real package manager is reachable, so nothing can run for real.
 fn run_faked(home: &Path, args: &[&str]) -> std::process::Output {
+    run_faked_color(home, args, true)
+}
+
+fn run_faked_color(home: &Path, args: &[&str], no_color: bool) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt;
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).expect("fake bin dir");
@@ -249,7 +253,7 @@ fn run_faked(home: &Path, args: &[&str]) -> std::process::Output {
             .expect("chmod fake tool");
     }
     Command::new(BIN)
-        .args(["--no-color"])
+        .args(no_color.then_some("--no-color"))
         .args(args)
         .env_clear()
         .env("HOME", home)
@@ -419,4 +423,59 @@ fn pacman_non_utf8_argument_is_refused() {
         .expect("run paclens");
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not UTF-8"));
+}
+
+#[test]
+fn json_commands_emit_one_plain_object_and_keep_errors_off_stdout() {
+    let home = sandbox("json-commands");
+    // Dark is the default theme. No force-color switch exists; Styles gates
+    // ANSI on is_terminal(), and output() captures a pipe. Omit --no-color
+    // here so this covers the default path as well as JSON's own suppression.
+    for command in ["status", "overlaps", "cleanup"] {
+        let out = run_faked_color(&home, &[command, "--format", "json"], false);
+        assert!(out.status.success(), "{command}: {:?}", out);
+        assert!(!out.stdout.contains(&0x1b), "{command}: ANSI");
+        assert!(out.stdout.ends_with(b"\n"));
+        let json: serde_json::Value =
+            serde_json::from_slice(&out.stdout).expect("valid JSON output");
+        assert_eq!(json["schema"], 1);
+        assert_eq!(json["command"], command);
+    }
+    // Fake tools install no packages: the missing-name contract is tested.
+    let out = run_faked_color(
+        &home,
+        &["why", "missing-json-package", "--format", "json"],
+        false,
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no installed package named"));
+    let out = run(&home, &["status", "--check", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be used with"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn json_status_filters_sources_and_updates_before_serializing() {
+    let home = sandbox("json-filter");
+    for (flag, keep_pacman) in [("--disable", false), ("--only", true)] {
+        let out = run_faked(&home, &["status", "--format", "json", flag, "pacman"]);
+        assert!(out.status.success(), "{out:?}");
+        let json: serde_json::Value =
+            serde_json::from_slice(&out.stdout).expect("valid JSON output");
+        let sources = json["sources"].as_array().expect("source array");
+        if keep_pacman {
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0]["id"], "pacman");
+            assert_eq!(sources[0]["updates"], 1);
+            assert_eq!(json["updates"][0]["package_name"], "foo");
+        } else {
+            assert!(!sources.is_empty());
+            assert!(sources.iter().all(|s| s["id"] != "pacman"));
+            assert!(json["updates"].as_array().expect("update array").is_empty());
+        }
+    }
+    let _ = std::fs::remove_dir_all(&home);
 }

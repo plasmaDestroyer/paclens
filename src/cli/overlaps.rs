@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use super::output::{self, OutputFormat};
+
 use crate::analyzer;
 use crate::cli::style::Styles;
 use crate::config::Config;
@@ -18,6 +20,7 @@ pub fn run(
     config: &Config,
     refresh: bool,
     config_path: Option<&Path>,
+    format: OutputFormat,
     styles: &Styles,
 ) -> anyhow::Result<()> {
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
@@ -28,6 +31,10 @@ pub fn run(
         &config.overlap.extra_mappings,
     );
     let min = config.overlap.min_confidence();
+    if format == OutputFormat::Json {
+        print!("{}", render_json(&overlaps, &scan, min)?);
+        return Ok(());
+    }
     print!("{}", render_overlaps(&overlaps, &scan, min, styles));
     // The same command from two sources (#18): the other kind of
     // installed-twice, decided by PATH rather than by which app you launch.
@@ -41,16 +48,39 @@ pub fn run(
     Ok(())
 }
 
+fn visible_overlaps(overlaps: &[OverlapCandidate], min: MinConfidence) -> Vec<&OverlapCandidate> {
+    overlaps
+        .iter()
+        .filter(|o| min.allows(o.confidence))
+        .collect()
+}
+
+fn render_json(
+    overlaps: &[OverlapCandidate],
+    scan: &ScanResult,
+    min: MinConfidence,
+) -> anyhow::Result<String> {
+    #[derive(serde::Serialize)]
+    struct Payload<'a> {
+        overlaps: Vec<&'a OverlapCandidate>,
+        shadows: &'a [crate::analyzer::shadows::Shadow],
+    }
+    output::json(
+        "overlaps",
+        &Payload {
+            overlaps: visible_overlaps(overlaps, min),
+            shadows: &scan.shadows,
+        },
+    )
+}
+
 fn render_overlaps(
     overlaps: &[OverlapCandidate],
     scan: &ScanResult,
     min: MinConfidence,
     s: &Styles,
 ) -> String {
-    let shown: Vec<&OverlapCandidate> = overlaps
-        .iter()
-        .filter(|o| min.allows(o.confidence))
-        .collect();
+    let shown = visible_overlaps(overlaps, min);
 
     let mut out = String::new();
     let headline = if shown.is_empty() {
@@ -242,6 +272,32 @@ mod tests {
                 ..Tradeoff::default()
             },
         }
+    }
+
+    #[test]
+    fn json_uses_the_text_confidence_filter() {
+        let overlaps = vec![
+            overlap(Confidence::Confirmed, MatchMethod::KnownMap),
+            overlap(Confidence::Unknown, MatchMethod::DisplayNameMatch),
+        ];
+        let json: serde_json::Value = serde_json::from_str(
+            &render_json(&overlaps, &scan(), MinConfidence::Inferred).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["schema"], 1);
+        assert_eq!(json["command"], "overlaps");
+        assert_eq!(json["overlaps"].as_array().unwrap().len(), 1);
+        assert_eq!(json["overlaps"][0]["native_package"]["name"], "firefox");
+        assert_eq!(json["overlaps"][0]["confidence"], "confirmed");
+        assert_eq!(
+            json.pointer("/overlaps/0/tradeoff/flatpak_profile_size_bytes"),
+            Some(&serde_json::Value::Null)
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&overlaps, &scan(), MinConfidence::Unknown).unwrap())
+                .unwrap();
+        assert_eq!(json["overlaps"].as_array().unwrap().len(), 2);
+        assert_eq!(json["overlaps"][1]["confidence"], "unknown");
     }
 
     #[test]

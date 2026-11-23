@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use super::output::{self, OutputFormat};
+
 use crate::analyzer::{self, DepGraph, Verdict, WhyDetail, WhyReport, tree_lines};
 use crate::cli::style::Styles;
 use crate::config::Config;
@@ -18,6 +20,7 @@ pub fn run(
     refresh: bool,
     config_path: Option<&Path>,
     package: &str,
+    format: OutputFormat,
     styles: &Styles,
 ) -> anyhow::Result<()> {
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
@@ -37,6 +40,10 @@ pub fn run(
             anyhow::bail!("no installed package named {package:?}{hint}");
         }
         WhyReport::Found(detail) => {
+            if format == OutputFormat::Json {
+                print!("{}", render_json(detail)?);
+                return Ok(());
+            }
             print!(
                 "{}",
                 render_report(
@@ -49,6 +56,14 @@ pub fn run(
             Ok(())
         }
     }
+}
+
+fn render_json(detail: &WhyDetail) -> anyhow::Result<String> {
+    #[derive(serde::Serialize)]
+    struct Payload<'a> {
+        report: &'a WhyDetail,
+    }
+    output::json("why", &Payload { report: detail })
 }
 
 /// When the package arrived and how often it has moved, from the pacman log
@@ -247,6 +262,28 @@ mod tests {
             verdict: Verdict::LikelySafe,
             confidence: Confidence::Confirmed,
         }
+    }
+
+    #[test]
+    fn json_carries_report_and_edge_confidence() {
+        let mut detail = base();
+        detail.tree.push(TreeNode {
+            name: "app".into(),
+            confidence: Confidence::Unknown,
+            children: Vec::new(),
+            truncated: 2,
+        });
+        detail.confidence = Confidence::Unknown;
+        detail.verdict = Verdict::Unclear;
+        let json: serde_json::Value = serde_json::from_str(&render_json(&detail).unwrap()).unwrap();
+        assert_eq!(json["schema"], 1);
+        assert_eq!(json["command"], "why");
+        assert_eq!(json["report"]["package"], "firefox");
+        assert_eq!(json["report"]["source_id"], "pacman");
+        assert_eq!(json["report"]["confidence"], "unknown");
+        assert_eq!(json["report"]["verdict"], "unclear");
+        assert_eq!(json["report"]["tree"][0]["confidence"], "unknown");
+        assert_eq!(json["report"]["tree"][0]["truncated"], 2);
     }
 
     #[test]

@@ -10,6 +10,8 @@
 
 use std::path::Path;
 
+use super::output::{self, OutputFormat};
+
 use crate::analyzer::DepGraph;
 use crate::cli::style::Styles;
 use crate::config::Config;
@@ -23,11 +25,19 @@ pub fn run(
     refresh: bool,
     config_path: Option<&Path>,
     all: bool,
+    format: OutputFormat,
     styles: &Styles,
 ) -> anyhow::Result<()> {
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     let scan = scanner::load_or_scan(&runner, config, refresh, config_path)?;
     let graph = DepGraph::build(&scan);
+    if format == OutputFormat::Json {
+        print!(
+            "{}",
+            render_json(&scan, &graph, &config.cleanup.orphan_ignore)?
+        );
+        return Ok(());
+    }
     print!(
         "{}",
         render_cleanup_with(
@@ -40,6 +50,110 @@ pub fn run(
         )
     );
     Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct CleanupLists<'a> {
+    #[serde(serialize_with = "serialize_orphans")]
+    orphans: Vec<(String, Option<u64>)>,
+    unused: Vec<&'a crate::model::Package>,
+    largest: Vec<&'a crate::model::Package>,
+}
+
+// Keep text's tuple list internal; public JSON names each value.
+fn serialize_orphans<S: serde::Serializer>(
+    orphans: &[(String, Option<u64>)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(serde::Serialize)]
+    struct Orphan<'a> {
+        name: &'a str,
+        size_bytes: Option<u64>,
+    }
+    serializer.collect_seq(orphans.iter().map(|(name, size_bytes)| Orphan {
+        name,
+        size_bytes: *size_bytes,
+    }))
+}
+
+fn cleanup_lists<'a>(
+    scan: &'a ScanResult,
+    graph: &DepGraph,
+    orphan_ignore: &[String],
+) -> CleanupLists<'a> {
+    let size_of = |name: &str| {
+        scan.packages
+            .iter()
+            .find(|p| p.name == name)
+            .and_then(|p| p.size_bytes)
+    };
+    // Largest first: size is what makes an orphan worth a look.
+    let mut orphans: Vec<(String, Option<u64>)> = graph
+        .orphans_ignoring(scan, orphan_ignore)
+        .into_iter()
+        .map(|n| {
+            let size = size_of(&n);
+            (n, size)
+        })
+        .collect();
+    orphans.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut unused: Vec<_> = graph.unused_runtimes(scan);
+    unused.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    // Installed size is a package's own files, and no two packages own the
+    // same file, so these figures do not overlap (design §3).
+    let mut largest: Vec<&crate::model::Package> = scan
+        .packages
+        .iter()
+        .filter(|p| p.size_bytes.is_some())
+        .collect();
+    largest.sort_by_key(|p| std::cmp::Reverse(p.size_bytes));
+    CleanupLists {
+        orphans,
+        unused,
+        largest,
+    }
+}
+
+// The text caveat accompanies every nonempty stale-services block, regardless
+// of uid; expose that same coverage rather than infer it from a unit's scope.
+fn stale_services_scope(stale: &[crate::analyzer::StaleUnit]) -> Option<&'static str> {
+    (!stale.is_empty()).then_some("user")
+}
+
+fn render_json(
+    scan: &ScanResult,
+    graph: &DepGraph,
+    orphan_ignore: &[String],
+) -> anyhow::Result<String> {
+    let stale = crate::analyzer::stale_units(&scan.stale_processes);
+    #[derive(serde::Serialize)]
+    struct CleanupJson<'a> {
+        cache_sizes: &'a crate::model::CacheSizes,
+        #[serde(flatten)]
+        lists: CleanupLists<'a>,
+        pacfiles: Vec<&'a crate::analyzer::pacfiles::PacFile>,
+        stale_services_scope: Option<&'static str>,
+        stale_services: Vec<crate::analyzer::services::StaleUnit>,
+        stale_services_confidence: crate::model::Confidence,
+        unowned: Vec<&'a crate::model::Package>,
+    }
+    // JSON lists everything: SHOWN and --all are text presentation only.
+    output::json(
+        "cleanup",
+        &CleanupJson {
+            cache_sizes: &scan.cache_sizes,
+            lists: cleanup_lists(scan, graph, orphan_ignore),
+            pacfiles: crate::analyzer::pacfiles::review_order(&scan.pacfiles),
+            stale_services_scope: stale_services_scope(&stale),
+            stale_services: stale,
+            stale_services_confidence: crate::model::Confidence::Inferred,
+            unowned: crate::analyzer::provenance::unowned(&scan.packages),
+        },
+    )
 }
 
 /// How many names a list shows before "… n more" — `--all` lifts it.
@@ -63,29 +177,12 @@ fn render_cleanup_with(
     let stale = crate::analyzer::stale_units(&scan.stale_processes);
     let unowned = crate::analyzer::provenance::unowned(&scan.packages);
     let diff = pacfiles::diff_program(diff_prog, std::env::var("DIFFPROG").ok().as_deref());
-    let size_of = |name: &str| {
-        scan.packages
-            .iter()
-            .find(|p| p.name == name)
-            .and_then(|p| p.size_bytes)
-    };
-    // Largest first: size is what makes an orphan worth a look.
-    let mut orphans: Vec<(String, Option<u64>)> = graph
-        .orphans_ignoring(scan, orphan_ignore)
-        .into_iter()
-        .map(|n| {
-            let size = size_of(&n);
-            (n, size)
-        })
-        .collect();
-    orphans.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let CleanupLists {
+        orphans,
+        unused,
+        largest,
+    } = cleanup_lists(scan, graph, orphan_ignore);
     let orphan_bytes: u64 = orphans.iter().filter_map(|(_, b)| *b).sum();
-    let mut unused: Vec<_> = graph.unused_runtimes(scan);
-    unused.sort_by(|a, b| {
-        b.size_bytes
-            .cmp(&a.size_bytes)
-            .then_with(|| a.name.cmp(&b.name))
-    });
     let unused_bytes: u64 = unused.iter().filter_map(|p| p.size_bytes).sum();
     let sizes = &scan.cache_sizes;
 
@@ -211,7 +308,7 @@ fn render_cleanup_with(
     }
 
     // --- stale services ---
-    if stale.is_empty() {
+    if stale_services_scope(&stale).is_none() {
         head(&mut out, "stale services", s.dim("none"));
     } else {
         findings += 1;
@@ -260,14 +357,6 @@ fn render_cleanup_with(
     }
 
     // --- what takes the space (#47) ---
-    // Installed size is a package's own files, and no two packages own the
-    // same file, so these figures do not overlap (design §3).
-    let mut largest: Vec<&crate::model::Package> = scan
-        .packages
-        .iter()
-        .filter(|p| p.size_bytes.is_some())
-        .collect();
-    largest.sort_by_key(|p| std::cmp::Reverse(p.size_bytes));
     if !largest.is_empty() {
         let total: u64 = largest.iter().filter_map(|p| p.size_bytes).sum();
         head(
@@ -516,6 +605,162 @@ mod tests {
     fn render(scan: &ScanResult) -> String {
         let graph = DepGraph::build(scan);
         render_cleanup_with(scan, &graph, &ascii(), "", &[], true)
+    }
+
+    #[test]
+    fn json_stale_services_scope_matches_the_text_coverage_caveat() {
+        let mut scan = scan(Vec::new(), CacheSizes::default());
+        for populated in [false, true] {
+            if populated {
+                scan.stale_processes
+                    .push(crate::analyzer::services::StaleProcess {
+                        pid: 42,
+                        comm: "pipewire".into(),
+                        unit: Some("pipewire.service".into()),
+                        scope: Some(crate::analyzer::services::UnitScope::User),
+                        file: "/usr/lib/libc.so.6".into(),
+                    });
+            }
+            let graph = DepGraph::build(&scan);
+            let json: serde_json::Value =
+                serde_json::from_str(&render_json(&scan, &graph, &[]).unwrap()).unwrap();
+            let caveat = render(&scan).contains("yours only; system services need root to inspect");
+            assert_eq!(caveat, populated);
+            let scope = json
+                .get("stale_services_scope")
+                .expect("explicit coverage field");
+            assert_eq!(
+                scope,
+                &if caveat {
+                    serde_json::json!("user")
+                } else {
+                    serde_json::Value::Null
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn json_largest_keeps_the_full_text_ranking() {
+        let mut packages: Vec<_> = (1..=12)
+            .map(|i| {
+                pkg(
+                    &format!("sized-{i:02}"),
+                    SourceId::pacman(),
+                    InstallReason::Explicit,
+                    Some(i * 100),
+                )
+            })
+            .collect();
+        packages.push(pkg(
+            "unknown-size",
+            SourceId::pacman(),
+            InstallReason::Explicit,
+            None,
+        ));
+        let scan = scan(packages, CacheSizes::default());
+        let graph = DepGraph::build(&scan);
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, &graph, &[]).unwrap()).unwrap();
+        let largest = json["largest"].as_array().expect("largest package list");
+        assert_eq!(largest.len(), 12, "JSON must not apply text's top-ten cap");
+        let text = render(&scan);
+        let mut previous = 0;
+        for (index, package) in largest.iter().enumerate() {
+            let number = 12 - index;
+            let name = format!("sized-{number:02}");
+            assert_eq!(package["name"], name);
+            assert_eq!(package["size_bytes"], number * 100);
+            if index < 10 {
+                let position = text.find(&name).expect("ranked package in text");
+                assert!(position > previous, "same rank order in text and JSON");
+                previous = position;
+            } else {
+                assert!(!text.contains(&name), "text still caps at ten");
+            }
+        }
+        assert!(!text.contains("unknown-size"));
+    }
+
+    #[test]
+    fn json_orphans_use_named_fields_and_keep_unknown_size_null() {
+        let scan = scan(
+            vec![
+                pkg(
+                    "large",
+                    SourceId::pacman(),
+                    InstallReason::Dependency,
+                    Some(900),
+                ),
+                pkg(
+                    "unknown",
+                    SourceId::pacman(),
+                    InstallReason::Dependency,
+                    None,
+                ),
+            ],
+            CacheSizes::default(),
+        );
+        let graph = DepGraph::build(&scan);
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, &graph, &[]).unwrap()).unwrap();
+        assert_eq!(
+            json["orphans"],
+            serde_json::json!([
+                {"name": "large", "size_bytes": 900},
+                {"name": "unknown", "size_bytes": null},
+            ])
+        );
+    }
+
+    #[test]
+    fn json_lists_all_orphans_with_total_and_reclaimable_cache_bytes() {
+        let mut scan = scan(
+            (0..7)
+                .map(|i| {
+                    pkg(
+                        &format!("orphan{i}"),
+                        SourceId::pacman(),
+                        InstallReason::Dependency,
+                        Some(100),
+                    )
+                })
+                .collect(),
+            CacheSizes {
+                pacman_cache_bytes: Some(11000),
+                pacman_cache_reclaimable_bytes: Some(0),
+                ..Default::default()
+            },
+        );
+        scan.stale_processes
+            .push(crate::analyzer::services::StaleProcess {
+                pid: 42,
+                comm: "pipewire".into(),
+                unit: Some("pipewire.service".into()),
+                scope: Some(crate::analyzer::services::UnitScope::User),
+                file: "/usr/lib/libc.so.6".into(),
+            });
+        let graph = DepGraph::build(&scan);
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, &graph, &[]).unwrap()).unwrap();
+        assert_eq!(json["schema"], 1);
+        assert_eq!(json["command"], "cleanup");
+        assert_eq!(json["orphans"].as_array().unwrap().len(), 7);
+        assert_eq!(json["orphans"][6]["name"], "orphan6");
+        assert_eq!(json["orphans"][6]["size_bytes"], 100);
+        assert_eq!(json["cache_sizes"]["pacman_cache_bytes"], 11000);
+        assert_eq!(json["cache_sizes"]["pacman_cache_reclaimable_bytes"], 0);
+        assert_eq!(
+            json.pointer("/cache_sizes/aur_cache_bytes"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(json["stale_services_confidence"], "inferred");
+        assert_eq!(json["stale_services"][0]["unit"], "pipewire.service");
+        assert_eq!(json["stale_services"][0]["files"][0], "/usr/lib/libc.so.6");
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, &graph, &["orphan6".into()]).unwrap())
+                .unwrap();
+        assert_eq!(json["orphans"].as_array().unwrap().len(), 6);
     }
 
     #[test]

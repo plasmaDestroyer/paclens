@@ -11,6 +11,8 @@
 
 use std::path::Path;
 
+use super::output::{self, OutputFormat};
+
 use crate::analyzer::dblock::DbLock;
 use crate::cli::filter::SourceFilter;
 use crate::cli::style::Styles;
@@ -25,6 +27,7 @@ pub fn run(
     refresh: bool,
     config_path: Option<&Path>,
     filter: &SourceFilter,
+    format: OutputFormat,
     styles: &Styles,
 ) -> anyhow::Result<()> {
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
@@ -39,8 +42,97 @@ pub fn run(
     // Live, not from the scan: a lock outlives no cache (#5).
     let lock = scanner::probe_db_lock();
     let tool = crate::executor::sudo::detect();
+    if format == OutputFormat::Json {
+        print!("{}", render_json(&scan, since, &lock)?);
+        return Ok(());
+    }
     print!("{}", render_status_since(&scan, since, &lock, tool, styles));
     Ok(())
+}
+
+/// Counts use the same summary as the text table; unchecked is not zero.
+fn render_json(
+    scan: &ScanResult,
+    since: Option<chrono::DateTime<chrono::FixedOffset>>,
+    lock: &DbLock,
+) -> anyhow::Result<String> {
+    #[derive(serde::Serialize)]
+    struct SourceJson<'a> {
+        #[serde(flatten)]
+        source: &'a crate::model::Source,
+        installed: Option<usize>,
+        updates: Option<usize>,
+        count_is_floor: bool,
+        note: Option<String>,
+    }
+    #[derive(serde::Serialize)]
+    struct StatusJson<'a> {
+        scanned_at: chrono::DateTime<chrono::Utc>,
+        sources: Vec<SourceJson<'a>>,
+        updates: &'a [crate::model::PendingUpdate],
+        cache_sizes: &'a crate::model::CacheSizes,
+        db_lock: &'a DbLock,
+        reboot: crate::analyzer::kernel::RebootStatus,
+        news: Vec<crate::analyzer::news::Relevant<'a>>,
+        mirror: crate::analyzer::mirror::Verdict,
+        #[serde(serialize_with = "serialize_repo_arch_mismatches")]
+        repo_arch_mismatches: Vec<(String, String)>,
+        outranked: Vec<crate::analyzer::outranked::Outranked>,
+        shadows: &'a [crate::analyzer::shadows::Shadow],
+    }
+    let sources = scan
+        .sources
+        .iter()
+        .map(|source| {
+            let summary = summarize(scan, |id| id == &source.id);
+            let failed = source.scan_error.is_some();
+            SourceJson {
+                source,
+                installed: (!failed && source.last_scanned.is_some()).then_some(summary.installed),
+                updates: source
+                    .last_scanned
+                    .and_then(|_| update_count(&summary, failed)),
+                count_is_floor: source.counts_floor(),
+                note: scan.source_note(&source.id),
+            }
+        })
+        .collect();
+    output::json(
+        "status",
+        &StatusJson {
+            scanned_at: scan.scanned_at,
+            sources,
+            updates: &scan.updates,
+            cache_sizes: &scan.cache_sizes,
+            db_lock: lock,
+            reboot: crate::analyzer::reboot_status(scan.kernel.as_ref(), &scan.packages),
+            news: crate::analyzer::news::relevant(scan, since),
+            mirror: crate::analyzer::mirror::verdict(scan.mirror.as_ref()),
+            repo_arch_mismatches: crate::analyzer::outranked::arch_mismatch(scan),
+            outranked: crate::analyzer::outranked::outranked(scan),
+            shadows: &scan.shadows,
+        },
+    )
+}
+
+fn serialize_repo_arch_mismatches<S: serde::Serializer>(
+    mismatches: &[(String, String)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(serde::Serialize)]
+    struct Mismatch<'a> {
+        repo: &'a str,
+        arch: &'a str,
+    }
+    serializer.collect_seq(
+        mismatches
+            .iter()
+            .map(|(repo, arch)| Mismatch { repo, arch }),
+    )
+}
+
+fn update_count(summary: &SourceSummary, failed: bool) -> Option<usize> {
+    (summary.available && !failed).then_some(summary.updates)
 }
 
 /// `status --check`, for status bars: the pending count on one line, from
@@ -282,10 +374,10 @@ fn render_row_because(
     // A source with no update path checked nothing, so it has no count to
     // show — "0" there would read as "none pending" (design §3).
     // A count read against a cached index is a floor, and says so (#17).
-    let updates = if summary.available && !failed {
+    let updates = if let Some(count) = update_count(summary, failed) {
         // Digits keep their column; the marker gets its own (#17).
         let plus = if floor { "+" } else { " " };
-        s.updates_count(&format!("{:>6}{plus}", summary.updates), summary.updates)
+        s.updates_count(&format!("{count:>6}{plus}"), count)
     } else {
         s.dim(&format!("{:>6} ", "—"))
     };
@@ -399,6 +491,87 @@ mod tests {
             mirror: None,
             shadows: Vec::new(),
         }
+    }
+
+    #[test]
+    fn json_stale_lock_keeps_its_inferred_confidence() {
+        let scan = scan_with(Vec::new(), Vec::new(), true);
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, None, &DbLock::Stale).unwrap()).unwrap();
+        assert_eq!(json["db_lock"]["state"], "stale");
+        assert_eq!(json["db_lock"]["confidence"], "inferred");
+    }
+
+    #[test]
+    fn json_repo_arch_mismatches_use_named_fields() {
+        let mut scan = scan_with(Vec::new(), Vec::new(), true);
+        scan.repo_arch.accepted = vec!["x86_64".into()];
+        scan.repo_arch.served = vec![
+            ("extra-v3".into(), "x86_64_v3".into()),
+            ("core".into(), "x86_64".into()),
+        ];
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, None, &DbLock::Free).unwrap()).unwrap();
+        assert_eq!(
+            json["repo_arch_mismatches"],
+            serde_json::json!([{"repo": "extra-v3", "arch": "x86_64_v3"}])
+        );
+    }
+
+    #[test]
+    fn json_keeps_unknown_counts_null_and_cached_counts_as_floors() {
+        let mut scan = scan_with(
+            vec![pkg("foo", SourceId::pacman())],
+            vec![upd("foo", SourceId::pacman())],
+            false,
+        );
+        scan.sources[0].last_scanned = Some(Utc::now());
+        scan.sources[0].accurate_updates = false;
+        scan.sources[1].last_scanned = Some(Utc::now());
+        let lock = DbLock::Held {
+            pid: 123,
+            name: "pacman".into(),
+            confidence: crate::model::Confidence::Inferred,
+        };
+        let text = render_json(&scan, None, &lock).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["schema"], 1);
+        assert_eq!(json["command"], "status");
+        assert_eq!(json["sources"][0]["id"], "pacman");
+        assert_eq!(json["sources"][0]["installed"], 1);
+        assert_eq!(json["sources"][0]["updates"], 1);
+        assert_eq!(json["sources"][0]["count_is_floor"], true);
+        assert_eq!(
+            json.pointer("/sources/1/updates"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(json["updates"][0]["package_name"], "foo");
+        assert_eq!(json["db_lock"]["confidence"], "inferred");
+        scan.sources[0].scan_error = Some("failed".into());
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, None, &DbLock::Free).unwrap()).unwrap();
+        assert_eq!(
+            json.pointer("/sources/0/installed"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            json.pointer("/sources/0/updates"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(json["sources"][0]["count_is_floor"], false);
+        scan.sources[0].scan_error = None;
+        scan.sources[0].last_scanned = None;
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, None, &DbLock::Free).unwrap()).unwrap();
+        assert_eq!(
+            json.pointer("/sources/0/updates"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            json.pointer("/sources/0/installed"),
+            Some(&serde_json::Value::Null)
+        );
+        assert!(text.ends_with('\n'));
     }
 
     #[test]
