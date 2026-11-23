@@ -49,7 +49,8 @@ pub struct LockProc {
 }
 
 /// What the lock means right now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
 pub enum DbLock {
     /// No lock file: pacman can start.
     Free,
@@ -60,10 +61,25 @@ pub enum DbLock {
         confidence: Confidence,
     },
     /// Likely nothing holds it.
+    #[serde(serialize_with = "serialize_stale")]
     Stale,
     /// Locked, and what holds it could not be looked for: `hidepid`, or a
     /// read of `/proc` that failed.
     Unknown,
+}
+
+// Staleness is inferred even with every process visible: absence is not proof.
+fn serialize_stale<S: serde::Serializer>(serializer: S) -> Result<S::Ok, S::Error> {
+    #[derive(serde::Serialize)]
+    struct Stale {
+        confidence: Confidence,
+    }
+    serde::Serialize::serialize(
+        &Stale {
+            confidence: Confidence::Inferred,
+        },
+        serializer,
+    )
 }
 
 /// Decide from measured facts. `locked`: the lock file exists. `visible`:

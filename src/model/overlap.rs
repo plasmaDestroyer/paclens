@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use crate::model::{Confidence, SourceId};
 
+#[derive(serde::Serialize)]
 pub struct OverlapCandidate {
     pub display_name: String,
     pub native_package: Option<PackageRef>,
@@ -16,6 +17,7 @@ pub struct OverlapCandidate {
 }
 
 /// Lightweight reference to a package without cloning all data.
+#[derive(serde::Serialize)]
 pub struct PackageRef {
     pub name: String,
     pub version: String,
@@ -26,7 +28,8 @@ pub struct PackageRef {
     pub scope: Option<super::FlatpakScope>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MatchMethod {
     /// Entry in overlap_map.toml.
     KnownMap,
@@ -47,7 +50,7 @@ impl std::fmt::Display for MatchMethod {
 }
 
 /// What the overlap screen weighs between the two installs.
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Tradeoff {
     pub flatpak_profile_path: Option<PathBuf>,
     pub native_version: Option<String>,
@@ -57,7 +60,8 @@ pub struct Tradeoff {
     pub likely_primary: PrimaryHeuristic,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PrimaryHeuristic {
     Native,
     /// A >10 MiB `~/.var/app/<id>` profile — the user has data there

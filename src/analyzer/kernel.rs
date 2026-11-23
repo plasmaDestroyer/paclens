@@ -25,7 +25,8 @@ pub struct RunningKernel {
 /// The verdict. `Unknown` carries why, because a kernel this cannot identify
 /// is a thing to say rather than a thing to guess (P3): a false "reboot
 /// required" is worse than no answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum RebootStatus {
     /// Running exactly what is installed.
     UpToDate { release: String },

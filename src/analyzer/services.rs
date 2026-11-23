@@ -41,7 +41,7 @@ pub struct StaleProcess {
 }
 
 /// A unit worth restarting, with the processes that say so.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct StaleUnit {
     pub unit: String,
     pub scope: UnitScope,

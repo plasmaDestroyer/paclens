@@ -19,7 +19,8 @@ use crate::providers::mirror::MirrorCheck;
 pub const DAY: i64 = 86_400;
 
 /// What the check found, for every surface to word the same way (P5).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum Verdict {
     /// Nothing to say: the check did not run, the reference was unreachable
     /// (offline is silent, like the news), or the gap is under a day.

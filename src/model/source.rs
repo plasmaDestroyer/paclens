@@ -256,7 +256,7 @@ pub enum SourceKind {
 /// install reason a source does not record makes `why` print "installed as a
 /// dependency" about a package with no such concept, which is exactly the
 /// confident wrong answer §3 forbids.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct SourceCapabilities {
     /// Real dependency edges between installed packages, from the source
     /// itself. Flatpak's app → runtime edge is inferred by the analyzer, not

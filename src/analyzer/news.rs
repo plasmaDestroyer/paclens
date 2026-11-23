@@ -29,7 +29,7 @@ pub fn last_upgrade(
 }
 
 /// A post about something installed here, and the package it names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Relevant<'a> {
     pub item: &'a NewsItem,
     pub package: String,

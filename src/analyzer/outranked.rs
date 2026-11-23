@@ -52,7 +52,7 @@ pub fn arch_summary(scan: &ScanResult) -> Option<String> {
 }
 
 /// One installed package that outranks every configured repo.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Outranked {
     pub name: String,
     /// What is installed.

@@ -11,7 +11,8 @@ use crate::analyzer::DepGraph;
 use crate::fuzzy;
 use crate::model::{Confidence, InstallReason, ScanResult, SourceId};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Verdict {
     LikelySafe,
     IsADependency,
@@ -42,7 +43,7 @@ pub enum WhyReport {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WhyDetail {
     pub package: String,
     pub source_id: SourceId,
@@ -79,7 +80,7 @@ pub struct WhyDetail {
 /// the parent (pacman edges Confirmed, flatpak app → runtime edges Inferred).
 /// `truncated` counts children hidden by the branch cap — shown as
 /// "… n more", never silently dropped (P3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TreeNode {
     pub name: String,
     pub confidence: Confidence,

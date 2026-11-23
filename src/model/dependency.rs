@@ -22,7 +22,8 @@ pub enum EdgeKind {
     Inferred,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Confidence {
     /// Derived from authoritative source data with no inference.
     Confirmed,
@@ -45,6 +46,20 @@ impl std::fmt::Display for Confidence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confidence_serializes_like_its_display_label() {
+        for confidence in [
+            Confidence::Confirmed,
+            Confidence::Inferred,
+            Confidence::Unknown,
+        ] {
+            assert_eq!(
+                serde_json::to_value(confidence).unwrap(),
+                confidence.to_string()
+            );
+        }
+    }
 
     #[test]
     fn confidence_displays_lowercase_labels() {
