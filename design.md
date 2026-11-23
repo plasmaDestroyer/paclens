@@ -2399,6 +2399,29 @@ YYYY-MM-DD | no --noconfirm for pacman
            | covers failed commands only, not this skip. A held-back or
            | cancelled step alone does not fail the run.
 
+2026-11-24 | JSON output for status, why, overlaps and cleanup (#31)
+           | Each takes `--format text|json`, default text; JSON implies
+           | `--no-color`. One object per command, followed by a newline,
+           | with `schema: 1` and `command`, from the same scan, summaries
+           | and analyzers as text. Diagnostics stay on stderr. Stability:
+           | unstable until 1.0 — the `schema` number bumps on any breaking
+           | change (rename/remove/retype a field); adding fields is not
+           | breaking. `--check` conflicts with an explicit `--format`:
+           | its one-line count and exit codes are a separate status-bar
+           | contract, unchanged; JSON users read `status --format json`.
+           | Unknown or unchecked counts are null, never zero, and cached
+           | index counts carry `count_is_floor`. Cache total and reclaimable
+           | bytes stay side by side. Cleanup JSON lists every item:
+           | truncation and `--all` are text presentation, not scan data.
+           | `stale_services_scope` is `"user"` for nonempty findings, null otherwise.
+           | Overlaps keep the configured minimum confidence. Confidence
+           | labels serialize lowercase, including dependency-tree edges.
+           | Types the scan cache already serializes keep that encoding
+           | (`install_reason: "Explicit"`); changing it would break the cache.
+           | A missing `why` name stays an error, exit 1 with empty stdout.
+           | `migrate` and `history` are deferred; interactive commands and
+           | the TUI take no format flag.
+
 ```
 
 ---

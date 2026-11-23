@@ -145,6 +145,7 @@ Everything is also available headless:
 paclens status            # dashboard summary to stdout
 paclens update            # sudo once, then every source; the tools ask their own questions
 paclens update --dry-run  # print the exact commands instead
+paclens status --format json  # machine output (also why, overlaps, cleanup)
 paclens status --check    # one line for a status bar: 0 up to date, 1 pending, 2 unknown
 paclens update --disable pacman,aur  # every source but these (--only a,b: just these; status takes both too)
 paclens cleanup           # one line per finding; --all for the lists
