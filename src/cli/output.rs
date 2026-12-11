@@ -34,6 +34,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn json_enum_tokens_are_part_of_the_schema() {
+        use crate::analyzer::{Verdict, pacfiles::PacFileKind, services::UnitScope};
+        use crate::model::{Confidence, FlatpakScope, InstallReason, SourceKind};
+
+        fn assert_tokens<T: Serialize, const N: usize>(values: [T; N], tokens: [&str; N]) {
+            assert_eq!(
+                serde_json::to_value(values.as_slice()).unwrap(),
+                serde_json::json!(tokens.as_slice())
+            );
+        }
+
+        assert_tokens(
+            [
+                InstallReason::Explicit,
+                InstallReason::Dependency,
+                InstallReason::Unknown,
+            ],
+            ["Explicit", "Dependency", "Unknown"],
+        );
+        assert_tokens(
+            [FlatpakScope::System, FlatpakScope::User],
+            ["System", "User"],
+        );
+        assert_tokens([UnitScope::System, UnitScope::User], ["System", "User"]);
+        assert_tokens(
+            [PacFileKind::Pacnew, PacFileKind::Pacsave],
+            ["Pacnew", "Pacsave"],
+        );
+        use SourceKind::*;
+        assert_tokens(
+            [
+                Pacman, Aur, Flatpak, Cargo, Rustup, Brew, Fwupd, Npm, GoBin, Uv,
+            ],
+            [
+                "Pacman", "Aur", "Flatpak", "Cargo", "Rustup", "Brew", "Fwupd", "Npm", "GoBin",
+                "Uv",
+            ],
+        );
+        assert_tokens(
+            [
+                Confidence::Confirmed,
+                Confidence::Inferred,
+                Confidence::Unknown,
+            ],
+            ["confirmed", "inferred", "unknown"],
+        );
+        assert_tokens(
+            [
+                Verdict::LikelySafe,
+                Verdict::IsADependency,
+                Verdict::Unclear,
+            ],
+            ["likely_safe", "is_a_dependency", "unclear"],
+        );
+    }
+
+    #[test]
     fn envelope_is_one_object_with_escaped_control_characters_and_a_newline() {
         #[derive(Serialize)]
         struct Payload<'a> {

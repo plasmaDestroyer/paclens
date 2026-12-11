@@ -2414,11 +2414,15 @@ YYYY-MM-DD | no --noconfirm for pacman
            | index counts carry `count_is_floor`. Cache total and reclaimable
            | bytes stay side by side. Cleanup JSON lists every item:
            | truncation and `--all` are text presentation, not scan data.
-           | `stale_services_scope` is `"user"` for nonempty findings, null otherwise.
+           | `stale_services` is null when disabled. `stale_services_scope`
+           | is `"user"` for nonempty findings, null otherwise.
            | Overlaps keep the configured minimum confidence. Confidence
            | labels serialize lowercase, including dependency-tree edges.
-           | Types the scan cache already serializes keep that encoding
-           | (`install_reason: "Explicit"`); changing it would break the cache.
+           | Cache tokens keep their spelling: install reason `Explicit/Dependency/Unknown`,
+           | Flatpak and stale unit scope `System/User`, pacfile kind `Pacnew/Pacsave`,
+           | and source kind `Pacman/Aur/Flatpak/Cargo/Rustup/Brew/Fwupd/Npm/GoBin/Uv`.
+           | Confidence is lowercase and why verdicts are lowercase snake_case.
+           | Changing any enum token value is breaking and bumps `schema`.
            | A missing `why` name stays an error, exit 1 with empty stdout.
            | `migrate` and `history` are deferred; interactive commands and
            | the TUI take no format flag.

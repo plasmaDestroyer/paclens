@@ -34,7 +34,12 @@ pub fn run(
     if format == OutputFormat::Json {
         print!(
             "{}",
-            render_json(&scan, &graph, &config.cleanup.orphan_ignore)?
+            render_json(
+                &scan,
+                &graph,
+                &config.cleanup.orphan_ignore,
+                config.scan.stale_services,
+            )?
         );
         return Ok(());
     }
@@ -128,8 +133,9 @@ fn render_json(
     scan: &ScanResult,
     graph: &DepGraph,
     orphan_ignore: &[String],
+    check_stale_services: bool,
 ) -> anyhow::Result<String> {
-    let stale = crate::analyzer::stale_units(&scan.stale_processes);
+    let stale = check_stale_services.then(|| crate::analyzer::stale_units(&scan.stale_processes));
     #[derive(serde::Serialize)]
     struct CleanupJson<'a> {
         cache_sizes: &'a crate::model::CacheSizes,
@@ -137,7 +143,7 @@ fn render_json(
         lists: CleanupLists<'a>,
         pacfiles: Vec<&'a crate::analyzer::pacfiles::PacFile>,
         stale_services_scope: Option<&'static str>,
-        stale_services: Vec<crate::analyzer::services::StaleUnit>,
+        stale_services: Option<Vec<crate::analyzer::StaleUnit>>,
         stale_services_confidence: crate::model::Confidence,
         unowned: Vec<&'a crate::model::Package>,
     }
@@ -148,7 +154,7 @@ fn render_json(
             cache_sizes: &scan.cache_sizes,
             lists: cleanup_lists(scan, graph, orphan_ignore),
             pacfiles: crate::analyzer::pacfiles::review_order(&scan.pacfiles),
-            stale_services_scope: stale_services_scope(&stale),
+            stale_services_scope: stale.as_deref().and_then(stale_services_scope),
             stale_services: stale,
             stale_services_confidence: crate::model::Confidence::Inferred,
             unowned: crate::analyzer::provenance::unowned(&scan.packages),
@@ -623,7 +629,21 @@ mod tests {
             }
             let graph = DepGraph::build(&scan);
             let json: serde_json::Value =
-                serde_json::from_str(&render_json(&scan, &graph, &[]).unwrap()).unwrap();
+                serde_json::from_str(&render_json(&scan, &graph, &[], true).unwrap()).unwrap();
+            assert_eq!(
+                json["stale_services"].as_array().unwrap().len(),
+                usize::from(populated)
+            );
+            let disabled: serde_json::Value =
+                serde_json::from_str(&render_json(&scan, &graph, &[], false).unwrap()).unwrap();
+            assert_eq!(
+                disabled.get("stale_services"),
+                Some(&serde_json::Value::Null)
+            );
+            assert_eq!(
+                disabled.get("stale_services_scope"),
+                Some(&serde_json::Value::Null)
+            );
             let caveat = render(&scan).contains("yours only; system services need root to inspect");
             assert_eq!(caveat, populated);
             let scope = json
@@ -661,7 +681,7 @@ mod tests {
         let scan = scan(packages, CacheSizes::default());
         let graph = DepGraph::build(&scan);
         let json: serde_json::Value =
-            serde_json::from_str(&render_json(&scan, &graph, &[]).unwrap()).unwrap();
+            serde_json::from_str(&render_json(&scan, &graph, &[], true).unwrap()).unwrap();
         let largest = json["largest"].as_array().expect("largest package list");
         assert_eq!(largest.len(), 12, "JSON must not apply text's top-ten cap");
         let text = render(&scan);
@@ -703,7 +723,7 @@ mod tests {
         );
         let graph = DepGraph::build(&scan);
         let json: serde_json::Value =
-            serde_json::from_str(&render_json(&scan, &graph, &[]).unwrap()).unwrap();
+            serde_json::from_str(&render_json(&scan, &graph, &[], true).unwrap()).unwrap();
         assert_eq!(
             json["orphans"],
             serde_json::json!([
@@ -742,7 +762,7 @@ mod tests {
             });
         let graph = DepGraph::build(&scan);
         let json: serde_json::Value =
-            serde_json::from_str(&render_json(&scan, &graph, &[]).unwrap()).unwrap();
+            serde_json::from_str(&render_json(&scan, &graph, &[], true).unwrap()).unwrap();
         assert_eq!(json["schema"], 1);
         assert_eq!(json["command"], "cleanup");
         assert_eq!(json["orphans"].as_array().unwrap().len(), 7);
@@ -758,7 +778,7 @@ mod tests {
         assert_eq!(json["stale_services"][0]["unit"], "pipewire.service");
         assert_eq!(json["stale_services"][0]["files"][0], "/usr/lib/libc.so.6");
         let json: serde_json::Value =
-            serde_json::from_str(&render_json(&scan, &graph, &["orphan6".into()]).unwrap())
+            serde_json::from_str(&render_json(&scan, &graph, &["orphan6".into()], true).unwrap())
                 .unwrap();
         assert_eq!(json["orphans"].as_array().unwrap().len(), 6);
     }

@@ -234,15 +234,20 @@ fn only_and_disable_together_are_refused_before_anything_runs() {
 /// nothing, and a checkupdates that reports one pacman update. Hermetic —
 /// no real package manager is reachable, so nothing can run for real.
 fn run_faked(home: &Path, args: &[&str]) -> std::process::Output {
-    run_faked_color(home, args, true)
+    run_faked_color(home, args, true, "")
 }
 
-fn run_faked_color(home: &Path, args: &[&str], no_color: bool) -> std::process::Output {
+fn run_faked_color(
+    home: &Path,
+    args: &[&str],
+    no_color: bool,
+    pacman_body: &str,
+) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt;
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).expect("fake bin dir");
     for (name, body) in [
-        ("pacman", ""),
+        ("pacman", pacman_body),
         ("flatpak", ""),
         ("sudo", ""),
         ("checkupdates", "echo 'foo 1-1 -> 2-1'\n"),
@@ -425,6 +430,39 @@ fn pacman_non_utf8_argument_is_refused() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("not UTF-8"));
 }
 
+fn json_stdout(out: &std::process::Output) -> serde_json::Value {
+    assert!(out.status.success(), "{out:?}");
+    assert!(!out.stdout.contains(&0x1b), "ANSI in {out:?}");
+    let line = out.stdout.strip_suffix(b"\n").expect("trailing newline");
+    assert!(!line.contains(&b'\n'), "expected exactly one line: {out:?}");
+    serde_json::from_slice(line).expect("valid JSON output")
+}
+
+#[test]
+fn json_why_reports_package_and_reverse_dependency_confidence() {
+    let home = sandbox("json-why");
+    let pacman_body = format!(
+        "if [ \"$1\" = -Qi ]; then /bin/cat <<'PACKAGES'\n{}\n\n{}\nPACKAGES\nfi\n",
+        include_str!("fixtures/pacman/qi_dep_package.txt").trim_end(),
+        include_str!("fixtures/pacman/qi_firefox.txt").trim_end(),
+    );
+    let out = run_faked_color(
+        &home,
+        &["why", "bash", "--format", "json"],
+        false,
+        &pacman_body,
+    );
+    let json = json_stdout(&out);
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["command"], "why");
+    assert_eq!(json["report"]["package"], "bash");
+    assert_eq!(json["report"]["verdict"], "is_a_dependency");
+    assert_eq!(json["report"]["confidence"], "confirmed");
+    assert_eq!(json["report"]["tree"][0]["name"], "firefox");
+    assert_eq!(json["report"]["tree"][0]["confidence"], "confirmed");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn json_commands_emit_one_plain_object_and_keep_errors_off_stdout() {
     let home = sandbox("json-commands");
@@ -432,12 +470,8 @@ fn json_commands_emit_one_plain_object_and_keep_errors_off_stdout() {
     // ANSI on is_terminal(), and output() captures a pipe. Omit --no-color
     // here so this covers the default path as well as JSON's own suppression.
     for command in ["status", "overlaps", "cleanup"] {
-        let out = run_faked_color(&home, &[command, "--format", "json"], false);
-        assert!(out.status.success(), "{command}: {:?}", out);
-        assert!(!out.stdout.contains(&0x1b), "{command}: ANSI");
-        assert!(out.stdout.ends_with(b"\n"));
-        let json: serde_json::Value =
-            serde_json::from_slice(&out.stdout).expect("valid JSON output");
+        let out = run_faked_color(&home, &[command, "--format", "json"], false, "");
+        let json = json_stdout(&out);
         assert_eq!(json["schema"], 1);
         assert_eq!(json["command"], command);
     }
@@ -446,6 +480,7 @@ fn json_commands_emit_one_plain_object_and_keep_errors_off_stdout() {
         &home,
         &["why", "missing-json-package", "--format", "json"],
         false,
+        "",
     );
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
@@ -462,9 +497,7 @@ fn json_status_filters_sources_and_updates_before_serializing() {
     let home = sandbox("json-filter");
     for (flag, keep_pacman) in [("--disable", false), ("--only", true)] {
         let out = run_faked(&home, &["status", "--format", "json", flag, "pacman"]);
-        assert!(out.status.success(), "{out:?}");
-        let json: serde_json::Value =
-            serde_json::from_slice(&out.stdout).expect("valid JSON output");
+        let json = json_stdout(&out);
         let sources = json["sources"].as_array().expect("source array");
         if keep_pacman {
             assert_eq!(sources.len(), 1);
