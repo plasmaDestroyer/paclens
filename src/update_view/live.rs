@@ -601,7 +601,7 @@ mod tests {
     fn detects_pacman_steps() {
         assert!(is_pacman_transaction(&argv(["sudo", "pacman", "-Syu"])));
         assert!(is_pacman_transaction(&argv(["pacman", "-S", "foo"])));
-        assert!(!is_pacman_transaction(&argv(["paru", "-Sua"])));
+        assert!(!is_pacman_transaction(&argv(["paru", "-Syu"])));
         assert!(!is_pacman_transaction(&argv(["sudo", "flatpak", "update"])));
     }
 
@@ -836,7 +836,7 @@ mod tests {
         let (opts, _) = opts("announce");
         let r = ViewRunner { opts };
         assert!(!r.announces(&argv(["sudo", "pacman", "-Syu"])));
-        assert!(r.announces(&argv(["paru", "-Sua"])));
+        assert!(r.announces(&argv(["paru", "-Syu"])));
     }
 
     #[test]

@@ -89,7 +89,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                     // and prompts for the password of the install step it
                     // elevates for itself. It owns the terminal too.
                     interactive: true,
-                    // Its install step is a `pacman -U`.
+                    // Its full upgrade touches pacman's database.
                     pacman_db: true,
                     targets,
                     label: source.id.to_string(),
@@ -521,7 +521,7 @@ mod tests {
         ] {
             let plan = plan_full_upgrade(&aur_scan(Some(helper)), enable_all);
             let step = aur_step(&plan).expect("aur step");
-            assert_eq!(step.command, vec![bin, "-Sua"], "helper {bin}");
+            assert_eq!(step.command, vec![bin, "-Syu"], "helper {bin}");
             assert_eq!(step.targets, vec!["timr-bin"]);
         }
     }

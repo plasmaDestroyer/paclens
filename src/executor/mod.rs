@@ -191,13 +191,11 @@ pub fn runs_in_background(step: &ActionStep, tool: Option<&str>) -> bool {
 
 /// Why a step on pacman's db is not run after one that did not succeed (#85).
 pub const DB_NOT_FINISHED: &str =
-    "pacman did not finish; repo deps would be installed onto an un-upgraded system";
+    "pacman did not finish; the AUR helper would retry the system upgrade";
 
 /// Must `step` be skipped because an earlier step on pacman's db did not
-/// succeed (#85)? A failed `-Syu` can leave the sync db newer than the system,
-/// and an AUR helper's `-Sua` then installs repo packages from it — a partial
-/// upgrade (design §3). Anything short of `Succeeded` counts: failed, killed,
-/// skipped. Steps that never touch the db are not held.
+/// succeed (#85)? The AUR helper's `-Syu` would retry the unfinished upgrade.
+/// Failed, killed and skipped steps all count. Steps off the db can run.
 pub fn held_back<'a>(
     step: &ActionStep,
     earlier: impl IntoIterator<Item = (&'a ActionStep, &'a StepStatus)>,
@@ -206,19 +204,6 @@ pub fn held_back<'a>(
         && earlier
             .into_iter()
             .any(|(s, status)| s.pacman_db && *status != StepStatus::Succeeded)
-}
-
-/// The note for a plan that runs the AUR helper with no pacman step (#85):
-/// `-Sua` installs repo deps from whatever sync db is on disk, and no `-Syu`
-/// in this run brings the rest of the system level with it.
-pub const AUR_ON_CURRENT_DB: &str =
-    "AUR helper installs repo deps from the current sync db; pacman is not in this run";
-
-/// Whether [`AUR_ON_CURRENT_DB`] applies: a db step runs, and pacman's is not
-/// in the plan.
-pub fn aur_without_pacman(plan: &ActionPlan) -> bool {
-    plan.steps.iter().any(|s| s.pacman_db)
-        && !plan.steps.iter().any(|s| s.source_id == SourceId::pacman())
 }
 
 /// How many steps would actually run.
@@ -695,12 +680,12 @@ mod tests {
         // which made root the default for every source not yet written. Both
         // directions are pinned here, ids deliberately at odds with the flag.
         let unprivileged =
-            privileged_step(SourceId::pacman(), &["timr-bin"], &["paru", "-Sua"], false);
+            privileged_step(SourceId::pacman(), &["timr-bin"], &["paru", "-Syu"], false);
         assert!(!unprivileged.privileged);
         assert_eq!(skip_reason(&unprivileged, None), None, "no tool needed");
         assert_eq!(
             effective_command(&unprivileged, Some("sudo")),
-            vec!["paru", "-Sua"],
+            vec!["paru", "-Syu"],
             "no sudo prefix even when a tool exists"
         );
 
@@ -1238,7 +1223,7 @@ mod tests {
     }
 
     fn aur_step() -> ActionStep {
-        let mut st = privileged_step(SourceId::aur(), &[], &["paru", "-Sua"], false);
+        let mut st = privileged_step(SourceId::aur(), &[], &["paru", "-Syu"], false);
         st.pacman_db = true;
         st
     }
@@ -1337,20 +1322,6 @@ mod tests {
         );
         assert_eq!(report.steps[1].status, StepStatus::Succeeded);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn aur_without_pacman_is_noted_only_when_pacman_is_out() {
-        let flatpak = ActionStep {
-            pacman_db: false,
-            source_id: SourceId::flatpak(),
-            ..aur_step()
-        };
-        assert!(aur_without_pacman(&plan(vec![aur_step()])));
-        assert!(aur_without_pacman(&plan(vec![aur_step(), flatpak.clone()])));
-        assert!(!aur_without_pacman(&plan(vec![pacman_step(), aur_step()])));
-        assert!(!aur_without_pacman(&plan(vec![flatpak])));
-        assert!(!aur_without_pacman(&plan(Vec::new())));
     }
 
     #[test]

@@ -1224,9 +1224,8 @@ impl App {
                 }
             }
             // A step held back (#85) brings every earlier step that did not
-            // succeed with it, whatever that step's record says: a pacman whose
-            // status was lost reads "cancelled", and aur retried without it is
-            // the partial upgrade #85 exists to stop.
+            // succeed with it. If pacman's status was lost and reads
+            // "cancelled", retry the original pacman step with the helper.
             if let Some(held) = report.steps.iter().position(|s| {
                 matches!(&s.status, crate::executor::StepStatus::Skipped { reason }
                     if reason == crate::executor::DB_NOT_FINISHED)

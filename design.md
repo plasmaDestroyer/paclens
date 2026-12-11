@@ -1204,6 +1204,7 @@ YYYY-MM-DD | no --noconfirm for pacman
            |
            | > **Narrowed (2026-09-05).** Foreign is not the same as from
            | > the AUR — see the 2026-09-05 entry below.
+           | > **Superseded (2026-12-11).** The helper now runs `-Syu`; see the 2026-12-11 entry below.
 
 2026-07-12 | paru is never run under sudo
            | it builds as the user and self-elevates for the install step —
@@ -2421,6 +2422,16 @@ YYYY-MM-DD | no --noconfirm for pacman
            | A missing `why` name stays an error, exit 1 with empty stdout.
            | `migrate` and `history` are deferred; interactive commands and
            | the TUI take no format flag.
+
+2026-12-11 | the AUR helper runs -Syu, not -Sua
+           | Owner decision. Running the helper alone with `-Sua` risked
+           | a partial upgrade (§3) and needed the #85 sync db note.
+           | The helper now syncs and upgrades repo packages as well as
+           | AUR packages, including with `--only aur`, `--disable pacman`,
+           | the dashboard toggle or a #22 retry. If pacman also runs, the
+           | helper repeats the repo sync and check. The #85 note is gone
+           | from CLI and TUI. The hold-back after an unsuccessful pacman
+           | step stays: the helper would only retry that upgrade.
 
 ```
 

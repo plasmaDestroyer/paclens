@@ -37,7 +37,7 @@ is the source side of a migration, after you have verified the copy.
 - **Accurate update detection** — `checkupdates` (pacman-contrib) so counts
   are right even with a stale sync DB; falls back to `pacman -Qu` with a
   staleness warning. Flatpak apps *and* runtimes. AUR packages via `paru`
-  (their own source row; `paru -Sua` runs unprivileged in the console), with
+  (their own source row; `paru -Syu` runs unprivileged in the console), with
   optional `--devel` checks for `-git` packages.
 - **Updates in a real terminal** — the update runs on a pty inside the TUI:
   sudo's password prompt, pacman's questions, colors and progress bars all

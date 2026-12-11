@@ -195,10 +195,10 @@ pub fn detect(configured: &str) -> HelperChoice {
     choose(configured, |h| super::binary_on_path(h.bin()))
 }
 
-/// The update step's argv: AUR packages only (`-Sua`); the pacman step owns
-/// the repos. No `--noconfirm` — the helper's prompts run in the pty console.
+/// Sync and upgrade repo and AUR packages even when the helper runs alone.
+/// The helper keeps its prompts in the terminal.
 pub fn update_command(helper: AurHelper) -> Vec<String> {
-    vec![helper.bin().to_string(), "-Sua".to_string()]
+    vec![helper.bin().to_string(), "-Syu".to_string()]
 }
 
 /// Names of foreign (non-repo) packages, via `pacman -Qm`. Needs pacman, not
@@ -232,7 +232,7 @@ pub fn foreign_names(runner: &dyn CommandRunner) -> Result<HashSet<String>, Prov
 /// the upstream HEAD instead of the version string (config `scan.aur_devel`;
 /// slower, off by default).
 ///
-/// The argv is shared across helpers because `-Qua`, `-Sua` and `--devel` are
+/// The argv is shared across helpers because `-Qua` and `--devel` are
 /// the same in all three. Whether each one *also* shares paru's
 /// exit-1-means-none convention is verified per helper in #52 and #53; until
 /// then a helper that disagrees reports a `CommandFailed` rather than a wrong
@@ -556,16 +556,16 @@ mod tests {
     }
 
     #[test]
-    fn update_command_is_aur_only_without_noconfirm() {
+    fn update_command_syncs_and_upgrades_without_noconfirm() {
         let cmd = update_command(AurHelper::Paru);
-        assert_eq!(cmd, vec!["paru", "-Sua"]);
+        assert_eq!(cmd, vec!["paru", "-Syu"]);
         assert!(!cmd.iter().any(|a| a.contains("noconfirm")));
     }
 
     #[test]
     fn every_helper_gets_its_own_argv() {
-        assert_eq!(update_command(AurHelper::Yay), vec!["yay", "-Sua"]);
-        assert_eq!(update_command(AurHelper::Pikaur), vec!["pikaur", "-Sua"]);
+        assert_eq!(update_command(AurHelper::Yay), vec!["yay", "-Syu"]);
+        assert_eq!(update_command(AurHelper::Pikaur), vec!["pikaur", "-Syu"]);
     }
 
     #[test]

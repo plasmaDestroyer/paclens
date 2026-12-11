@@ -469,7 +469,7 @@ mod tests {
         let script = session_script(
             &[
                 (0, vec!["sudo".into(), "pacman".into(), "-Syu".into()], true),
-                (2, vec!["paru".into(), "-Sua".into()], true),
+                (2, vec!["paru".into(), "-Syu".into()], true),
             ],
             true,
             None,

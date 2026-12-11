@@ -591,13 +591,6 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App) {
     // Below the plan, only findings get a row: a healthy machine says so in
     // one line instead of a column of zeros.
     let mut found: Vec<Line<'static>> = Vec::new();
-    if app.scan_settled() && crate::executor::aur_without_pacman(&plan) {
-        found.push(kv(
-            "sync db",
-            "aur runs without pacman -Syu".into(),
-            theme.accent,
-        ));
-    }
     // First among the findings: `u` will not run past it (#5).
     if let Some(label) = app.db_lock().label() {
         found.push(kv("pacman db", label, theme.error));
