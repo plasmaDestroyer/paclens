@@ -457,11 +457,33 @@ pub fn scan_and_store_with(
     progress: &dyn Fn(ScanResult),
 ) -> anyhow::Result<ScanResult> {
     let cache = cache::Cache::locate()?;
-    let scan = scan_with_progress(runner, config, progress);
+    let mut scan = scan_with_progress(runner, config, progress);
+    if scan
+        .packages
+        .iter()
+        .any(|p| scan.capabilities(&p.source_id).dependency_graph)
+    {
+        scan.cached_archives = archive_names(Path::new(PACMAN_CACHE_DIR)).ok();
+    }
     if let Err(err) = cache.write(&scan) {
         tracing::error!(error = %err, "failed to write scan cache; continuing in-memory");
     }
     Ok(scan)
+}
+
+fn archive_names(dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && let Ok(name) = entry.file_name().into_string()
+            && name.contains(".pkg.tar")
+        {
+            files.push(name);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// Which sources exist on this machine, without asking any of them anything.
@@ -1213,6 +1235,7 @@ fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         sources,
         packages,
         updates,
+        cached_archives: None,
         cache_sizes: parts.sizes.clone().unwrap_or_default(),
         flatpak_profile_sizes,
         profile_dir_sizes: Default::default(),

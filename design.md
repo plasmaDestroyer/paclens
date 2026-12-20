@@ -2464,6 +2464,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | total across shared Flatpak data. Cleanup keeps orphan evidence
            | and suggestions. Both views use the scan’s cache measurements.
 
+2026-12-20 | Downgrade evidence only (#9)
+           | Match regular cache filenames to installed alpm packages and use
+           | version comparison, never filename order. The log must support a
+           | previous-version label. §3 forbids partial upgrades. A filename
+           | cannot prove a coherent rollback so omit both command and action.
+
 ```
 
 ---

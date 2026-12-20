@@ -371,6 +371,7 @@ mod tests {
                 unused_runtime,
             ],
             updates: Vec::new(),
+            cached_archives: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),
@@ -700,5 +701,31 @@ mod tests {
                 (Verdict::Unclear, Confidence::Unknown)
             );
         }
+    }
+    #[test]
+    fn cached_versions_are_ordered_and_previous_is_evidence_based() {
+        let mut s = scan();
+        let p = s.packages.iter_mut().find(|p| p.name == "glibc").unwrap();
+        p.version = "12-1".into();
+        s.cached_archives = Some(
+            ["9", "10", "13", "12"]
+                .map(|v| format!("glibc-{v}-1-any.pkg.tar.zst"))
+                .to_vec(),
+        );
+        let mut report = why(&s, &DepGraph::build(&s), "glibc", 20);
+        let log = crate::analyzer::history::parse(
+            "[2026-10-16T11:37:20+0530] [ALPM] transaction started\n[2026-10-16T11:37:21+0530] [ALPM] upgraded glibc (9-1 -> 12-1)\n[2026-10-16T11:37:22+0530] [ALPM] transaction completed\n",
+        );
+        crate::analyzer::cached::annotate(&mut report, &s, &log);
+        let WhyReport::Found(d) = report else {
+            panic!()
+        };
+        assert!(
+            d.caveats[0].ends_with("10-1, 9-1 (previous)"),
+            "{:?}",
+            d.caveats
+        );
+        assert!(d.caveats[1].contains("IgnorePkg"));
+        assert!(d.caveats[2].contains("Dependents"));
     }
 }

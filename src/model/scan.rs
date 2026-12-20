@@ -46,6 +46,9 @@ pub struct ScanResult {
     pub sources: Vec<Source>,
     pub packages: Vec<Package>,
     pub updates: Vec<PendingUpdate>,
+    /// Regular archive filenames at scan time. None means unreadable or unchecked.
+    #[serde(default)]
+    pub cached_archives: Option<Vec<String>>,
     pub cache_sizes: CacheSizes,
     /// `~/.var/app/<id>` size per Flatpak app that has one — user data the
     /// overlap tradeoff weighs (design §9 heuristic 2). Apps without a
@@ -240,6 +243,7 @@ impl ScanResult {
             sources: Vec::new(),
             packages: Vec::new(),
             updates: Vec::new(),
+            cached_archives: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

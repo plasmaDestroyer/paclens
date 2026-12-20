@@ -1730,12 +1730,22 @@ impl App {
     /// The why report for the row under the cursor (feeds the side pane).
     pub fn why_report(&self) -> Option<WhyReport> {
         let name = self.selected_package()?.name.clone();
-        Some(analyzer::why(
-            &self.scan,
-            &self.graph,
-            &name,
-            self.opts.why_depth,
-        ))
+        let mut report = analyzer::why(&self.scan, &self.graph, &name, self.opts.why_depth);
+        if self.selected_package()?.source_id
+            == self
+                .scan
+                .packages
+                .iter()
+                .find(|p| p.name == name)?
+                .source_id
+        {
+            analyzer::cached::annotate(
+                &mut report,
+                &self.scan,
+                self.history.get_or_init(load_history),
+            );
+        }
+        Some(report)
     }
 
     /// One line of install history for `name`: when it arrived, how often it
@@ -1961,6 +1971,7 @@ mod tests {
                 pkg("org.x.App", SourceId::flatpak()),
             ],
             updates: vec![upd("a", SourceId::pacman())],
+            cached_archives: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

@@ -26,8 +26,15 @@ pub fn run(
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     let scan = scanner::load_or_scan(&runner, config, refresh, config_path)?;
     let graph = DepGraph::build(&scan);
-    let report = analyzer::why(&scan, &graph, package, config.why.max_depth);
+    let mut report = analyzer::why(&scan, &graph, package, config.why.max_depth);
 
+    let log = crate::cli::history::read_tail(
+        Path::new(crate::cli::history::PACMAN_LOG),
+        crate::cli::history::TAIL_BYTES,
+    )
+    .map(|text| analyzer::history::parse(&text))
+    .unwrap_or_default();
+    analyzer::cached::annotate(&mut report, &scan, &log);
     match &report {
         WhyReport::NotFound {
             package,
@@ -49,7 +56,7 @@ pub fn run(
                 render_report(
                     &report,
                     config.why.show_transitive,
-                    package_history(&detail.package).as_deref(),
+                    analyzer::history::package_summary(&log, &detail.package).as_deref(),
                     styles
                 )
             );
@@ -64,18 +71,6 @@ fn render_json(detail: &WhyDetail) -> anyhow::Result<String> {
         report: &'a WhyDetail,
     }
     output::json("why", &Payload { report: detail })
-}
-
-/// When the package arrived and how often it has moved, from the pacman log
-/// (#8). `None` when the log cannot be read, or its tail predates the
-/// package — an absent line claims nothing, which a wrong date would.
-fn package_history(package: &str) -> Option<String> {
-    let text = crate::cli::history::read_tail(
-        Path::new(crate::cli::history::PACMAN_LOG),
-        crate::cli::history::TAIL_BYTES,
-    )
-    .ok()?;
-    analyzer::history::package_summary(&analyzer::history::parse(&text), package)
 }
 
 /// Render a found report (any source). Pure for

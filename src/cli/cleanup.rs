@@ -594,6 +594,7 @@ mod tests {
             ],
             packages,
             updates: Vec::new(),
+            cached_archives: None,
             cache_sizes: sizes,
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),
