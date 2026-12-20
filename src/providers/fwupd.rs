@@ -13,7 +13,7 @@ pub const FWUPD_BIN: &str = "fwupdmgr";
 
 #[derive(Deserialize, Default)]
 struct Devices {
-    #[serde(rename = "Devices", default)]
+    #[serde(rename = "Devices")]
     devices: Vec<Device>,
 }
 
@@ -35,13 +35,16 @@ struct Release {
     version: String,
 }
 
-fn parse(stdout: &str) -> Devices {
-    serde_json::from_str(stdout).unwrap_or_default()
+fn parse(stdout: &str) -> Result<Devices, ProviderError> {
+    serde_json::from_str(stdout).map_err(|e| ProviderError::Incomplete {
+        packages: vec![],
+        reason: format!("invalid fwupd response: {e}"),
+    })
 }
 
 /// `get-devices --json`: the devices fwupd can update, with their version.
-pub fn parse_devices(stdout: &str) -> Vec<Package> {
-    parse(stdout)
+fn parse_devices(stdout: &str) -> Result<Vec<Package>, ProviderError> {
+    Ok(parse(stdout)?
         .devices
         .into_iter()
         .filter(|d| d.flags.iter().any(|f| f == "updatable"))
@@ -65,12 +68,12 @@ pub fn parse_devices(stdout: &str) -> Vec<Package> {
                 repo_version: None,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// `get-updates --json`: each device lists its releases newest first.
-pub fn parse_updates(stdout: &str) -> Vec<PendingUpdate> {
-    parse(stdout)
+fn parse_updates(stdout: &str) -> Result<Vec<PendingUpdate>, ProviderError> {
+    Ok(parse(stdout)?
         .devices
         .into_iter()
         .filter_map(|d| {
@@ -81,7 +84,7 @@ pub fn parse_updates(stdout: &str) -> Vec<PendingUpdate> {
                 source_id: SourceId::fwupd(),
             })
         })
-        .collect()
+        .collect())
 }
 
 pub fn scan(
@@ -104,9 +107,9 @@ pub fn scan(
     let updates = if result.exit_code == 2 {
         Vec::new()
     } else {
-        parse_updates(&result.stdout)
+        parse_updates(&result.stdout)?
     };
-    Ok((parse_devices(&out.stdout), updates))
+    Ok((parse_devices(&out.stdout)?, updates))
 }
 
 #[cfg(test)]
@@ -125,7 +128,7 @@ mod tests {
 
     #[test]
     fn only_updatable_devices_are_listed() {
-        let p = parse_devices(DEVICES);
+        let p = parse_devices(DEVICES).unwrap();
         let got: Vec<_> = p
             .iter()
             .map(|p| (p.name.as_str(), p.version.as_str()))
@@ -141,7 +144,7 @@ mod tests {
 
     #[test]
     fn the_newest_release_is_the_update() {
-        let u = parse_updates(UPDATES);
+        let u = parse_updates(UPDATES).unwrap();
         assert_eq!(u.len(), 1);
         assert_eq!(
             (
@@ -167,6 +170,17 @@ mod tests {
                 .with("fwupdmgr get-devices --json", DEVICES, 0)
                 .with("fwupdmgr get-updates --json", UPDATES, code);
             assert!(scan(&runner).is_err());
+        }
+    }
+    #[test]
+    fn malformed_success_is_not_empty() {
+        for bad in ["{", "{}"] {
+            for (dev, up) in [(bad, UPDATES), (DEVICES, bad)] {
+                let r = crate::providers::test_support::MockRunner::new()
+                    .with("fwupdmgr get-devices --json", dev, 0)
+                    .with("fwupdmgr get-updates --json", up, 0);
+                assert!(scan(&r).is_err());
+            }
         }
     }
 }

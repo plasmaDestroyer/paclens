@@ -2487,6 +2487,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | can make list omit the app. Keep the error from the second report
            | and any surviving inventory. Upgrade-all is unprivileged.
 
+2026-12-21 | Failed probes and incomplete reports (#14, #68)
+           | Check pipx even after empty inventory. Require Devices on fwupd
+           | success. Failed disk measurements give unknown, even with stdout.
+
 ```
 
 ---

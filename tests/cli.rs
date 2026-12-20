@@ -570,5 +570,22 @@ esac
         text.contains("pipx upgrade-all") && !text.contains("sudo"),
         "{text}"
     );
+    let stub = std::fs::read_to_string(&path)
+        .expect("stub")
+        .replace("/list.json", "/broken.json")
+        .replace("/old.json", "/stale.json");
+    std::fs::write(path, stub).expect("broken stub");
+    let status = run_faked(
+        &home,
+        &["--refresh", "status", "--only", "pipx", "--format", "json"],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&status.stdout).expect("status JSON");
+    let source = &json["sources"][0];
+    assert_eq!(source.get("updates"), Some(&serde_json::Value::Null));
+    assert!(
+        source["scan_error"]
+            .as_str()
+            .is_some_and(|e| e.contains("cowsay: invalid Python interpreter"))
+    );
     std::fs::remove_dir_all(home).expect("cleanup");
 }

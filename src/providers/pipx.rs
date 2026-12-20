@@ -140,9 +140,6 @@ pub fn scan(
             }
         })
         .collect();
-    if packages.is_empty() && out.exit_code == 0 {
-        return Ok(Default::default());
-    }
     match updates(runner, &packages) {
         Ok(found) if out.exit_code == 0 => Ok((packages, found)),
         result => Err(ProviderError::Incomplete {
@@ -182,9 +179,9 @@ mod tests {
             .with(
                 LIST,
                 include_str!("../../tests/fixtures/pipx/broken.json"),
-                1,
+                0,
             )
-            .with(OLD, include_str!("../../tests/fixtures/pipx/stale.json"), 1);
+            .with(OLD, include_str!("../../tests/fixtures/pipx/stale.json"), 0);
         assert!(
             scan(&r)
                 .unwrap_err()

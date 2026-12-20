@@ -1275,6 +1275,7 @@ fn measure_profile_dirs(
         let abs = home.join(rel);
         let Some(abs) = abs.to_str() else { continue };
         if let Ok(out) = runner.run("du", &["-sb", abs])
+            && out.exit_code == 0
             && let Some(bytes) = parse_du_bytes(&out.stdout)
         {
             sizes.insert(path.clone(), bytes);
@@ -1292,18 +1293,17 @@ fn gather_cache_sizes(
     aur_helper: Option<aur::AurHelper>,
     home: Option<&Path>,
 ) -> CacheSizes {
-    // `du` exits non-zero when a transient root-owned `download-*` subdir is
-    // unreadable, but still prints the grand total to stdout — so parse stdout
-    // regardless of exit code.
     let pacman_cache_bytes = pacman_available
         .then(|| runner.run("du", &["-sb", PACMAN_CACHE_DIR]))
         .and_then(Result::ok)
+        .filter(|out| out.exit_code == 0)
         .and_then(|out| parse_du_bytes(&out.stdout));
     // The dry run mirrors the suggested `paccache -rk3`. paccache missing →
     // command fails → None (the pane shows the total alone).
     let pacman_cache_reclaimable_bytes = pacman_available
         .then(|| runner.run("paccache", &["-dk3"]))
         .and_then(Result::ok)
+        .filter(|out| out.exit_code == 0)
         .and_then(|out| parse_paccache_saved(&format!("{}\n{}", out.stdout, out.stderr)));
     // All three helpers keep their build cache at `~/.cache/<binary name>`,
     // so the binary name is the directory name. No helper means nothing to
@@ -1314,6 +1314,7 @@ fn gather_cache_sizes(
         .map(|(helper, h)| h.join(".cache").join(helper.bin()))
         .and_then(|dir| dir.to_str().map(String::from))
         .and_then(|dir| runner.run("du", &["-sb", &dir]).ok())
+        .filter(|out| out.exit_code == 0)
         .and_then(|out| parse_du_bytes(&out.stdout));
     CacheSizes {
         pacman_cache_bytes,
@@ -1365,6 +1366,7 @@ fn gather_profile_sizes(
         let dir = base.join(&app.name);
         let Some(dir) = dir.to_str() else { continue };
         if let Ok(out) = runner.run("du", &["-sb", dir])
+            && out.exit_code == 0
             && let Some(bytes) = parse_du_bytes(&out.stdout)
         {
             sizes.insert(app.name.clone(), bytes);
@@ -2666,5 +2668,25 @@ mod tests {
         reconcile_flatpak_updates(&mut updates, &[]);
         assert_eq!(updates[0].source_id, SourceId::flatpak());
         assert_eq!(updates[0].current_version, "");
+    }
+    #[test]
+    fn failed_size_probes_discard_subtotals() {
+        let r = full_runner()
+            .with(DU_KEY, "123 /cache", 1)
+            .with(
+                "paccache -dk3",
+                "==> no candidate packages found for pruning",
+                1,
+            )
+            .with("du -sb /home/t/.cache/paru", "45 /cache", 1);
+        assert_eq!(
+            gather_cache_sizes(
+                &r,
+                true,
+                Some(aur::AurHelper::Paru),
+                Some(Path::new("/home/t"))
+            ),
+            CacheSizes::default()
+        );
     }
 }
