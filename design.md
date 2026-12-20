@@ -2496,6 +2496,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | the selected package and pacman history to alpm sources. Reload
            | history after replacement. A settled scan may still have unchecked rows.
 
+2026-12-21 | Reader PATH and timer database (#18, #32)
+           | A shared scan stores ownership. Recheck command order and the
+           | winner in the launch directory on cache hits. Keep timer sync
+           | locks in a separate user runtime directory.
+
 ```
 
 ---

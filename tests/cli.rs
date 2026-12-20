@@ -589,3 +589,129 @@ esac
     );
     std::fs::remove_dir_all(home).expect("cleanup");
 }
+
+fn isolated(home: &Path) -> Command {
+    let mut c = Command::new(BIN);
+    c.current_dir(home)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", home.join("bin"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .stdout(std::process::Stdio::piped());
+    c
+}
+
+#[test]
+fn one_cache_follows_reader_path_and_cwd() {
+    let home = sandbox("reader-path");
+    assert!(run_faked(&home, &["background"]).status.success());
+    let file = home.join("cache/paclens/scan.toml");
+    let mut scan: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&file).expect("cache")).expect("scan");
+    let mut copies = vec![];
+    for dir in ["bin", "other", ""] {
+        let d = home.join(dir);
+        std::fs::create_dir_all(&d).expect("dir");
+        std::os::unix::fs::symlink("/bin/true", d.join("sample")).expect("executable");
+        if !dir.is_empty() {
+            copies.push(serde_json::json!({"source":dir,"dir":d,"on_path":false}));
+        }
+    }
+    scan["shadows"] = toml::Value::try_from(serde_json::json!([{"bin":"sample","copies":copies}]))
+        .expect("shadows");
+    std::fs::write(&file, toml::to_string(&scan).expect("toml")).expect("save");
+    for (path, winner) in [("./bin:other", "bin"), ("other:bin", "other"), (":bin", "")] {
+        let out = isolated(&home)
+            .env("PATH", path)
+            .args(["status", "--format", "json"])
+            .output()
+            .expect("status");
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert_eq!(
+            j["shadows"][0]["runs_dir"],
+            home.join(winner)
+                .canonicalize()
+                .expect("dir")
+                .to_string_lossy()
+                .as_ref(),
+            "{j}"
+        );
+    }
+    std::fs::remove_dir_all(home).expect("cleanup");
+}
+
+#[test]
+fn timer_and_interactive_checks_trace_only_queries_and_publish_complete_scans() {
+    use std::os::unix::fs::PermissionsExt;
+    let unit = include_str!("../systemd/user/paclens.service");
+    assert!(unit.contains("RuntimeDirectory=paclens-checkupdates\n"));
+    let db = unit
+        .lines()
+        .find_map(|l| l.strip_prefix("Environment=CHECKUPDATES_DB=%t/"))
+        .expect("runtime database");
+    let home = sandbox("timer-race");
+    assert!(isolated(&home).args(["status", "--check"]).status().is_ok());
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    for tool in ["pacman", "flatpak", "checkupdates", "sudo", "paru"] {
+        let file = bin.join(tool);
+        std::fs::write(
+            &file,
+            format!(
+                r#"#!/bin/sh
+echo "{tool} $*" >> "$HOME/$WHO.trace"
+if [ "{tool}" = checkupdates ]; then
+echo "$CHECKUPDATES_DB" > "$HOME/$WHO.db"
+echo "$WHO 1-1 -> 2-1"
+fi
+"#
+            ),
+        )
+        .expect("stub");
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let start = |name: &str, args: &[&str]| {
+        isolated(&home)
+            .env("WHO", name)
+            .env(
+                "CHECKUPDATES_DB",
+                home.join(if name == "timer" { db } else { "interactive" }),
+            )
+            .args(args)
+            .spawn()
+            .expect("spawn")
+    };
+    let timer = start("timer", &["background"]);
+    let cli = start("cli", &["--refresh", "status", "--format", "json"]);
+    assert!(timer.wait_with_output().expect("timer").status.success());
+    let out = cli.wait_with_output().expect("cli");
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(json["updates"][0]["package_name"], "cli");
+    let read = |file: &str| std::fs::read_to_string(home.join(file)).expect("read");
+    assert_ne!(read("timer.db"), read("cli.db"));
+    let trace = read("timer.trace");
+    assert!(trace.contains("checkupdates --nocolor"));
+    for line in trace.lines() {
+        assert!(
+            matches!(
+                line,
+                "pacman -Qi" | "pacman -Sl" | "pacman -Qm" | "checkupdates --nocolor" | "paru -Qua"
+            ) || line.starts_with("flatpak list ")
+                || line.starts_with("flatpak remote-ls ")
+                || line.starts_with("pacman -Qo "),
+            "{trace}"
+        );
+    }
+    let saved: toml::Value =
+        toml::from_str(&read("cache/paclens/scan.toml")).expect("complete scan");
+    let updates = saved["updates"].as_array().expect("updates");
+    assert_eq!(updates.len(), 1);
+    assert!(matches!(
+        updates[0]["package_name"].as_str(),
+        Some("timer" | "cli")
+    ));
+    std::fs::remove_dir_all(home).expect("cleanup");
+}

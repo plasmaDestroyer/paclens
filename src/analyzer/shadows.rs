@@ -100,14 +100,13 @@ pub fn find(
     exec: impl Fn(&Path, &str) -> bool,
 ) -> Vec<Shadow> {
     let usr = Path::new("/usr/bin");
-    let pos = |d: &Path| path.iter().position(|p| p == d);
     let mut out: Vec<Shadow> = Vec::new();
     let mut add = |bin: &str, source: &str, package: Option<String>, dir: &Path| {
         let copy = Copy {
             source: source.to_string(),
             package,
             dir: dir.to_string_lossy().into_owned(),
-            on_path: pos(dir).is_some(),
+            on_path: false,
         };
         match out.iter_mut().find(|s| s.bin == bin) {
             Some(s) if s.copies.iter().any(|c| c.dir == copy.dir) => {}
@@ -128,7 +127,18 @@ pub fn find(
         }
     }
     out.retain(|s| s.copies.len() > 1);
-    for s in &mut out {
+    resolve(&mut out, path, exec);
+    out.sort_by(|a, b| a.bin.cmp(&b.bin));
+    out
+}
+
+/// Ownership comes from the scan. Precedence belongs to the reader.
+pub fn resolve(shadows: &mut [Shadow], path: &[PathBuf], exec: impl Fn(&Path, &str) -> bool) {
+    let pos = |d: &Path| path.iter().position(|p| p == d);
+    for s in shadows {
+        for c in &mut s.copies {
+            c.on_path = pos(Path::new(&c.dir)).is_some();
+        }
         s.copies
             .sort_by_key(|c| pos(Path::new(&c.dir)).unwrap_or(usize::MAX));
         s.runs_dir = path
@@ -136,8 +146,6 @@ pub fn find(
             .find(|d| exec(d, &s.bin))
             .map(|d| d.to_string_lossy().into_owned());
     }
-    out.sort_by(|a, b| a.bin.cmp(&b.bin));
-    out
 }
 
 /// Commands grouped by the same set of copies, in `PATH` order:

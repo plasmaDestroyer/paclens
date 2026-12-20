@@ -207,13 +207,26 @@ fn find_shadows(
     } else {
         Vec::new()
     };
-    // ponytail: a relative PATH entry depends on the shell's working
-    // directory, which paclens cannot know; it is skipped.
-    let path: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .map(real)
-        .collect();
-    find(&dirs, &owned, &path, exec)
+    find(&dirs, &owned, &reader_path(), exec)
+}
+
+fn reader_path() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|path| search_dirs(&path))
+        .unwrap_or_default()
+}
+
+fn search_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
+    std::env::split_paths(path)
+        .filter_map(|dir| {
+            let dir = if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir.as_path()
+            };
+            std::fs::canonicalize(dir).ok()
+        })
+        .collect()
 }
 
 /// Walk the config dirs for `.pacnew` / `.pacsave` leftovers (#2).
@@ -431,10 +444,13 @@ pub fn load_cached(
     config_path: Option<&Path>,
 ) -> anyhow::Result<Option<ScanResult>> {
     let cache = cache::Cache::locate()?;
-    if let Some(scan) = cache.read()? {
+    if let Some(mut scan) = cache.read()? {
         match cache::staleness(&scan, cache.path(), config, config_path) {
             None => {
                 tracing::info!("using cached scan");
+                crate::analyzer::shadows::resolve(&mut scan.shadows, &reader_path(), |dir, bin| {
+                    !bin.contains('/') && crate::providers::is_executable(&dir.join(bin))
+                });
                 return Ok(Some(scan));
             }
             Some(reason) => tracing::info!(reason, "cache stale; re-scanning"),

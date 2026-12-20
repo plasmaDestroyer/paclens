@@ -171,7 +171,7 @@ pub fn binary_on_path(name: &str) -> bool {
 /// The mode check is not pedantry: detection decides which AUR helper paclens
 /// will hand a plan to, so a non-executable file named `paru` sitting on
 /// `PATH` must not answer that question. `is_file()` alone would say yes.
-fn is_executable(path: &std::path::Path) -> bool {
+pub(crate) fn is_executable(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
