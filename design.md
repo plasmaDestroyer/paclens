@@ -2439,9 +2439,14 @@ YYYY-MM-DD | no --noconfirm for pacman
 
 2026-12-20 | Missing evidence stays unknown (audit after #31)
            | A failed subquery fails its source. Only settled rows have counts.
-Keep Flatpak runtime edges. Inventories without reverse links
-prove nothing about removal. Log open errors stop startup with
-exit 1 so an update cannot start without its audit trail.
+           | Keep Flatpak runtime edges. Inventories without reverse links
+           | prove nothing about removal. Log open errors stop startup with
+           | exit 1 so an update cannot start without its audit trail.
+
+2026-12-20 | One scan per timer tick (#32)
+           | Install user units manually. Notifications default off and count
+           | only observed updates. Writers create separate files so a reader
+           | cannot unlink another process’s unfinished scan. Last rename wins.
 
 ```
 

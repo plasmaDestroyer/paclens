@@ -13,6 +13,7 @@ cache_ttl = 3600
 
 # Number of log files to keep before rotating oldest.
 log_keep_count = 10
+notifications = "never" # background only: never, on_updates, always
 
 # Log verbosity: "error", "warn", "info", "debug"
 # "debug" is very verbose — use only for troubleshooting.

@@ -22,6 +22,36 @@ use crate::model::{ScanResult, SourceSummary, summarize};
 use crate::providers::SystemCommandRunner;
 use crate::scanner;
 
+use crate::config::schema::Notifications;
+
+fn notification(scan: &ScanResult, mode: Notifications) -> Option<String> {
+    let total = scan.updates.len();
+    if mode == Notifications::Never || (mode == Notifications::OnUpdates && total == 0) {
+        return None;
+    }
+    let (_, code) = check_line(Some(scan));
+    let suffix = if code == 2 || scan.sources.iter().any(|s| s.counts_floor()) {
+        " (incomplete or cached checks)"
+    } else {
+        ""
+    };
+    Some(format!("Updates found: {total}{suffix}"))
+}
+
+pub fn background(config: &Config) -> anyhow::Result<()> {
+    let scan = scanner::scan_and_store(
+        &SystemCommandRunner::new(config.scan.provider_timeout_secs),
+        config,
+    )?;
+    if let Some(body) = notification(&scan, config.general.notifications) {
+        let result = std::process::Command::new("notify-send")
+            .args(["paclens", &body])
+            .status()?;
+        anyhow::ensure!(result.success(), "notify-send failed: {result}");
+    }
+    Ok(())
+}
+
 pub fn run(
     config: &Config,
     refresh: bool,
@@ -1308,5 +1338,20 @@ mod tests {
         for k in ["installed", "updates"] {
             assert!(json["sources"][1][k].is_null());
         }
+    }
+    #[test]
+    fn notification_policy_keeps_uncertainty() {
+        use Notifications::*;
+        let mut s = scan_with(vec![], vec![], true);
+        s.sources[0].scan_error = Some("timeout".into());
+        assert_eq!(notification(&s, OnUpdates), None);
+        assert!(notification(&s, Always).unwrap().contains("incomplete"));
+        s.updates.push(upd("a", SourceId::flatpak()));
+        assert_eq!(notification(&s, Never), None);
+        assert!(
+            notification(&s, OnUpdates)
+                .unwrap()
+                .contains("1 (incomplete")
+        );
     }
 }

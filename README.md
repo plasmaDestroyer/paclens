@@ -188,3 +188,20 @@ let anything near your package manager.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+### Optional hourly check
+
+The user timer refreshes the scan cache without running an upgrade. It starts
+disabled. Check the service PATH against your interactive PATH first. Set
+`notifications = "on_updates"` or `"always"` in `[general]` for desktop
+messages via `notify-send` (default `"never"`). Checks can use network and
+battery. To install from this checkout and enable for your account:
+
+```sh
+cargo install --path .
+install -Dm644 -t ~/.config/systemd/user systemd/user/paclens.service systemd/user/paclens.timer
+systemctl --user daemon-reload
+systemctl --user enable --now paclens.timer
+```
+
+Stop with `systemctl --user disable --now paclens.timer`.

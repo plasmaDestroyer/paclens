@@ -33,6 +33,7 @@ pub struct General {
     /// paclens would keep using the yay it wrote down months ago, for no
     /// reason visible from the outside.
     pub aur_helper: String,
+    pub notifications: Notifications,
     pub log_keep_count: u32,
     pub log_level: String,
     pub color_theme: String,
@@ -200,6 +201,7 @@ impl Default for General {
         Self {
             cache_ttl: 3600,
             aur_helper: String::new(),
+            notifications: Notifications::Never,
             log_keep_count: 10,
             log_level: "info".to_string(),
             color_theme: "dark".to_string(),
@@ -503,4 +505,12 @@ mod tests {
         };
         assert_eq!(g.log_level(), LogLevel::Info);
     }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Notifications {
+    Always,
+    OnUpdates,
+    Never,
 }

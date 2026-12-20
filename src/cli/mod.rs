@@ -71,6 +71,8 @@ pub struct Cli {
 pub enum Command {
     /// Open the TUI (default when no subcommand is given).
     Ui,
+    /// Refresh scan cache once and apply desktop notification preferences.
+    Background,
     /// Print a dashboard summary to stdout.
     Status {
         /// One line for status bars: the cached update count. Exit 0 up to
@@ -240,6 +242,7 @@ pub fn run() -> ExitCode {
             tui::run(&config, cli.refresh, config_path.as_deref(), cli.no_color),
             &err_styles,
         ),
+        Command::Background => report(status::background(&config), &err_styles),
         Command::Status {
             check: true,
             filter,

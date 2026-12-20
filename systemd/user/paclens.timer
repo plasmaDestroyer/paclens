@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for updates hourly with paclens
+
+[Timer]
+OnStartupSec=5min
+OnUnitInactiveSec=1h
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

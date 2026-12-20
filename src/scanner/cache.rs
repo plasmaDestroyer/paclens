@@ -16,7 +16,7 @@ use crate::config::Config;
 use crate::model::{SCHEMA_VERSION, ScanResult};
 
 const CACHE_FILENAME: &str = "scan.toml";
-const TMP_FILENAME: &str = "scan.toml.tmp";
+
 const PACMAN_DB_DIR: &str = "/var/lib/pacman/local/";
 const MIRROR_FILES: [&str; 2] = ["/etc/pacman.conf", "/etc/pacman.d/mirrorlist"];
 
@@ -31,21 +31,16 @@ pub fn cache_dir() -> anyhow::Result<PathBuf> {
 /// A located scan cache. Construct with [`Cache::locate`].
 pub struct Cache {
     path: PathBuf,
-    tmp: PathBuf,
 }
 
 impl Cache {
     /// Resolve `~/.cache/paclens/scan.toml`, create the directory (0700) if
-    /// absent, and clear any stale `.tmp` left by an interrupted write.
+    /// absent. Readers never touch pending writes.
     pub fn locate() -> anyhow::Result<Self> {
         let dir = cache_dir()?;
         let cache = Self {
             path: dir.join(CACHE_FILENAME),
-            tmp: dir.join(TMP_FILENAME),
         };
-        if cache.tmp.exists() {
-            let _ = fs::remove_file(&cache.tmp);
-        }
         Ok(cache)
     }
 
@@ -85,10 +80,28 @@ impl Cache {
     /// (design §10).
     pub fn write(&self, scan: &ScanResult) -> anyhow::Result<()> {
         let text = toml::to_string(scan).context("failed to serialize scan cache")?;
-        fs::write(&self.tmp, text)
-            .with_context(|| format!("failed to write cache temp: {}", self.tmp.display()))?;
-        fs::rename(&self.tmp, &self.path)
-            .with_context(|| format!("failed to commit cache: {}", self.path.display()))?;
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let (tmp, mut file) = loop {
+            let tmp = self.path.with_extension(format!(
+                "toml.{}.{}.tmp",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::File::create_new(&tmp) {
+                Ok(f) => break (tmp, f),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        if let Err(e) = file
+            .write_all(text.as_bytes())
+            .and_then(|_| fs::rename(&tmp, &self.path))
+        {
+            let _ = fs::remove_file(tmp);
+            return Err(e).context("failed to commit scan cache");
+        }
         Ok(())
     }
 }
@@ -341,7 +354,6 @@ mod tests {
         fs::create_dir_all(&dir).expect("scratch dir");
         Cache {
             path: dir.join(CACHE_FILENAME),
-            tmp: dir.join(TMP_FILENAME),
         }
     }
 
@@ -353,7 +365,10 @@ mod tests {
         let read = cache.read().expect("read").expect("present");
         assert_eq!(read, scan);
         // The atomic temp file must not linger after a successful write.
-        assert!(!cache.tmp.exists());
+        assert_eq!(
+            fs::read_dir(cache.path.parent().unwrap()).unwrap().count(),
+            1
+        );
         let _ = fs::remove_dir_all(cache.path.parent().unwrap());
     }
 
@@ -390,5 +405,18 @@ mod tests {
         let back = cache.read().expect("read").expect("some");
         assert!(!back.sources[0].accurate_updates);
         assert!(back.sources[0].counts_floor());
+    }
+    #[test]
+    fn concurrent_writers_publish_whole_scans() {
+        let c = scratch_cache("concurrent");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    c.write(&sample_scan(Utc::now(), SCHEMA_VERSION)).unwrap();
+                    assert!(c.read().unwrap().is_some());
+                });
+            }
+        });
+        fs::remove_dir_all(c.path.parent().unwrap()).unwrap();
     }
 }

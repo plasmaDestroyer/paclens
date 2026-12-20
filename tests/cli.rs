@@ -523,3 +523,12 @@ fn read_only_log_directory_returns_one() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot open log file"));
     std::fs::remove_dir_all(home).expect("log sandbox");
 }
+#[test]
+fn background_refreshes_cache_without_update() {
+    let home = sandbox("background");
+    let out = run_faked(&home, &["background"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(home.join("cache/paclens/scan.toml").is_file());
+    assert!(out.stdout.is_empty());
+    std::fs::remove_dir_all(home).expect("cleanup");
+}
