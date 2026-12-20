@@ -2491,6 +2491,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | Check pipx even after empty inventory. Require Devices on fwupd
            | success. Failed disk measurements give unknown, even with stdout.
 
+2026-12-21 | Unverified removal impact and stale history (#31, #9)
+           | Unknown impact suppresses removal advice. Bind the TUI report to
+           | the selected package and pacman history to alpm sources. Reload
+           | history after replacement. A settled scan may still have unchecked rows.
+
 ```
 
 ---

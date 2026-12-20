@@ -200,9 +200,14 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn unchecked(&self) -> bool {
+        self.available && self.last_scanned.is_none()
+    }
     /// No trustworthy update count came back from this source.
     pub fn updates_unknown(&self) -> bool {
-        self.scan_error.is_some() || (self.last_scanned.is_some() && !self.available)
+        self.scan_error.is_some()
+            || self.unchecked()
+            || (self.last_scanned.is_some() && !self.available)
     }
 
     /// The count is real but read against a cached index, so it is a floor:

@@ -546,6 +546,7 @@ impl App {
     }
 
     pub fn replace_scan(&mut self, scan: ScanResult) {
+        self.history.take();
         self.graph = DepGraph::build(&scan);
         self.orphans = self.graph.orphans_ignoring(&scan, &self.opts.orphan_ignore);
         self.cleanup_cursor = self
@@ -785,14 +786,13 @@ impl App {
                 // measurement from this morning beats an empty cell, as long
                 // as the screen says which it is.
                 let stale = !counted && self.carried.contains(&s.id);
-                let known = counted || stale;
+                let known = (counted && !s.unchecked()) || stale;
                 let failed = s.scan_error.is_some();
                 let installed = (known && !failed).then_some(summary.installed);
                 // A source with no update path checked nothing: it has no
                 // count to show, and "0" there reads as "none pending"
                 // (design §3). What it *has* installed is still known.
-                let updates =
-                    (known && s.available && !s.updates_unknown()).then_some(summary.updates);
+                let updates = (known && s.available && !failed).then_some(summary.updates);
                 let enabled = (s.available && !failed && counted).then(|| self.is_enabled(&s.id));
                 SourceRow {
                     id: s.id.to_string(),
@@ -1738,16 +1738,9 @@ impl App {
 
     /// The why report for the row under the cursor (feeds the side pane).
     pub fn why_report(&self) -> Option<WhyReport> {
-        let name = self.selected_package()?.name.clone();
-        let mut report = analyzer::why(&self.scan, &self.graph, &name, self.opts.why_depth);
-        if self.selected_package()?.source_id
-            == self
-                .scan
-                .packages
-                .iter()
-                .find(|p| p.name == name)?
-                .source_id
-        {
+        let pkg = self.selected_package()?;
+        let mut report = analyzer::why_package(&self.scan, &self.graph, pkg, self.opts.why_depth);
+        if self.scan.capabilities(&pkg.source_id).dependency_graph {
             analyzer::cached::annotate(
                 &mut report,
                 &self.scan,
@@ -1943,7 +1936,7 @@ mod tests {
                 id: SourceId::pacman(),
                 kind: SourceKind::Pacman,
                 available: true,
-                last_scanned: None,
+                last_scanned: Some(Utc::now()),
                 accurate_updates: true,
                 scan_error: None,
             },
@@ -1951,7 +1944,7 @@ mod tests {
                 id: SourceId::flatpak(),
                 kind: SourceKind::Flatpak,
                 available: true,
-                last_scanned: None,
+                last_scanned: Some(Utc::now()),
                 accurate_updates: true,
                 scan_error: None,
             },
@@ -1977,7 +1970,10 @@ mod tests {
             packages: vec![
                 pkg("a", SourceId::pacman()),
                 pkg("b", SourceId::pacman()),
-                pkg("org.x.App", SourceId::flatpak()),
+                Package {
+                    scope: Some(crate::model::FlatpakScope::User),
+                    ..pkg("org.x.App", SourceId::flatpak())
+                },
             ],
             updates: vec![upd("a", SourceId::pacman())],
             cached_archives: None,
@@ -3515,5 +3511,12 @@ mod tests {
                 .collect();
             assert_eq!(headers, ["pending updates", want]);
         }
+    }
+    #[test]
+    fn finished_scan_invalidates_package_history() {
+        let mut a = history_app();
+        assert!(!a.history_runs().is_empty());
+        a.replace_scan(a.scan().clone());
+        assert!(a.history_runs().is_empty());
     }
 }

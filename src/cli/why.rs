@@ -135,7 +135,9 @@ fn render_detail(
         p.source_id,
         s.dim(s.bullet())
     ));
-    if let Some(history) = history {
+    if p.caps.dependency_graph
+        && let Some(history) = history
+    {
         out.push_str(&field(s, "history", &s.dim(history)));
     }
     for caveat in &p.caveats {
@@ -148,6 +150,11 @@ fn render_detail(
         out.push_str(&field(s, "duplicate", &s.summary_updates(line)));
     }
 
+    if p.confidence == crate::model::Confidence::Unknown || p.verdict == Verdict::Unclear {
+        out.push_str(&field(s, "needed by", "reverse dependencies unavailable"));
+        out.push_str(&field(s, "removing", "impact unknown"));
+        return out;
+    }
     let tree = show_transitive && !p.tree.is_empty();
     let needed = if p.required_by.is_empty() {
         "nothing".to_string()
@@ -444,12 +451,14 @@ mod tests {
     }
 
     #[test]
-    fn a_cargo_crate_is_explicit_with_a_removal_hint_and_its_caveat() {
+    fn unknown_impact_hides_removal_and_unrelated_history() {
         // The bug this pins: `why` read "no install reason" as "must be
         // flatpak", so a crate came out described as a self-contained flatpak
         // app. Cargo records the reason — everything was asked for by name.
         let p = WhyDetail {
             package: "tack".to_string(),
+            verdict: Verdict::Unclear,
+            confidence: Confidence::Unknown,
             source_id: SourceId::cargo(),
             caps: crate::model::SourceKind::Cargo.capabilities(),
             reason: InstallReason::Explicit,
@@ -459,10 +468,16 @@ mod tests {
             ],
             ..base()
         };
-        let text = render_report(&WhyReport::Found(p), true, None, &plain());
+        let text = render_report(&WhyReport::Found(p), true, Some("unrelated"), &plain());
         assert!(text.contains("explicitly installed"), "{text}");
         assert!(!text.contains("flatpak"), "described as a flatpak:\n{text}");
-        assert!(text.contains("cargo uninstall tack"), "{text}");
+        assert!(
+            text.contains("reverse dependencies unavailable")
+                && !text.contains("nothing")
+                && !text.contains("uninstall")
+                && !text.contains("unrelated"),
+            "{text}"
+        );
         assert!(text.contains("no published version"), "{text}");
     }
 

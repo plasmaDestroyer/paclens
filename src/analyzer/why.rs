@@ -212,11 +212,21 @@ pub fn why(scan: &ScanResult, graph: &DepGraph, name: &str, max_depth: u32) -> W
         };
     };
 
+    why_package(scan, graph, pkg, max_depth)
+}
+
+pub fn why_package(
+    scan: &ScanResult,
+    graph: &DepGraph,
+    pkg: &crate::model::Package,
+    max_depth: u32,
+) -> WhyReport {
+    let name = pkg.name.as_str();
     // What this source can answer decides the shape of the report: an absent
     // capability removes a section, it never prints an empty one and never
     // fabricates it (design §13, 2026-09-07). The AUR is libalpm too, so it
     // answers exactly what pacman does.
-    let caps = scan.capabilities(&pkg.source_id);
+    let mut caps = scan.capabilities(&pkg.source_id);
     let edges = graph.required_by_edges(name);
     let required_by: Vec<String> = edges.iter().map(|(n, _)| n.clone()).collect();
     let would_remove: Vec<String> = graph
@@ -256,6 +266,9 @@ pub fn why(scan: &ScanResult, graph: &DepGraph, name: &str, max_depth: u32) -> W
         (Verdict::IsADependency, worst_edge)
     };
 
+    if confidence == Confidence::Unknown {
+        caps.removal_hint = None;
+    }
     WhyReport::Found(WhyDetail {
         package: pkg.name.clone(),
         source_id: pkg.source_id.clone(),

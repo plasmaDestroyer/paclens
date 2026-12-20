@@ -2731,7 +2731,9 @@ fn why_pane_lines(
             // When the package arrived and how often it has moved (#8). Absent
             // for anything the log tail predates, and for Flatpak, which keeps
             // no equivalent log.
-            if let Some(history) = history {
+            if p.caps.dependency_graph
+                && let Some(history) = history
+            {
                 lines.push(kv("history", history, theme.dim));
             }
             for caveat in &p.caveats {
@@ -2746,48 +2748,56 @@ fn why_pane_lines(
             for line in &p.copies {
                 lines.push(kv("duplicate", line.clone(), theme.accent));
             }
-            // "needed by" doubles as the breakage list — removing this
-            // package breaks exactly what requires it.
-            lines.push(kv("needed by", names(&p.required_by), theme.primary));
-            lines.push(kv(
-                if p.source_id == crate::model::SourceId::flatpak() {
-                    "unused"
-                } else {
-                    "orphans"
-                },
-                names(&p.would_remove),
-                theme.primary,
-            ));
-            if !p.tree.is_empty() {
-                lines.push(Line::default());
-                lines.push(Line::from(Span::styled("chain".to_string(), theme.dim)));
-                let g = theme.glyphs;
-                const TREE_ROWS: usize = 10;
-                let rows = crate::analyzer::tree_lines(
-                    &p.tree,
-                    (g.tree_branch, g.tree_last, g.tree_pipe, g.tree_blank),
-                );
-                let total = rows.len();
-                // Only a link weaker than confirmed is marked: the verdict
-                // carries the weakest label, so unmarked means confirmed.
-                for row in rows.into_iter().take(TREE_ROWS) {
-                    let mut spans = vec![Span::styled(row.prefix, theme.dim)];
-                    match row.confidence {
-                        Some(c) => {
-                            spans.push(Span::styled(row.name, theme.primary));
-                            if c != crate::model::Confidence::Confirmed {
-                                spans.push(Span::styled(format!(" [{c}]"), theme.dim));
+            if p.confidence == crate::model::Confidence::Unknown || p.verdict == Verdict::Unclear {
+                lines.push(kv(
+                    "needed by",
+                    "reverse dependencies unavailable".into(),
+                    theme.dim,
+                ));
+            } else {
+                // "needed by" doubles as the breakage list — removing this
+                // package breaks exactly what requires it.
+                lines.push(kv("needed by", names(&p.required_by), theme.primary));
+                lines.push(kv(
+                    if p.source_id == crate::model::SourceId::flatpak() {
+                        "unused"
+                    } else {
+                        "orphans"
+                    },
+                    names(&p.would_remove),
+                    theme.primary,
+                ));
+                if !p.tree.is_empty() {
+                    lines.push(Line::default());
+                    lines.push(Line::from(Span::styled("chain".to_string(), theme.dim)));
+                    let g = theme.glyphs;
+                    const TREE_ROWS: usize = 10;
+                    let rows = crate::analyzer::tree_lines(
+                        &p.tree,
+                        (g.tree_branch, g.tree_last, g.tree_pipe, g.tree_blank),
+                    );
+                    let total = rows.len();
+                    // Only a link weaker than confirmed is marked: the verdict
+                    // carries the weakest label, so unmarked means confirmed.
+                    for row in rows.into_iter().take(TREE_ROWS) {
+                        let mut spans = vec![Span::styled(row.prefix, theme.dim)];
+                        match row.confidence {
+                            Some(c) => {
+                                spans.push(Span::styled(row.name, theme.primary));
+                                if c != crate::model::Confidence::Confirmed {
+                                    spans.push(Span::styled(format!(" [{c}]"), theme.dim));
+                                }
                             }
+                            None => spans.push(Span::styled(row.name, theme.dim)),
                         }
-                        None => spans.push(Span::styled(row.name, theme.dim)),
+                        lines.push(Line::from(spans));
                     }
-                    lines.push(Line::from(spans));
-                }
-                if total > TREE_ROWS {
-                    lines.push(Line::from(Span::styled(
-                        format!("… {} more rows", total - TREE_ROWS),
-                        theme.dim,
-                    )));
+                    if total > TREE_ROWS {
+                        lines.push(Line::from(Span::styled(
+                            format!("… {} more rows", total - TREE_ROWS),
+                            theme.dim,
+                        )));
+                    }
                 }
             }
             lines.push(Line::default());
@@ -2812,8 +2822,10 @@ fn why_pane_lines(
 /// report found nothing to ask about.
 fn why_history(app: &App, report: &crate::analyzer::WhyReport) -> Option<String> {
     match report {
-        crate::analyzer::WhyReport::Found(p) => app.package_history(&p.package),
-        crate::analyzer::WhyReport::NotFound { .. } => None,
+        crate::analyzer::WhyReport::Found(p) if p.caps.dependency_graph => {
+            app.package_history(&p.package)
+        }
+        _ => None,
     }
 }
 
@@ -2917,7 +2929,7 @@ mod tests {
                     id: SourceId::pacman(),
                     kind: SourceKind::Pacman,
                     available: true,
-                    last_scanned: None,
+                    last_scanned: Some(Utc::now()),
                     accurate_updates: true,
                     scan_error: None,
                 },
@@ -2925,7 +2937,7 @@ mod tests {
                     id: SourceId::flatpak(),
                     kind: SourceKind::Flatpak,
                     available: true,
-                    last_scanned: None,
+                    last_scanned: Some(Utc::now()),
                     accurate_updates: true,
                     scan_error: None,
                 },
@@ -3464,14 +3476,14 @@ mod tests {
 
     #[test]
     fn system_pane_shows_what_u_will_run() {
-        let app = App::new(
-            scan_with(vec![
-                upd("linux", "6.9.1", "6.9.2", SourceId::pacman()),
-                upd("firefox", "127.0", "127.0.1", SourceId::pacman()),
-            ]),
-            Theme::none(),
-            AppOptions::test(),
-        );
+        let mut scan = scan_with(vec![
+            upd("linux", "6.9.1", "6.9.2", SourceId::pacman()),
+            upd("firefox", "127.0", "127.0.1", SourceId::pacman()),
+        ]);
+        let mut fp = pkg("org.test", SourceId::flatpak());
+        fp.scope = Some(crate::model::FlatpakScope::User);
+        scan.packages.push(fp);
+        let app = App::new(scan, Theme::none(), AppOptions::test());
         let text = render(&app, 96, 24);
         assert!(
             text.contains("plan          2 sources"),
@@ -4572,6 +4584,7 @@ mod tests {
         // is available — degraded, not missing.
         for source in s.sources.iter_mut().filter(|s| s.id == SourceId::aur()) {
             source.available = true;
+            source.last_scanned = Some(Utc::now());
         }
         let mut app = App::new(s, Theme::none(), AppOptions::test());
         assert!(
@@ -4667,6 +4680,7 @@ mod tests {
         // whether it can run.
         for source in s.sources.iter_mut().filter(|s| s.id == SourceId::aur()) {
             source.available = true;
+            source.last_scanned = Some(Utc::now());
         }
         let app = App::new(s, Theme::none(), AppOptions::test());
         let text = render(&app, 110, 30);
@@ -5423,5 +5437,47 @@ mod tests {
         s.shadows[0].runs_dir = Some("/usr/bin".into());
         a.replace_scan(s);
         assert!(render(&a, 100, 22).contains("PATH winner: pacman"));
+    }
+    #[test]
+    fn settled_unchecked_aur_has_no_numbers() {
+        let mut s = scan_with(vec![]);
+        let aur = s
+            .sources
+            .iter_mut()
+            .find(|s| s.id == SourceId::aur())
+            .unwrap();
+        aur.available = true;
+        aur.last_scanned = None;
+        let a = App::new(s, Theme::none(), AppOptions::test());
+        let rows = a.rows();
+        let row = rows.iter().find(|r| r.id == "aur").unwrap();
+        assert_eq!((row.installed, row.updates), (None, None));
+        let text = render(&a, 130, 30);
+        assert!(
+            text.contains("unchecked") && !text.contains("up to date"),
+            "{text}"
+        );
+    }
+    #[test]
+    fn graphless_pane_hides_history_and_breakage_claims() {
+        let mut s = pkg_scan();
+        s.sources[0].kind = crate::model::SourceKind::Pipx;
+        s.sources[0].id = SourceId::pipx();
+        s.packages[0].source_id = SourceId::pipx();
+        let mut a = App::new(s, Theme::none(), AppOptions::test());
+        a.open_packages();
+        let lines = why_pane_lines(
+            &a.why_report().unwrap(),
+            &a.theme,
+            false,
+            Some("unrelated".into()),
+        );
+        let text = lines.iter().map(ToString::to_string).collect::<String>();
+        assert!(
+            text.contains("reverse dependencies unavailable")
+                && !text.contains("nothing")
+                && !text.contains("unrelated"),
+            "{text}"
+        );
     }
 }

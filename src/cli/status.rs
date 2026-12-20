@@ -216,7 +216,7 @@ fn check_line(scan: Option<&ScanResult>) -> (String, u8) {
         // an empty inventory has nothing whose state is unknown.
         let uncheckable = s.updates_unknown()
             && (s.scan_error.is_some() || scan.packages.iter().any(|p| p.source_id == s.id));
-        uncheckable || (s.available && s.last_scanned.is_none())
+        uncheckable || s.unchecked()
     }) {
         return (format!("{total}+"), 2);
     }
@@ -252,10 +252,7 @@ fn render_status_since(
     let unchecked: Vec<_> = scan
         .sources
         .iter()
-        .filter(|s| {
-            (s.updates_unknown() || (s.available && s.last_scanned.is_none()))
-                && s.scan_error.is_none()
-        })
+        .filter(|s| s.updates_unknown() && s.scan_error.is_none())
         .map(|s| s.id.as_str())
         .collect();
     let cached: Vec<_> = scan
