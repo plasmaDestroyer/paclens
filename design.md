@@ -2448,6 +2448,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | only observed updates. Writers create separate files so a reader
            | cannot unlink another process’s unfinished scan. Last rename wins.
 
+2026-12-20 | Owned bytes and inclusive estimates (#66)
+           | §3 takes precedence over the issue premise. Follow newly unused
+           | dependencies and runtimes until no more qualify. Keep shared and
+           | explicit packages. Missing sizes or ambiguous names yield unknown.
+           | Never add these estimates or promise disk space after removal.
+
 ```
 
 ---

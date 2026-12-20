@@ -215,6 +215,48 @@ impl DepGraph {
             .collect()
     }
 
+    /// In scan order. Inclusive is a per-root estimate, never additive.
+    /// The graph keys by name, so ambiguous names cannot support attribution.
+    #[cfg_attr(not(test), expect(dead_code, reason = "storage screen follows in #67"))]
+    pub fn sizes(&self, scan: &ScanResult) -> Vec<(Option<u64>, Option<u64>)> {
+        let mut unique = HashMap::new();
+        for p in &scan.packages {
+            unique
+                .entry(p.name.as_str())
+                .and_modify(|v| *v = None)
+                .or_insert(Some(p));
+        }
+        let inclusive = |root: &Package| -> Option<u64> {
+            if !has_dep_graph(scan, &root.source_id) && root.source_id != SourceId::flatpak() {
+                return None;
+            }
+            unique.get(root.name.as_str()).copied().flatten()?;
+            let mut total = root.size_bytes?;
+            let mut removed = HashSet::from([root.name.clone()]);
+            let mut todo = self.requires(&root.name);
+            while let Some(name) = todo.pop() {
+                if removed.contains(&name) {
+                    continue;
+                }
+                let dep = unique.get(name.as_str()).copied().flatten()?;
+                if !(dep.runtime || dep.install_reason == InstallReason::Dependency) {
+                    continue;
+                }
+                // A shared child is revisited when its last parent joins.
+                if self.required_by(&name).iter().all(|n| removed.contains(n)) {
+                    total = total.checked_add(dep.size_bytes?)?;
+                    todo.extend(self.requires(&name));
+                    removed.insert(name);
+                }
+            }
+            Some(total)
+        };
+        scan.packages
+            .iter()
+            .map(|p| (p.size_bytes, inclusive(p)))
+            .collect()
+    }
+
     /// Orphan candidates (design §8): installed as a dependency, nothing
     /// requires them. Replaces `pacman -Qtd`.
     /// Feeds the dashboard's attention pane.
@@ -478,5 +520,37 @@ mod tests {
         assert!(g.required_by("nope").is_empty());
         assert!(g.transitive_required_by("nope", 5).is_empty());
         assert_eq!(g.depth_from_explicit(&s, "nope"), None);
+    }
+    #[test]
+    fn inclusive_counts_new_orphans_once_and_stops_at_shared_files() {
+        use InstallReason::*;
+        let mut s = scan();
+        s.packages = vec![
+            pkg("app", Explicit, &["a", "b", "shared", "manual"], &[]),
+            pkg("a", Dependency, &["child"], &[]),
+            pkg("b", Dependency, &["child"], &[]),
+            pkg("child", Dependency, &[], &[]),
+            pkg("shared", Dependency, &[], &[]),
+            pkg("manual", Explicit, &[], &[]),
+            pkg("other", Explicit, &["shared"], &[]),
+        ];
+        for p in &mut s.packages {
+            p.size_bytes = Some(10);
+        }
+        let g = DepGraph::build(&s);
+        assert_eq!(g.sizes(&s)[0], (Some(10), Some(40)));
+        s.packages[3].size_bytes = None;
+        assert_eq!(g.sizes(&s)[0], (Some(10), None));
+    }
+    #[test]
+    fn ambiguous_names_and_cycles_do_not_inflate_sizes() {
+        let mut s = scan();
+        for p in &mut s.packages {
+            p.size_bytes = Some(1);
+        }
+        s.packages[2].depends_on.push("bash".into());
+        assert_eq!(DepGraph::build(&s).sizes(&s)[1].1, Some(2));
+        s.packages.push(s.packages[2].clone());
+        assert_eq!(DepGraph::build(&s).sizes(&s)[1].1, None);
     }
 }
