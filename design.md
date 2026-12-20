@@ -2470,6 +2470,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | previous-version label. §3 forbids partial upgrades. A filename
            | cannot prove a coherent rollback so omit both command and action.
 
+2026-12-20 | Command copies on the overlap screen (#18)
+           | Reuse scanned executables, never package-name guesses. A command
+           | row shows the PATH winner even outside tracked directories. Join
+           | versions only by known source and package. No migration actions.
+
 ```
 
 ---

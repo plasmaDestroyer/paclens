@@ -1259,10 +1259,10 @@ fn bottom_line(area: Rect) -> Rect {
 fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let overlaps = app.overlaps();
-    let title = if overlaps.is_empty() {
+    let title = if app.overlap_count() == 0 {
         " paclens · overlaps ".to_string()
     } else {
-        format!(" paclens · overlaps ({}) ", overlaps.len())
+        format!(" paclens · overlaps ({}) ", app.overlap_count())
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1273,9 +1273,9 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if overlaps.is_empty() {
+    if app.overlap_count() == 0 {
         frame.render_widget(
-            Paragraph::new("No overlaps detected — nothing is installed both ways")
+            Paragraph::new("No overlaps detected — no matching installs found")
                 .style(theme.success)
                 .alignment(Alignment::Center),
             centered(inner, inner.width, 1),
@@ -1320,6 +1320,15 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
                 Cell::from(Span::styled(o.match_method.to_string(), theme.dim)),
             ])
         })
+        .chain(app.scan().shadows.iter().map(|shadow| {
+            Row::new(vec![
+                Cell::from(shadow.bin.clone()),
+                Cell::from(""),
+                Cell::from(""),
+                Cell::from(confidence_span(crate::model::Confidence::Confirmed, theme)),
+                Cell::from("PATH"),
+            ])
+        }))
         .collect();
     let table = Table::new(
         body,
@@ -1339,6 +1348,52 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     state.select(Some(app.overlap_cursor()));
     frame.render_stateful_widget(table, chunks[0], &mut state);
 
+    if let Some(shadow) = app.selected_shadow() {
+        let winner = match (&shadow.runs_dir, shadow.runs()) {
+            (Some(dir), Some(copy)) => format!("{} ({dir}/{})", copy.source, shadow.bin),
+            (Some(dir), None) => format!("{dir}/{} (outside listed copies)", shadow.bin),
+            (None, _) => "none on PATH".into(),
+        };
+        let mut lines = vec![Line::styled(format!("PATH winner: {winner}"), theme.accent)];
+        for c in &shadow.copies {
+            let version = c
+                .package
+                .as_ref()
+                .and_then(|name| {
+                    app.scan()
+                        .packages
+                        .iter()
+                        .find(|p| p.source_id.as_str() == c.source && &p.name == name)
+                })
+                .map(|p| p.version.as_str())
+                .unwrap_or("version unknown");
+            let path = if c.on_path { "" } else { " (off PATH)" };
+            lines.push(Line::from(format!(
+                "{}  {}  {version}  {}/{}{path}",
+                c.source,
+                c.package.as_deref().unwrap_or("?"),
+                c.dir,
+                shadow.bin
+            )));
+        }
+        frame.render_widget(
+            Paragraph::new(lines)
+                .block(subpane(
+                    theme,
+                    " command copies | updater, package, version, location ",
+                ))
+                .wrap(ratatui::widgets::Wrap { trim: true }),
+            chunks[1],
+        );
+        frame.render_widget(
+            Paragraph::new(keys_line(
+                theme,
+                &[("j/k", "select"), ("esc", "back"), ("q", "quit")],
+            )),
+            chunks[2],
+        );
+        return;
+    }
     if app.is_migrate_open()
         && let Some(report) = app.migration_report()
     {
@@ -5333,5 +5388,40 @@ mod tests {
         assert_eq!(a.storage.len(), 6);
         assert!(a.storage[2].label.contains("org.test"));
         assert!(a.storage[3].label.contains("AUR"));
+    }
+    #[test]
+    fn command_overlaps_show_external_winner_without_migration() {
+        use crate::analyzer::shadows::{Copy, Shadow};
+        let mut s = overlap_scan();
+        s.shadows.push(Shadow {
+            bin: "rg".into(),
+            runs_dir: Some("/custom".into()),
+            copies: [("pacman", "/usr/bin"), ("cargo", "/home/u/.cargo/bin")]
+                .map(|(source, dir)| Copy {
+                    source: source.into(),
+                    dir: dir.into(),
+                    package: None,
+                    on_path: true,
+                })
+                .to_vec(),
+        });
+        let mut a = App::new(s, Theme::none(), AppOptions::test());
+        a.open_overlaps();
+        for _ in 0..a.overlaps().len() {
+            a.on_next();
+        }
+        a.toggle_why();
+        assert!(a.migration_report().is_none() && !a.is_migrate_open());
+        let text = render(&a, 100, 22);
+        assert!(
+            text.contains("PATH winner: /custom/rg")
+                && text.contains("cargo")
+                && text.contains("/usr/bin/rg"),
+            "{text}"
+        );
+        let mut s = a.scan().clone();
+        s.shadows[0].runs_dir = Some("/usr/bin".into());
+        a.replace_scan(s);
+        assert!(render(&a, 100, 22).contains("PATH winner: pacman"));
     }
 }

@@ -552,10 +552,10 @@ impl App {
             .cleanup_cursor
             .min(self.orphans.len().saturating_sub(1));
         self.overlaps = derive_overlaps(&scan, &self.opts);
+        self.scan = scan;
         self.overlap_cursor = self
             .overlap_cursor
-            .min(self.overlaps.len().saturating_sub(1));
-        self.scan = scan;
+            .min(self.overlap_count().saturating_sub(1));
         if self.screen == Screen::Storage {
             self.open_storage();
         }
@@ -665,8 +665,11 @@ impl App {
             }
             (Screen::Packages, _) => self.pkg_move(1),
             (Screen::Overlaps, _) => {
-                let max = self.overlaps.len().saturating_sub(1);
+                let max = self.overlap_count().saturating_sub(1);
                 self.overlap_cursor = (self.overlap_cursor + 1).min(max);
+                if self.selected_shadow().is_some() {
+                    self.overlap_migrate = false;
+                }
                 self.migrate_direction = None; // per-candidate intent
                 if self.removal_armed {
                     self.disarm_removal();
@@ -837,7 +840,7 @@ impl App {
     pub fn open_overlaps(&mut self) {
         self.overlap_cursor = self
             .overlap_cursor
-            .min(self.overlaps.len().saturating_sub(1));
+            .min(self.overlap_count().saturating_sub(1));
         self.overlap_migrate = false;
         self.migrate_direction = None;
         self.screen = Screen::Overlaps;
@@ -871,7 +874,7 @@ impl App {
         }
     }
     pub fn is_migrate_open(&self) -> bool {
-        self.overlap_migrate
+        self.overlap_migrate && self.selected_overlap().is_some()
     }
     /// The migration advisory for the selected overlap — recomputed
     /// per draw off the scan (P5), honoring the `d` direction override.
@@ -1090,7 +1093,12 @@ impl App {
         self.orphans.len()
     }
     pub fn overlap_count(&self) -> usize {
-        self.overlaps.len()
+        self.overlaps.len() + self.scan.shadows.len()
+    }
+    pub fn selected_shadow(&self) -> Option<&analyzer::shadows::Shadow> {
+        self.scan
+            .shadows
+            .get(self.overlap_cursor.checked_sub(self.overlaps.len())?)
     }
 
     /// The `.pacnew` / `.pacsave` leftovers, newest first (#2).
@@ -1398,6 +1406,7 @@ impl App {
     }
     /// The armed removal plan, if a successful migration staged one.
     pub fn armed_removal(&self) -> Option<&StagedRemoval> {
+        self.selected_overlap()?;
         self.removal_armed.then_some(self.staged_removal.as_ref())?
     }
     pub fn is_removal_armed(&self) -> bool {
@@ -1829,7 +1838,7 @@ impl App {
             Screen::Storage => self.storage_detail = !self.storage_detail,
             Screen::Cleanup => self.cleanup_why = !self.cleanup_why,
             // The overlap screen's detail toggle is the migration report.
-            Screen::Overlaps => {
+            Screen::Overlaps if self.selected_overlap().is_some() => {
                 self.overlap_migrate = !self.overlap_migrate;
                 self.migrate_direction = None;
             }
