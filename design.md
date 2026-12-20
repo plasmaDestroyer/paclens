@@ -2501,6 +2501,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | winner in the launch directory on cache hits. Keep timer sync
            | locks in a separate user runtime directory.
 
+2026-12-21 | Virtual providers are not removal evidence (#66)
+           | If a used alias has multiple providers, graph traversal order
+           | cannot establish which becomes unused. Withhold estimates for
+           | affected dependencies and unresolved reverse consumers.
+
 ```
 
 ---

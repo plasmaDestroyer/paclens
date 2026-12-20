@@ -225,6 +225,29 @@ impl DepGraph {
                 .and_modify(|v| *v = None)
                 .or_insert(Some(p));
         }
+        // The graph picks one provider for traversal. That choice cannot
+        // establish which provider a virtual consumer can do without.
+        let mut providers = HashMap::<&str, HashSet<&str>>::new();
+        for p in scan
+            .packages
+            .iter()
+            .filter(|p| has_dep_graph(scan, &p.source_id))
+        {
+            for alias in &p.provides {
+                if !unique.contains_key(alias.as_str()) {
+                    providers.entry(alias).or_default().insert(&p.name);
+                }
+            }
+        }
+        let uncertain: HashSet<&str> = scan
+            .packages
+            .iter()
+            .flat_map(|p| &p.depends_on)
+            .filter_map(|name| providers.get(name.as_str()))
+            .filter(|names| names.len() > 1)
+            .flatten()
+            .copied()
+            .collect();
         let inclusive = |root: &Package| -> Option<u64> {
             if !has_dep_graph(scan, &root.source_id) && root.source_id != SourceId::flatpak() {
                 return None;
@@ -241,8 +264,14 @@ impl DepGraph {
                 if !(dep.runtime || dep.install_reason == InstallReason::Dependency) {
                     continue;
                 }
+                if uncertain.contains(name.as_str()) {
+                    return None;
+                }
                 // A shared child is revisited when its last parent joins.
                 if self.required_by(&name).iter().all(|n| removed.contains(n)) {
+                    if dep.required_by.iter().any(|user| !removed.contains(user)) {
+                        return None;
+                    }
                     total = total.checked_add(dep.size_bytes?)?;
                     todo.extend(self.requires(&name));
                     removed.insert(name);
@@ -552,5 +581,29 @@ mod tests {
         assert_eq!(DepGraph::build(&s).sizes(&s)[1].1, Some(2));
         s.packages.push(s.packages[2].clone());
         assert_eq!(DepGraph::build(&s).sizes(&s)[1].1, None);
+    }
+    #[test]
+    fn virtual_consumer_blocks_credit_in_either_provider_order() {
+        use InstallReason::*;
+        let mut s = scan();
+        s.packages = vec![
+            pkg("app", Explicit, &["p"], &[]),
+            pkg("other", Explicit, &["alias"], &[]),
+            pkg("q", Dependency, &[], &["alias"]),
+            pkg("p", Dependency, &[], &["alias"]),
+        ];
+        for p in &mut s.packages {
+            p.size_bytes = Some(10);
+        }
+        for _ in 0..2 {
+            let sizes = DepGraph::build(&s).sizes(&s);
+            assert_eq!(sizes[0], (Some(10), None));
+            assert_eq!(sizes[1].1, None);
+            s.packages.swap(2, 3);
+        }
+        s.packages[1].depends_on.clear();
+        assert_eq!(DepGraph::build(&s).sizes(&s)[0].1, Some(20));
+        s.packages[3].required_by.push("unresolved".into());
+        assert_eq!(DepGraph::build(&s).sizes(&s)[0].1, None);
     }
 }
