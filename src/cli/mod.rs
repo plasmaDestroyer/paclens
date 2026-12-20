@@ -216,12 +216,17 @@ pub fn run() -> ExitCode {
         eprintln!("{} {warning}", err_styles.warn("warning:"));
     }
 
+    // design §13 2026-12-21: only commands that change the system refuse to
+    // run without a log; everything else carries on with a warning.
     if let Err(err) = logging::init(&config, cli.debug) {
-        eprintln!(
-            "{} failed to initialize logging: {err:#}",
-            err_styles.error("error:")
-        );
-        return ExitCode::FAILURE;
+        if matches!(cli.command, Some(Command::Update { .. } | Command::Pacman)) {
+            eprintln!(
+                "{} failed to initialize logging: {err:#}",
+                err_styles.error("error:")
+            );
+            return ExitCode::FAILURE;
+        }
+        eprintln!("{} logging disabled: {err:#}", err_styles.warn("warning:"));
     }
 
     // The actual config file in use, for cache invalidation on config changes.

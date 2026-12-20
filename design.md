@@ -2443,6 +2443,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | prove nothing about removal. Log open errors stop startup with
            | exit 1 so an update cannot start without its audit trail.
 
+2026-12-21 | A missing log stops only what changes the system
+           | Narrows the entry above: `update` and `pacman` still exit 1
+           | without a log file. Every other command, the TUI included, warns
+           | and runs without file logging; the per-day update logs are
+           | written separately and still fail on their own.
+
 2026-12-20 | One scan per timer tick (#32)
            | Install user units manually. Notifications default off and count
            | only observed updates. Writers create separate files so a reader

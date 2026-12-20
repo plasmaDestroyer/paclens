@@ -513,14 +513,19 @@ fn json_status_filters_sources_and_updates_before_serializing() {
     let _ = std::fs::remove_dir_all(&home);
 }
 #[test]
-fn read_only_log_directory_returns_one() {
+fn read_only_log_directory_stops_only_update() {
     let home = sandbox("readonly-log");
     let dir = home.join("data/paclens");
     std::fs::create_dir_all(&dir).expect("log sandbox");
     std::os::unix::fs::symlink("/sys", dir.join("logs")).expect("log sandbox");
-    let out = run(&home, &["status", "--format", "json"]);
+    let out = run(&home, &["update", "--dry-run"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot open log file"));
+    let out = run(&home, &["status", "--format", "json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("logging disabled"), "{err}");
+    assert_ne!(out.status.code(), Some(101), "{err}");
+    assert!(serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok());
     std::fs::remove_dir_all(home).expect("log sandbox");
 }
 #[test]
