@@ -25,7 +25,10 @@ pub fn init(config: &Config, debug: bool) -> anyhow::Result<()> {
 
     let filename = format!("paclens-{}.log", Utc::now().format("%Y-%m-%d-%H%M%S"));
     prune_old_logs(&log_dir, config.general.log_keep_count as usize);
-    let appender = tracing_appender::rolling::never(&log_dir, &filename);
+    let appender = tracing_appender::rolling::RollingFileAppender::builder()
+        .filename_prefix(filename)
+        .build(&log_dir)
+        .with_context(|| format!("cannot open log file in {}", log_dir.display()))?;
 
     let level = if debug {
         crate::config::schema::LogLevel::Debug

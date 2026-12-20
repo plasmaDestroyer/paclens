@@ -130,6 +130,29 @@ pub enum ProviderError {
     },
 }
 
+fn checked(
+    runner: &dyn CommandRunner,
+    bin: &str,
+    args: &[&str],
+    extra: i32,
+) -> Result<CommandOutput, ProviderError> {
+    let program = format!("{bin} {}", args.join(" "));
+    let out = runner
+        .run(bin, args)
+        .map_err(|source| ProviderError::Exec {
+            program: program.clone(),
+            source,
+        })?;
+    if out.exit_code != 0 && out.exit_code != extra {
+        return Err(ProviderError::CommandFailed {
+            program,
+            exit_code: out.exit_code,
+            stderr: out.stderr,
+        });
+    }
+    Ok(out)
+}
+
 /// Is `name` an executable file on any `PATH` entry?
 pub fn binary_on_path(name: &str) -> bool {
     std::env::var_os("PATH")
@@ -184,6 +207,13 @@ pub(crate) mod test_support {
     impl CommandRunner for MockRunner {
         fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
             let key = format!("{} {}", program, args.join(" "));
+            if self
+                .responses
+                .get(&key)
+                .is_some_and(|o| o.exit_code == i32::MIN)
+            {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
             self.responses.get(&key).cloned().ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::NotFound, format!("no mock for: {key}"))
             })

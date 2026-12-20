@@ -2437,6 +2437,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | from CLI and TUI. The hold-back after an unsuccessful pacman
            | step stays: the helper would only retry that upgrade.
 
+2026-12-20 | Missing evidence stays unknown (audit after #31)
+           | A failed subquery fails its source. Only settled rows have counts.
+Keep Flatpak runtime edges. Inventories without reverse links
+prove nothing about removal. Log open errors stop startup with
+exit 1 so an update cannot start without its audit trail.
+
 ```
 
 ---

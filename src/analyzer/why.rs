@@ -241,19 +241,20 @@ pub fn why(scan: &ScanResult, graph: &DepGraph, name: &str, max_depth: u32) -> W
         .map(|(_, c)| *c)
         .max()
         .unwrap_or(Confidence::Confirmed);
-    let (verdict, confidence) =
-        if caps.install_reason && pkg.install_reason == InstallReason::Unknown {
-            (Verdict::Unclear, Confidence::Unknown)
-        } else if required_by.is_empty() {
-            let conf = if pkg.runtime {
-                Confidence::Inferred
-            } else {
-                Confidence::Confirmed
-            };
-            (Verdict::LikelySafe, conf)
+    let (verdict, confidence) = if (!caps.dependency_graph && pkg.source_id != SourceId::flatpak())
+        || (caps.install_reason && pkg.install_reason == InstallReason::Unknown)
+    {
+        (Verdict::Unclear, Confidence::Unknown)
+    } else if required_by.is_empty() {
+        let conf = if pkg.runtime {
+            Confidence::Inferred
         } else {
-            (Verdict::IsADependency, worst_edge)
+            Confidence::Confirmed
         };
+        (Verdict::LikelySafe, conf)
+    } else {
+        (Verdict::IsADependency, worst_edge)
+    };
 
     WhyReport::Found(WhyDetail {
         package: pkg.name.clone(),
@@ -684,5 +685,20 @@ mod tests {
         assert_eq!(Verdict::LikelySafe.to_string(), "likely safe");
         assert_eq!(Verdict::IsADependency.to_string(), "is a dependency");
         assert_eq!(Verdict::Unclear.to_string(), "unclear — check manually");
+    }
+    #[test]
+    fn graphless_inventory_cannot_prove_safety() {
+        use crate::model::SourceKind::*;
+        for kind in [Brew, Cargo, Rustup, Fwupd, Npm, GoBin, Uv] {
+            let mut s = scan();
+            s.sources[0].kind = kind;
+            let WhyReport::Found(d) = why(&s, &DepGraph::build(&s), "scripter", 20) else {
+                panic!()
+            };
+            assert_eq!(
+                (d.verdict, d.confidence),
+                (Verdict::Unclear, Confidence::Unknown)
+            );
+        }
     }
 }

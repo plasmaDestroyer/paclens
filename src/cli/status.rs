@@ -85,14 +85,12 @@ fn render_json(
         .iter()
         .map(|source| {
             let summary = summarize(scan, |id| id == &source.id);
-            let failed = source.scan_error.is_some();
+            let row = Counts::new(source, &summary);
             SourceJson {
                 source,
-                installed: (!failed && source.last_scanned.is_some()).then_some(summary.installed),
-                updates: source
-                    .last_scanned
-                    .and_then(|_| update_count(&summary, failed)),
-                count_is_floor: source.counts_floor(),
+                installed: row.installed,
+                updates: row.updates,
+                count_is_floor: row.floor,
                 note: scan.source_note(&source.id),
             }
         })
@@ -131,6 +129,24 @@ fn serialize_repo_arch_mismatches<S: serde::Serializer>(
     )
 }
 
+struct Counts {
+    installed: Option<usize>,
+    updates: Option<usize>,
+    floor: bool,
+    failed: bool,
+}
+impl Counts {
+    fn new(source: &crate::model::Source, summary: &SourceSummary) -> Self {
+        let failed = source.scan_error.is_some();
+        let known = !failed && source.last_scanned.is_some();
+        Self {
+            installed: known.then_some(summary.installed),
+            updates: update_count(summary, !known),
+            floor: known && source.counts_floor(),
+            failed,
+        }
+    }
+}
 fn update_count(summary: &SourceSummary, failed: bool) -> Option<usize> {
     (summary.available && !failed).then_some(summary.updates)
 }
@@ -206,7 +222,10 @@ fn render_status_since(
     let unchecked: Vec<_> = scan
         .sources
         .iter()
-        .filter(|s| s.updates_unknown() && s.scan_error.is_none())
+        .filter(|s| {
+            (s.updates_unknown() || (s.available && s.last_scanned.is_none()))
+                && s.scan_error.is_none()
+        })
         .map(|s| s.id.as_str())
         .collect();
     let cached: Vec<_> = scan
@@ -272,8 +291,7 @@ fn render_status_since(
             &summary,
             reason,
             warned,
-            source.scan_error.is_some(),
-            source.counts_floor(),
+            Counts::new(source, &summary),
             s,
         ));
         out.push('\n');
@@ -352,7 +370,19 @@ fn render_status_since(
 /// alignment.
 #[cfg(test)]
 fn render_row(name: &str, summary: &SourceSummary, s: &Styles) -> String {
-    render_row_because(name, summary, None, false, false, false, s)
+    render_row_because(
+        name,
+        summary,
+        None,
+        false,
+        Counts {
+            installed: Some(summary.installed),
+            updates: update_count(summary, false),
+            floor: false,
+            failed: false,
+        },
+        s,
+    )
 }
 
 /// [`render_row`], with an optional reason replacing the generic "not found"
@@ -362,11 +392,10 @@ fn render_row_because(
     summary: &SourceSummary,
     reason: Option<&str>,
     warned: bool,
-    failed: bool,
-    floor: bool,
+    row: Counts,
     s: &Styles,
 ) -> String {
-    let installed = if failed {
+    let installed = if row.installed.is_none() {
         s.dim(&format!("{:>9}", "—"))
     } else {
         format!("{:>9}", summary.installed)
@@ -374,14 +403,16 @@ fn render_row_because(
     // A source with no update path checked nothing, so it has no count to
     // show — "0" there would read as "none pending" (design §3).
     // A count read against a cached index is a floor, and says so (#17).
-    let updates = if let Some(count) = update_count(summary, failed) {
+    let updates = if let Some(count) = row.updates {
         // Digits keep their column; the marker gets its own (#17).
-        let plus = if floor { "+" } else { " " };
+        let plus = if row.floor { "+" } else { " " };
         s.updates_count(&format!("{count:>6}{plus}"), count)
     } else {
         s.dim(&format!("{:>6} ", "—"))
     };
-    let status = if failed {
+    let status = if row.installed.is_none() && summary.available && !row.failed {
+        s.warned("unchecked")
+    } else if row.failed {
         s.warned("scan failed")
     } else {
         match (summary.available, warned, reason) {
@@ -462,7 +493,7 @@ mod tests {
                     id: SourceId::pacman(),
                     kind: SourceKind::Pacman,
                     available: true,
-                    last_scanned: None,
+                    last_scanned: Some(Utc::now()),
                     accurate_updates: true,
                     scan_error: None,
                 },
@@ -470,7 +501,7 @@ mod tests {
                     id: SourceId::flatpak(),
                     kind: SourceKind::Flatpak,
                     available: flatpak_ok,
-                    last_scanned: None,
+                    last_scanned: Some(Utc::now()),
                     accurate_updates: true,
                     scan_error: None,
                 },
@@ -1082,7 +1113,7 @@ mod tests {
             id: SourceId::aur(),
             kind: SourceKind::Aur,
             available: true,
-            last_scanned: None,
+            last_scanned: Some(Utc::now()),
             accurate_updates: true,
             scan_error: None,
         });
@@ -1144,7 +1175,7 @@ mod tests {
                 id: SourceId::aur(),
                 kind: SourceKind::Aur,
                 available,
-                last_scanned: None,
+                last_scanned: Some(Utc::now()),
                 accurate_updates: true,
                 scan_error: None,
             });
@@ -1256,5 +1287,26 @@ mod tests {
         let text = render_status(&scan_with(Vec::new(), Vec::new(), true), &plain_styles());
         assert!(!text.contains('+'), "{text}");
         assert!(text.starts_with("up to date"), "{text}");
+    }
+    #[test]
+    fn unchecked_aur_has_no_counts() {
+        let mut scan = scan_with(vec![], vec![], true);
+        let a = &mut scan.sources[1];
+        a.id = SourceId::aur();
+        a.kind = SourceKind::Aur;
+        a.last_scanned = None;
+        let text = render_status(&scan, &plain_styles());
+        assert!(
+            text.contains("aur unchecked")
+                && text
+                    .lines()
+                    .any(|l| l.trim_start().starts_with("aur") && l.matches('—').count() == 2),
+            "{text}"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, None, &DbLock::Free).unwrap()).unwrap();
+        for k in ["installed", "updates"] {
+            assert!(json["sources"][1][k].is_null());
+        }
     }
 }

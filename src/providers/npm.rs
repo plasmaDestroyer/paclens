@@ -101,12 +101,15 @@ pub fn scan(
         .collect();
     // `npm outdated` exits 1 when anything is outdated: an answer, not a
     // failure.
-    let outdated = runner
-        .run(NPM_BIN, &["outdated", "-g", "--parseable"])
-        .ok()
-        .filter(|o| o.exit_code <= 1)
-        .map(|o| parse_outdated(&o.stdout))
-        .unwrap_or_default();
+    let result = super::checked(runner, NPM_BIN, &["outdated", "-g", "--parseable"], 1)?;
+    let outdated = parse_outdated(&result.stdout);
+    if result.exit_code == 1 && (outdated.is_empty() || !result.stderr.trim().is_empty()) {
+        return Err(ProviderError::CommandFailed {
+            program: "npm outdated".into(),
+            exit_code: 1,
+            stderr: result.stderr,
+        });
+    }
     let updates = outdated
         .into_iter()
         .filter(|(n, _, _)| packages.iter().any(|p| &p.name == n))
@@ -156,5 +159,14 @@ mod tests {
         assert_eq!(names, vec!["@openai/codex", "neovim"]);
         assert_eq!(u.len(), 1);
         assert_eq!(u[0].available_version, "5.5.0");
+    }
+    #[test]
+    fn timeout_and_failed_partial_output_are_unknown() {
+        for code in [i32::MIN, 3] {
+            let runner = crate::providers::test_support::MockRunner::new()
+                .with("npm ls -g --depth=0 --parseable --long", LS, 0)
+                .with("npm outdated -g --parseable", LS, code);
+            assert!(scan(&runner).is_err());
+        }
     }
 }

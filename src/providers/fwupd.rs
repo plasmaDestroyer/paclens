@@ -100,12 +100,12 @@ pub fn scan(
             stderr: out.stderr,
         });
     }
-    // `get-updates` exits non-zero when nothing is pending: an answer, and
-    // its stdout then holds no devices anyway.
-    let updates = runner
-        .run(FWUPD_BIN, &["get-updates", "--json"])
-        .map(|o| parse_updates(&o.stdout))
-        .unwrap_or_default();
+    let result = super::checked(runner, FWUPD_BIN, &["get-updates", "--json"], 2)?;
+    let updates = if result.exit_code == 2 {
+        Vec::new()
+    } else {
+        parse_updates(&result.stdout)
+    };
     Ok((parse_devices(&out.stdout), updates))
 }
 
@@ -159,5 +159,14 @@ mod tests {
             .with("fwupdmgr get-updates --json", "{\"Devices\":[]}", 2);
         let (p, u) = scan(&runner).expect("scans");
         assert_eq!((p.len(), u.len()), (2, 0));
+    }
+    #[test]
+    fn timeout_and_failed_partial_output_are_unknown() {
+        for code in [i32::MIN, 3] {
+            let runner = crate::providers::test_support::MockRunner::new()
+                .with("fwupdmgr get-devices --json", DEVICES, 0)
+                .with("fwupdmgr get-updates --json", UPDATES, code);
+            assert!(scan(&runner).is_err());
+        }
     }
 }

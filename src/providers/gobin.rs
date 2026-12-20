@@ -98,10 +98,9 @@ pub fn scan(
     let mut updates = Vec::new();
     for b in &binaries {
         if let Some(current) = &b.version {
-            // One module lookup each; a lookup that fails is no update, not
-            // an error for the whole source.
             let target = format!("{}@latest", b.module);
-            if let Ok(latest) = run(runner, &["list", "-m", "-f", "{{.Version}}", &target]) {
+            {
+                let latest = run(runner, &["list", "-m", "-f", "{{.Version}}", &target])?;
                 let latest = latest.trim();
                 if !latest.is_empty() && latest != current {
                     updates.push(PendingUpdate {
@@ -185,5 +184,19 @@ mod tests {
         let cmd = update_command().join(" ");
         assert!(cmd.contains("\"(devel)\""), "{cmd}");
         assert!(cmd.contains("@latest"), "{cmd}");
+    }
+    #[test]
+    fn timeout_and_failed_partial_output_are_unknown() {
+        for code in [i32::MIN, 3] {
+            let runner = crate::providers::test_support::MockRunner::new()
+                .with("go env GOBIN GOPATH", "/tmp\n", 0)
+                .with("go version -m /tmp", VERSION_M, 0)
+                .with(
+                    "go list -m -f {{.Version}} github.com/Bahaaio/pomo@latest",
+                    "v1.3.0",
+                    code,
+                );
+            assert!(scan(&runner).is_err());
+        }
     }
 }

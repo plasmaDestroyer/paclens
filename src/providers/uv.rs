@@ -79,12 +79,7 @@ pub fn scan(
     }
     // `--outdated` lists only the tools with updates; the full list is the
     // inventory, so ask for it too and merge.
-    let full = runner
-        .run(UV_BIN, &["tool", "list"])
-        .ok()
-        .filter(|o| o.exit_code == 0)
-        .map(|o| o.stdout)
-        .unwrap_or_default();
+    let full = super::checked(runner, UV_BIN, &["tool", "list"], 0)?.stdout;
     let (packages, _) = parse(&full);
     let (_, updates) = parse(&out.stdout);
     Ok((packages, updates))
@@ -129,5 +124,14 @@ mod tests {
         let (p, u) = scan(&runner).expect("scans");
         assert_eq!(p.len(), 2, "{p:?}");
         assert_eq!(u.len(), 1);
+    }
+    #[test]
+    fn timeout_and_failed_partial_output_are_unknown() {
+        for code in [i32::MIN, 3] {
+            let runner = crate::providers::test_support::MockRunner::new()
+                .with("uv tool list --outdated", OUTDATED, 0)
+                .with("uv tool list", FULL, code);
+            assert!(scan(&runner).is_err());
+        }
     }
 }
