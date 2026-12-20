@@ -1,0 +1,21 @@
+{
+  "command": [
+    "list"
+  ],
+  "data": {
+    "packages": [],
+    "packages_checked": 0,
+    "skipped": []
+  },
+  "errors": [
+    {
+      "code": "environment_outdated_check_failed",
+      "environment": "cowsay",
+      "message": "Invalid python interpreter /fixture/pipx/venvs/cowsay/bin/python. To fix, execute: pipx reinstall-all",
+      "package": null
+    }
+  ],
+  "exit_code": 1,
+  "pipx_result_version": "1",
+  "status": "error"
+}

@@ -14,6 +14,7 @@ pub mod mirror;
 pub mod news;
 pub mod npm;
 pub mod pacman;
+pub mod pipx;
 pub mod rustup;
 pub mod simple;
 pub mod uv;
@@ -116,6 +117,11 @@ impl CommandRunner for SystemCommandRunner {
 /// A provider-level failure. App code wraps these in `anyhow` with context.
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
+    #[error("{reason}")]
+    Incomplete {
+        packages: Vec<crate::model::Package>,
+        reason: String,
+    },
     #[error("failed to execute `{program}`: {source}")]
     Exec {
         program: String,

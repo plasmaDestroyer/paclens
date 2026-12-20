@@ -62,6 +62,8 @@ brew    = true
 
 # Python tools installed with `uv tool install`. `uv tool list --outdated` finds updates, `uv tool upgrade --all` applies them.
 uv      = true
+# Python apps in pipx environments. User scope only, upgraded by pipx upgrade-all.
+pipx    = true
 
 # Binaries installed with `go install`, read from the module info Go embeds in
 # each. Local (devel) builds are listed but never updated.
@@ -197,6 +199,6 @@ motif = "subtle"
 # Sources whose failure should not fail the run (#23): the failed step still
 # shows, marked ignored, in the report, the dashboard and the log, but
 # `paclens update` exits 0 if nothing else failed. Ids: aur, flatpak, cargo,
-# rustup, brew, uv, gobin. Never pacman — a failed system upgrade always
+# rustup, brew, uv, pipx, gobin. Never pacman — a failed system upgrade always
 # fails the run.
 ignore_failures = []

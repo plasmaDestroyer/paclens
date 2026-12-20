@@ -64,6 +64,15 @@ pub const SIMPLE: &[SimpleSource] = &[
         refresh: None,
     },
     SimpleSource {
+        id: "pipx",
+        kind: SourceKind::Pipx,
+        bin: "pipx",
+        enabled: |c| c.sources.pipx,
+        scan: super::pipx::scan,
+        update: Some(|| vec!["pipx".into(), "upgrade-all".into()]),
+        refresh: None,
+    },
+    SimpleSource {
         id: "gobin",
         kind: SourceKind::GoBin,
         bin: super::gobin::GO_BIN,

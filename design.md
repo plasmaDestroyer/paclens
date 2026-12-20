@@ -2475,6 +2475,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | row shows the PATH winner even outside tracked directories. Join
            | versions only by known source and package. No migration actions.
 
+2026-12-20 | pipx checks and upgrades (#14)
+           | pipx 1.22 lists user environments and reports outdated versions
+           | separately. Disable maintenance during checks. A broken interpreter
+           | can make list omit the app. Keep the error from the second report
+           | and any surviving inventory. Upgrade-all is unprivileged.
+
 ```
 
 ---

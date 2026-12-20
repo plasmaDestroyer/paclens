@@ -532,3 +532,38 @@ fn background_refreshes_cache_without_update() {
     assert!(out.stdout.is_empty());
     std::fs::remove_dir_all(home).expect("cleanup");
 }
+
+#[test]
+fn pipx_fixture_reaches_status_and_unprivileged_plan() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox("pipx");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let path = bin.join("pipx");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pipx");
+    std::fs::write(
+        &path,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+"list --skip-maintenance --json") /usr/bin/cat "{0}/list.json" ;;
+"list --skip-maintenance --json --outdated") /usr/bin/cat "{0}/old.json" ;;
+*) exit 88 ;;
+esac
+"#,
+            fixtures.display()
+        ),
+    )
+    .expect("stub");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let status = run_faked(&home, &["status", "--only", "pipx", "--format", "json"]);
+    let json: serde_json::Value = serde_json::from_slice(&status.stdout).expect("status JSON");
+    assert_eq!(json["sources"][0]["updates"], 1, "{json}");
+    let plan = run_faked(&home, &["update", "--only", "pipx", "--dry-run"]);
+    let text = String::from_utf8_lossy(&plan.stdout);
+    assert!(
+        text.contains("pipx upgrade-all") && !text.contains("sudo"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(home).expect("cleanup");
+}

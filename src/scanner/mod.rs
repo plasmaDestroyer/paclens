@@ -848,6 +848,11 @@ fn assemble(
             s.spawn(move || {
                 let (pkgs, ups) = match (source.scan)(runner) {
                     Ok(found) => found,
+                    Err(crate::providers::ProviderError::Incomplete { packages, reason }) => {
+                        tracing::error!(source=source.id,error=%reason,"incomplete scan");
+                        let _ = simple_tx.send(LaneResult::Error(source.source_id(), reason));
+                        (packages, vec![])
+                    }
                     Err(err) => {
                         tracing::error!(source = source.id, error = %err, "scan failed");
                         let _ =

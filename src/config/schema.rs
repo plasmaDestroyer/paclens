@@ -49,6 +49,7 @@ pub struct Sources {
     pub rustup: bool,
     pub brew: bool,
     pub uv: bool,
+    pub pipx: bool,
     pub gobin: bool,
     pub npm: bool,
     pub fwupd: bool,
@@ -219,6 +220,7 @@ impl Default for Sources {
             rustup: true,
             brew: true,
             uv: true,
+            pipx: true,
             gobin: true,
             npm: true,
             fwupd: true,
@@ -468,7 +470,9 @@ impl Config {
 
 /// Source ids that put a step in the update plan; npm and fwupd are
 /// report-only, so ignoring them would change nothing.
-const UPDATABLE: &[&str] = &["aur", "flatpak", "cargo", "rustup", "brew", "uv", "gobin"];
+const UPDATABLE: &[&str] = &[
+    "aur", "flatpak", "cargo", "rustup", "brew", "uv", "pipx", "gobin",
+];
 
 #[cfg(test)]
 mod tests {

@@ -37,6 +37,9 @@ impl SourceId {
         SourceId("rustup".to_string())
     }
 
+    pub fn pipx() -> Self {
+        SourceId("pipx".into())
+    }
     pub fn uv() -> Self {
         SourceId("uv".to_string())
     }
@@ -242,6 +245,7 @@ pub enum SourceKind {
     GoBin,
     /// Python tools installed with `uv tool install` (#14).
     Uv,
+    Pipx,
 }
 
 /// What a screen may ask a source about (design §13, 2026-09-07).
@@ -332,6 +336,12 @@ impl SourceKind {
                 install_reason: false,
                 orphans: false,
                 removal_hint: Some("brew uninstall"),
+            },
+            SourceKind::Pipx => SourceCapabilities {
+                dependency_graph: false,
+                install_reason: true,
+                orphans: false,
+                removal_hint: Some("pipx uninstall"),
             },
             SourceKind::Uv => SourceCapabilities {
                 dependency_graph: false,
