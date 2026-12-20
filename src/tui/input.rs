@@ -38,6 +38,7 @@ pub enum Action {
     OpenOverlaps,
     /// Dashboard → open the cleanup screen.
     OpenCleanup,
+    OpenStorage,
     /// Dashboard → open the pacman history screen (#8).
     OpenHistory,
     /// Package list → jump a page of rows.
@@ -115,6 +116,7 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Char('u') | KeyCode::Char('U') => Action::Execute,
         KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I') => Action::OpenPackages,
         KeyCode::Char('o') | KeyCode::Char('O') => Action::OpenOverlaps,
+        KeyCode::Char('s') => Action::OpenStorage,
         KeyCode::Char('c') | KeyCode::Char('C') => Action::OpenCleanup,
         // Shift, because plain `h` is the pane focus every screen shares.
         KeyCode::Char('H') => Action::OpenHistory,

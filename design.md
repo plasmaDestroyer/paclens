@@ -2454,6 +2454,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | explicit packages. Missing sizes or ambiguous names yield unknown.
            | Never add these estimates or promise disk space after removal.
 
+2026-12-20 | Rank by exclusive size (#67)
+           | Dashboard s opens storage after the scan. Bars compare recorded
+           | bytes to the largest entry. Unknown sizes sort last. Enter shows
+           | the selected estimate separately so rows never imply a total.
+
 ```
 
 ---

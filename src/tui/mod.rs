@@ -249,6 +249,13 @@ fn run_loop(
                     app.set_flash("still scanning — overlaps need the whole package list");
                 }
             }
+            Action::OpenStorage => {
+                if app.scan_settled() {
+                    app.open_storage()
+                } else {
+                    app.set_flash("still scanning - storage needs the full inventory");
+                }
+            }
             Action::OpenCleanup => {
                 if app.scan_settled() {
                     app.open_cleanup()
@@ -259,6 +266,7 @@ fn run_loop(
             Action::OpenHistory => app.open_history(),
             Action::Back => match app.screen() {
                 app::Screen::Overlaps => app.close_overlaps(),
+                app::Screen::Storage => app.back_storage(),
                 app::Screen::Cleanup => app.back_cleanup(),
                 app::Screen::History => app.back_history(),
                 _ => app.back_packages(),

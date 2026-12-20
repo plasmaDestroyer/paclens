@@ -6,6 +6,7 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glyphs {
+    pub bar: &'static str,
     pub available: &'static str,
     pub unavailable: &'static str,
     pub bullet: &'static str,
@@ -42,6 +43,7 @@ pub struct Glyphs {
 }
 
 pub const UNICODE: Glyphs = Glyphs {
+    bar: "█",
     available: "●",
     unavailable: "○",
     bullet: "·",
@@ -62,6 +64,7 @@ pub const UNICODE: Glyphs = Glyphs {
 };
 
 pub const ASCII: Glyphs = Glyphs {
+    bar: "#",
     available: "*",
     unavailable: "-",
     bullet: "-",

@@ -217,7 +217,6 @@ impl DepGraph {
 
     /// In scan order. Inclusive is a per-root estimate, never additive.
     /// The graph keys by name, so ambiguous names cannot support attribution.
-    #[cfg_attr(not(test), expect(dead_code, reason = "storage screen follows in #67"))]
     pub fn sizes(&self, scan: &ScanResult) -> Vec<(Option<u64>, Option<u64>)> {
         let mut unique = HashMap::new();
         for p in &scan.packages {

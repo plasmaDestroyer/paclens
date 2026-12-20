@@ -82,6 +82,7 @@ pub enum Screen {
     Overlaps,
     /// Cleanup summary, entered with `c`.
     Cleanup,
+    Storage,
     /// pacman transaction history (#8), entered with `H`.
     History,
 }
@@ -186,7 +187,16 @@ pub struct SourceRow {
     pub enabled: Option<bool>,
 }
 
+pub struct StorageRow {
+    pub label: String,
+    pub bytes: Option<u64>,
+    pub detail: String,
+}
+
 pub struct App {
+    pub(super) storage: Vec<StorageRow>,
+    pub(super) storage_cursor: usize,
+    pub(super) storage_detail: bool,
     scan: ScanResult,
     /// Rebuilt with every scan (never serialized) — powers the why pane.
     graph: DepGraph,
@@ -420,6 +430,9 @@ impl App {
             pkg_offset: 0,
             pkg_viewport: 0,
             orphans,
+            storage: vec![],
+            storage_cursor: 0,
+            storage_detail: false,
             cleanup_cursor: 0,
             history_cursor: 0,
             history_focus: HistoryPane::Transactions,
@@ -543,6 +556,9 @@ impl App {
             .overlap_cursor
             .min(self.overlaps.len().saturating_sub(1));
         self.scan = scan;
+        if self.screen == Screen::Storage {
+            self.open_storage();
+        }
         let len = self.scan.sources.len();
         self.dash_selected = match (len, self.dash_selected) {
             (0, _) => None,
@@ -591,7 +607,7 @@ impl App {
             Screen::Packages if self.filter_active => InputMode::PackageFilter,
             Screen::Packages => InputMode::Packages,
             Screen::Overlaps => InputMode::Overlaps,
-            Screen::Cleanup => InputMode::Cleanup,
+            Screen::Storage | Screen::Cleanup => InputMode::Cleanup,
             Screen::History => InputMode::History,
         }
     }
@@ -656,6 +672,10 @@ impl App {
                     self.disarm_removal();
                 }
             }
+            (Screen::Storage, _) => {
+                self.storage_cursor =
+                    (self.storage_cursor + 1).min(self.storage.len().saturating_sub(1))
+            }
             (Screen::Cleanup, _) => {
                 let max = self.orphans.len().saturating_sub(1);
                 self.cleanup_cursor = (self.cleanup_cursor + 1).min(max);
@@ -689,6 +709,7 @@ impl App {
                     self.disarm_removal();
                 }
             }
+            (Screen::Storage, _) => self.storage_cursor = self.storage_cursor.saturating_sub(1),
             (Screen::Cleanup, _) => {
                 self.cleanup_cursor = self.cleanup_cursor.saturating_sub(1);
             }
@@ -873,6 +894,38 @@ impl App {
         }
     }
 
+    // --- cleanup screen ---
+    pub fn open_storage(&mut self) {
+        self.storage = self
+            .scan
+            .packages
+            .iter()
+            .zip(self.graph.sizes(&self.scan))
+            .map(|(p, (bytes, inclusive))| StorageRow {
+                label: format!("{}  {}", p.source_id.as_str(), p.name),
+                bytes,
+                detail: format!(
+                    "{} {}   Inclusive estimate: {}",
+                    p.name,
+                    p.version,
+                    inclusive
+                        .map(crate::format::human_bytes)
+                        .unwrap_or_else(|| "unknown".into())
+                ),
+            })
+            .collect();
+        self.storage.sort_by_key(|r| std::cmp::Reverse(r.bytes));
+        self.storage_cursor = 0;
+        self.storage_detail = false;
+        self.screen = Screen::Storage;
+    }
+    pub fn back_storage(&mut self) {
+        if self.storage_detail {
+            self.storage_detail = false;
+        } else {
+            self.screen = Screen::Dashboard;
+        }
+    }
     // --- cleanup screen ---
     pub fn open_cleanup(&mut self) {
         self.cleanup_cursor = self
@@ -1740,6 +1793,7 @@ impl App {
     /// package screen's pane is permanent and has no toggle.
     pub fn toggle_why(&mut self) {
         match self.screen {
+            Screen::Storage => self.storage_detail = !self.storage_detail,
             Screen::Cleanup => self.cleanup_why = !self.cleanup_why,
             // The overlap screen's detail toggle is the migration report.
             Screen::Overlaps => {

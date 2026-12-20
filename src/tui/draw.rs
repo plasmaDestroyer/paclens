@@ -50,6 +50,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Screen::Dashboard => draw_dashboard(frame, area, app),
         Screen::Packages => draw_packages(frame, area, app),
         Screen::Overlaps => draw_overlaps(frame, area, app),
+        Screen::Storage => draw_storage(frame, area, app),
         Screen::Cleanup => draw_cleanup(frame, area, app),
         Screen::History => draw_history(frame, area, app),
     }
@@ -81,6 +82,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("r", "refresh"),
             ("o", "overlaps"),
             ("c", "cleanup"),
+            ("s", "storage"),
             ("H", "history"),
         ],
     ),
@@ -501,7 +503,7 @@ fn fit_hints<'a>(
 /// tool is for. `q quit` is next safest to keep, since a user who cannot find
 /// the exit is stuck. `L log` goes first: it is the least urgent thing on the
 /// screen and the log is reachable again from anywhere.
-fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>); 12] {
+fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>); 13] {
     [
         (5, (updown, "move")),
         (7, (leftright, "pane")),
@@ -512,7 +514,8 @@ fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>
         (8, ("o", "overlaps")),
         (9, ("c", "cleanup")),
         (10, ("H", "history")),
-        (11, ("L", "log")),
+        (11, ("s", "storage")),
+        (12, ("L", "log")),
         // `?` is the one that must survive: it shows every key the footer
         // had no room for.
         (1, ("?", "keys")),
@@ -1769,6 +1772,91 @@ fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App) {
 // Cleanup screen — advisory only, no actions
 // ---------------------------------------------------------------------------
 
+fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let block = subpane(
+        t,
+        " storage | exclusive installed size | bars relative to largest ",
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [list, detail, footer] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(if app.storage_detail { 3 } else { 0 }),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let max = app
+        .storage
+        .first()
+        .and_then(|r| r.bytes)
+        .unwrap_or(0)
+        .max(1);
+    let width = (list.width / 4).min(28);
+    let start = (app.storage_cursor + 1).saturating_sub(list.height as usize);
+    let rows = app
+        .storage
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(list.height as usize)
+        .map(|(i, r)| {
+            let n = u128::from(r.bytes.unwrap_or(0)) * u128::from(width) / u128::from(max);
+            let mark = if i == app.storage_cursor {
+                t.glyphs.pointer
+            } else {
+                "  "
+            };
+            Row::new([
+                Cell::from(format!(
+                    "{mark}{:>11}",
+                    r.bytes
+                        .map(crate::format::human_bytes)
+                        .unwrap_or_else(|| "unknown".into())
+                )),
+                Cell::from(t.glyphs.bar.repeat(n as usize)).style(t.accent),
+                Cell::from(r.label.as_str()),
+            ])
+            .style(if i == app.storage_cursor {
+                t.selected
+            } else {
+                t.primary
+            })
+        });
+    if app.storage.is_empty() {
+        frame.render_widget(Paragraph::new("No package sizes recorded"), list);
+    } else {
+        frame.render_widget(
+            Table::new(
+                rows,
+                [
+                    Constraint::Length(14),
+                    Constraint::Length(width),
+                    Constraint::Min(1),
+                ],
+            ),
+            list,
+        );
+    }
+    if app.storage_detail
+        && let Some(r) = app.storage.get(app.storage_cursor)
+    {
+        frame.render_widget(
+            Paragraph::new(r.detail.as_str())
+                .style(t.accent)
+                .wrap(ratatui::widgets::Wrap { trim: true }),
+            detail,
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(keys_line(
+            t,
+            &[("j/k", "select"), ("enter", "details"), ("esc", "back")],
+        )),
+        footer,
+    );
+}
+
 fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let orphans = app.cleanup_orphans();
@@ -2859,7 +2947,7 @@ mod tests {
         row.iter().map(|&h| hint_width(h)).sum::<usize>() + HINT_SEP * row.len().saturating_sub(1)
     }
 
-    fn ranked() -> [(u8, KeyHint<'static>); 12] {
+    fn ranked() -> [(u8, KeyHint<'static>); 13] {
         dashboard_hints("^/v", "</>")
     }
 
@@ -2924,7 +3012,7 @@ mod tests {
         let r = ranked();
         let rows = fit_hints(&r, 64, 3);
         let shown: Vec<&str> = rows.iter().flatten().map(|&(k, _)| k).collect();
-        assert_eq!(shown.len(), 12, "not all hints shown: {shown:?}");
+        assert_eq!(shown.len(), 13, "not all hints shown: {shown:?}");
     }
 
     #[test]
@@ -5210,5 +5298,23 @@ mod tests {
         let text = render(&app, 70, 14);
         // ASCII spinner frame 0 is "|".
         assert!(text.contains("| scanning sources"), "{text}");
+    }
+    #[test]
+    fn storage_at_eighty_columns_ranks_and_drills_down() {
+        let mut a = pkg_app();
+        a.open_storage();
+        let text = render(&a, 80, 16);
+        assert!(
+            text.contains("228.88 MiB") && text.contains("###") && text.contains("unknown"),
+            "{text}"
+        );
+        assert!(text.find("firefox").unwrap() < text.find("glibc").unwrap());
+        a.on_next();
+        a.toggle_why();
+        assert!(render(&a, 80, 16).contains("Inclusive estimate: 47.68 MiB"));
+        a.back_storage();
+        assert!(!a.storage_detail);
+        a.back_storage();
+        assert_eq!(a.screen(), Screen::Dashboard);
     }
 }
