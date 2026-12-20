@@ -2459,6 +2459,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | bytes to the largest entry. Unknown sizes sort last. Enter shows
            | the selected estimate separately so rows never imply a total.
 
+2026-12-20 | Storage sits beside cleanup (#68)
+           | Storage ranks measured paths alongside package bytes. No grand
+           | total across shared Flatpak data. Cleanup keeps orphan evidence
+           | and suggestions. Both views use the scan’s cache measurements.
+
 ```
 
 ---

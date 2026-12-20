@@ -1776,7 +1776,7 @@ fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let block = subpane(
         t,
-        " storage | exclusive installed size | bars relative to largest ",
+        " storage | exclusive packages + measured paths | bars relative to largest ",
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1824,7 +1824,7 @@ fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
             })
         });
     if app.storage.is_empty() {
-        frame.render_widget(Paragraph::new("No package sizes recorded"), list);
+        frame.render_widget(Paragraph::new("No sizes recorded"), list);
     } else {
         frame.render_widget(
             Table::new(
@@ -5316,5 +5316,21 @@ mod tests {
         assert!(!a.storage_detail);
         a.back_storage();
         assert_eq!(a.screen(), Screen::Dashboard);
+    }
+    #[test]
+    fn storage_mixes_bytes_without_adding_reclaimable() {
+        let mut s = pkg_scan();
+        s.cache_sizes.pacman_cache_bytes = Some(300_000_000);
+        s.cache_sizes.pacman_cache_reclaimable_bytes = Some(0);
+        s.cache_sizes.aur_cache_bytes = Some(55_000_000);
+        s.flatpak_profile_sizes
+            .insert("org.test".into(), 80_000_000);
+        let mut a = App::new(s, Theme::none(), AppOptions::test());
+        a.open_storage();
+        let text = render(&a, 80, 16);
+        assert!(text.contains("pacman cache (0 B reclaimable)"), "{text}");
+        assert_eq!(a.storage.len(), 6);
+        assert!(a.storage[2].label.contains("org.test"));
+        assert!(a.storage[3].label.contains("AUR"));
     }
 }

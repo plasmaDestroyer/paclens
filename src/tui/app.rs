@@ -914,7 +914,30 @@ impl App {
                 ),
             })
             .collect();
-        self.storage.sort_by_key(|r| std::cmp::Reverse(r.bytes));
+        let cache = &self.scan.cache_sizes;
+        if let Some(bytes) = cache.pacman_cache_bytes {
+            let reclaim = cache
+                .pacman_cache_reclaimable_bytes
+                .map(crate::format::human_bytes)
+                .unwrap_or_else(|| "unknown".into());
+            self.storage.push(StorageRow{bytes:Some(bytes),label:format!("pacman cache ({reclaim} reclaimable)"),detail:format!("/var/cache/pacman/pkg - {reclaim} reclaimable with paccache -rk3. See cleanup (c).")});
+        }
+        if let Some(bytes) = cache.aur_cache_bytes {
+            self.storage.push(StorageRow {
+                bytes: Some(bytes),
+                label: "AUR build cache".into(),
+                detail: "Helper build directory. Total includes files the helper may keep.".into(),
+            });
+        }
+        for (id, &bytes) in &self.scan.flatpak_profile_sizes {
+            self.storage.push(StorageRow {
+                bytes: Some(bytes),
+                label: format!("profile  {id}"),
+                detail: format!("~/.var/app/{id} - personal data, separate from installed app"),
+            });
+        }
+        self.storage
+            .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.label.cmp(&b.label)));
         self.storage_cursor = 0;
         self.storage_detail = false;
         self.screen = Screen::Storage;
