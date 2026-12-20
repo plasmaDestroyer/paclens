@@ -185,6 +185,7 @@ mod tests {
 
     fn kernel_pkg(name: &str, version: &str) -> Package {
         Package {
+            flatpak_ref: None,
             repo_version: None,
             scope: None,
             name: name.to_string(),

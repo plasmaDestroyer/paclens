@@ -214,6 +214,7 @@ mod tests {
                 },
             ],
             packages: vec![Package {
+                flatpak_ref: None,
                 repo_version: None,
                 scope: None,
                 name: "firefox".to_string(),

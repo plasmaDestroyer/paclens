@@ -2892,6 +2892,7 @@ mod tests {
 
     fn pkg(name: &str, source: SourceId) -> Package {
         Package {
+            flatpak_ref: None,
             repo_version: None,
             scope: None,
             name: name.to_string(),
@@ -5479,5 +5480,18 @@ mod tests {
                 && !text.contains("unrelated"),
             "{text}"
         );
+    }
+    #[test]
+    fn storage_shows_flatpak_branch_and_scope() {
+        let mut s = scan_with(vec![]);
+        let mut fp = pkg("org.test", SourceId::flatpak());
+        fp.flatpak_ref = Some("org.test/x86_64/beta".into());
+        fp.scope = Some(crate::model::FlatpakScope::User);
+        s.packages = vec![fp];
+        let mut a = App::new(s, Theme::none(), AppOptions::test());
+        a.open_storage();
+        a.toggle_why();
+        let text = render(&a, 80, 16);
+        assert!(text.contains("user org.test/x86_64/beta"), "{text}");
     }
 }

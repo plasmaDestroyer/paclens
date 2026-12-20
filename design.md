@@ -585,18 +585,18 @@ Parse: first whitespace-separated field is bytes.
 
 **Installed apps:**
 ```
-flatpak list --app --columns=application,name,version,origin,installation
+flatpak list --app --columns=application,name,version,origin,installation,runtime,size,ref
 ```
 Parse: tab-separated. `installation` is `user` or `system`.
 
 **Installed runtimes (for unused runtime detection):**
 ```
-flatpak list --runtime --columns=application,version,installation
+flatpak list --runtime --columns=application,name,version,origin,installation,runtime,size,ref
 ```
 
 **Update list:**
 ```
-flatpak remote-ls --updates --app --columns=application,version
+flatpak remote-ls --updates --columns=application,version
 ```
 Timeout: 10 seconds. If timeout: warn, use last cached update list if available.
 
@@ -2505,6 +2505,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | If a used alias has multiple providers, graph traversal order
            | cannot establish which becomes unused. Withhold estimates for
            | affected dependencies and unresolved reverse consumers.
+
+2026-12-21 | Keep Flatpak ref identity (#67, #68)
+           | Cache schema 22 restores refs lost by version-based deduplication.
+           | Count installed refs per kind and scope, overlaps per app and scope,
+           | and pending IDs once. Conflicting versions remain unknown.
 
 ```
 

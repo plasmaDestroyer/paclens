@@ -65,6 +65,7 @@ fn parse_devices(stdout: &str) -> Result<Vec<Package>, ProviderError> {
                 foreign: false,
                 signed: false,
                 packager: None,
+                flatpak_ref: None,
                 repo_version: None,
             })
         })

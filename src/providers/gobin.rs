@@ -128,6 +128,7 @@ pub fn scan(
             foreign: b.version.is_none(),
             signed: false,
             packager: None,
+            flatpak_ref: None,
             repo_version: None,
         });
     }

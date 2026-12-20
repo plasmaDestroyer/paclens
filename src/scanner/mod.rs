@@ -1426,11 +1426,15 @@ fn collect_provider<E: std::fmt::Display>(
 /// planner reads it there.
 fn reconcile_flatpak_updates(updates: &mut [PendingUpdate], installed: &[Package]) {
     for update in updates.iter_mut() {
-        if let Some(pkg) = installed
+        let mut matches = installed
             .iter()
-            .find(|p| p.name == update.package_name && p.source_id == SourceId::flatpak())
-        {
-            update.current_version = pkg.version.clone();
+            .filter(|p| p.name == update.package_name && p.source_id == update.source_id);
+        if let Some(first) = matches.next() {
+            update.current_version = if matches.all(|p| p.version == first.version) {
+                first.version.clone()
+            } else {
+                String::new()
+            };
         }
     }
 }
@@ -1654,9 +1658,8 @@ mod tests {
     const QU_SAMPLE: &str = include_str!("../../tests/fixtures/pacman/qu_sample.txt");
     const FP_LIST: &str = include_str!("../../tests/fixtures/flatpak/list_apps.txt");
     const FP_UPDATES: &str = include_str!("../../tests/fixtures/flatpak/remote_ls_updates.txt");
-    const FP_LIST_KEY: &str =
-        "flatpak list --app --columns=application,name,version,origin,installation,runtime,size";
-    const FP_RUNTIME_KEY: &str = "flatpak list --runtime --columns=application,name,version,origin,installation,runtime,size";
+    const FP_LIST_KEY: &str = "flatpak list --app --columns=application,name,version,origin,installation,runtime,size,ref";
+    const FP_RUNTIME_KEY: &str = "flatpak list --runtime --columns=application,name,version,origin,installation,runtime,size,ref";
     const FP_UPDATES_KEY: &str = "flatpak remote-ls --updates --columns=application,version";
     const DU_KEY: &str = "du -sb /var/cache/pacman/pkg/";
 
@@ -2636,6 +2639,7 @@ mod tests {
 
     fn flatpak_pkg(name: &str, version: &str, scope: SourceId) -> Package {
         Package {
+            flatpak_ref: None,
             repo_version: None,
             scope: None,
             name: name.to_string(),
@@ -2671,6 +2675,9 @@ mod tests {
         reconcile_flatpak_updates(&mut updates, &installed);
         assert_eq!(updates[0].source_id, SourceId::flatpak());
         assert_eq!(updates[0].current_version, "128.0");
+        let other = flatpak_pkg("org.mozilla.firefox", "127.0", SourceId::flatpak());
+        reconcile_flatpak_updates(&mut updates, &[installed[0].clone(), other]);
+        assert!(updates[0].current_version.is_empty());
     }
 
     #[test]

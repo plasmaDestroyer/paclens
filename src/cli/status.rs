@@ -479,6 +479,7 @@ mod tests {
 
     fn pkg(name: &str, source: SourceId) -> Package {
         Package {
+            flatpak_ref: None,
             repo_version: None,
             scope: None,
             name: name.to_string(),

@@ -99,12 +99,16 @@ pub fn detect_overlaps(
     let map = known_map(extra_mappings);
     let ignored = |name: &str| ignore.iter().any(|i| i == name);
 
+    let mut seen = std::collections::HashSet::new();
     let mut out: Vec<OverlapCandidate> = scan
         .packages
         .iter()
         // Runtimes are never overlap candidates (spec 9.1 + 9.3).
         .filter(|p| p.source_id == crate::model::SourceId::flatpak() && !p.runtime)
-        .filter(|app| !ignored(&app.name))
+        .filter(|app| {
+            !ignored(&app.name)
+                && seen.insert((&app.name, app.scope.map(crate::model::FlatpakScope::label)))
+        })
         .filter_map(|app| {
             let (pacman_pkg, method, confidence) = match_app(app, &native, &map)?;
             if ignored(&pacman_pkg.name) {
@@ -222,6 +226,7 @@ mod tests {
 
     fn pacman_pkg(name: &str, reason: InstallReason) -> Package {
         Package {
+            flatpak_ref: None,
             repo_version: None,
             scope: None,
             name: name.to_string(),
@@ -243,6 +248,7 @@ mod tests {
 
     fn flatpak_app(id: &str, display: Option<&str>) -> Package {
         Package {
+            flatpak_ref: None,
             repo_version: None,
             scope: None,
             name: id.to_string(),
@@ -499,5 +505,16 @@ mod tests {
         ]);
         let names: Vec<&str> = found.iter().map(|o| o.display_name.as_str()).collect();
         assert_eq!(names, vec!["Chromium", "Firefox"]);
+    }
+    #[test]
+    fn branches_share_one_app_overlap_per_installation() {
+        let mut a = flatpak_app("org.mozilla.firefox", Some("Firefox"));
+        a.flatpak_ref = Some("org.mozilla.firefox/x86_64/stable".into());
+        let mut b = a.clone();
+        b.flatpak_ref = Some("org.mozilla.firefox/x86_64/beta".into());
+        assert_eq!(
+            detect(vec![pacman_pkg("firefox", InstallReason::Explicit), a, b]).len(),
+            1
+        );
     }
 }

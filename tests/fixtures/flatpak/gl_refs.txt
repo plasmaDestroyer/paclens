@@ -1,0 +1,4 @@
+org.freedesktop.Platform.GL.default	Mesa	26.2.8	flathub	user		462.0 MB	org.freedesktop.Platform.GL.default/x86_64/25.08
+org.freedesktop.Platform.GL.default	Mesa (Extra)	26.2.8	flathub	user		462.1 MB	org.freedesktop.Platform.GL.default/x86_64/25.08-extra
+org.freedesktop.Platform.GL.default	Mesa	26.2.8	flathub	user		469.9 MB	org.freedesktop.Platform.GL.default/x86_64/26.08
+org.freedesktop.Platform.GL.default	Mesa (Extra)	26.2.8	flathub	user		470.0 MB	org.freedesktop.Platform.GL.default/x86_64/26.08-extra

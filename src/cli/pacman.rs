@@ -271,6 +271,7 @@ mod tests {
             foreign: false,
             signed: false,
             packager: None,
+            flatpak_ref: None,
             repo_version: None,
         };
         let v = pacman_versions(vec![

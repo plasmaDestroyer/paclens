@@ -320,6 +320,7 @@ mod tests {
 
     fn pkg(name: &str, reason: InstallReason, depends: &[&str], provides: &[&str]) -> Package {
         Package {
+            flatpak_ref: None,
             repo_version: None,
             scope: None,
             name: name.to_string(),

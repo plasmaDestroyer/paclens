@@ -37,7 +37,8 @@ use super::{Package, PendingUpdate, Source};
 /// v20: `mirror` — the first `core` server's marker against the master's (#6).
 /// v21: that marker is the mirror's `lastsync`, not its `lastupdate`; a v20
 /// cache holds the rejected metric and must not be read as the new one.
-pub const SCHEMA_VERSION: u32 = 21;
+/// v22: rescan to recover distinct installed Flatpak refs.
+pub const SCHEMA_VERSION: u32 = 22;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanResult {

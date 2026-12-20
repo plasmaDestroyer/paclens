@@ -435,6 +435,7 @@ mod tests {
 
     fn flatpak_pkg(name: &str, scope: FlatpakScope) -> crate::model::Package {
         crate::model::Package {
+            flatpak_ref: None,
             repo_version: None,
             name: name.to_string(),
             version: "1".to_string(),
@@ -686,6 +687,9 @@ mod tests {
         let mut s = scan();
         s.packages
             .push(flatpak_pkg("org.gimp.GIMP", FlatpakScope::System));
+        let mut branch = flatpak_pkg("org.gimp.GIMP", FlatpakScope::User);
+        branch.flatpak_ref = Some("org.gimp.GIMP/x86_64/beta".into());
+        s.packages.push(branch);
         let plan = plan_full_upgrade(&s, |id| id == &SourceId::flatpak());
         assert_eq!(plan.steps.len(), 2, "both installations hold it");
         assert!(plan.steps.iter().all(|s| s.targets == ["org.gimp.GIMP"]));

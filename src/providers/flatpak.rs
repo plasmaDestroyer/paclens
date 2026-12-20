@@ -11,7 +11,8 @@ use super::{CommandRunner, ProviderError};
 
 pub const FLATPAK_BIN: &str = "flatpak";
 
-const LIST_COLUMNS: &str = "--columns=application,name,version,origin,installation,runtime,size";
+const LIST_COLUMNS: &str =
+    "--columns=application,name,version,origin,installation,runtime,size,ref";
 const UPDATE_COLUMNS: &str = "--columns=application,version";
 
 /// The argv for a scoped Flatpak update (design §10, §13.3). `--noninteractive`
@@ -45,21 +46,23 @@ impl FlatpakProvider<'_> {
     /// Apps *and* runtimes: `flatpak update` updates both, so both belong in
     /// the scan (the user's pending updates are often runtimes — GNOME
     /// Platform, GL drivers, themes). Runtimes can repeat rows (branches /
-    /// arches share an ID); dedup on (name, version, scope).
+    /// arches share an ID). Keep one row per ref, kind and installation.
     pub fn scan_installed(&self) -> Result<Vec<Package>, ProviderError> {
         let apps = self.list(&["list", "--app", LIST_COLUMNS], false)?;
         let mut runtimes = self.list(&["list", "--runtime", LIST_COLUMNS], true)?;
 
         let mut packages = apps;
         packages.append(&mut runtimes);
-        packages.sort_by(|a, b| {
-            (&a.name, &a.version, a.scope.map(FlatpakScope::label)).cmp(&(
-                &b.name,
-                &b.version,
-                b.scope.map(FlatpakScope::label),
-            ))
-        });
-        packages.dedup_by(|a, b| a.name == b.name && a.version == b.version && a.scope == b.scope);
+        fn identity(p: &Package) -> (&str, bool, Option<&str>, &str) {
+            (
+                &p.name,
+                p.runtime,
+                p.scope.map(FlatpakScope::label),
+                p.flatpak_ref.as_deref().unwrap_or(&p.version),
+            )
+        }
+        packages.sort_by(|a, b| identity(a).cmp(&identity(b)));
+        packages.dedup_by(|a, b| identity(a) == identity(b));
         Ok(packages)
     }
 
@@ -80,7 +83,19 @@ impl FlatpakProvider<'_> {
                 stderr: out.stderr,
             });
         }
-        Ok(parse_updates(&out.stdout))
+        let mut updates = parse_updates(&out.stdout);
+        // The update command and plan address IDs, not individual refs.
+        updates.sort_by(|a, b| a.package_name.cmp(&b.package_name));
+        updates.dedup_by(|a, b| {
+            if a.package_name != b.package_name {
+                return false;
+            }
+            if a.available_version != b.available_version {
+                b.available_version.clear();
+            }
+            true
+        });
+        Ok(updates)
     }
 }
 
@@ -144,6 +159,11 @@ fn parse_list(stdout: &str, runtime: bool) -> Vec<Package> {
                 .map(|r| r.to_string());
             let size_bytes = parse_flatpak_size(cols.next().unwrap_or_default().trim());
             Some(Package {
+                flatpak_ref: cols
+                    .next()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(str::to_owned),
                 repo_version: None,
                 name: app_id.to_string(),
                 version: version.to_string(),
@@ -214,9 +234,8 @@ mod tests {
     use super::*;
     use crate::providers::test_support::MockRunner;
 
-    const LIST_KEY: &str =
-        "flatpak list --app --columns=application,name,version,origin,installation,runtime,size";
-    const RUNTIME_KEY: &str = "flatpak list --runtime --columns=application,name,version,origin,installation,runtime,size";
+    const LIST_KEY: &str = "flatpak list --app --columns=application,name,version,origin,installation,runtime,size,ref";
+    const RUNTIME_KEY: &str = "flatpak list --runtime --columns=application,name,version,origin,installation,runtime,size,ref";
     const UPDATES_KEY: &str = "flatpak remote-ls --updates --columns=application,version";
 
     const LIST_FIXTURE: &str = include_str!("../../tests/fixtures/flatpak/list_apps.txt");
@@ -288,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn runtimes_are_scanned_flagged_and_deduped() {
+    fn legacy_rows_without_refs_keep_version_fallback() {
         // Real fixture: 9 rows, org.freedesktop.Platform.GL.default repeats
         // with the same version (branch/arch duplicates) → deduped.
         let runner = runner_with_lists("", RUNTIME_FIXTURE);
@@ -390,6 +409,29 @@ mod tests {
         assert_eq!(
             update_command(FlatpakScope::System),
             vec!["flatpak", "update", "--system", "--noninteractive"]
+        );
+    }
+    #[test]
+    fn same_version_keeps_four_distinct_gl_refs() {
+        let refs = include_str!("../../tests/fixtures/flatpak/gl_refs.txt");
+        let runner = runner_with_lists("", &refs.repeat(2));
+        let pkgs = FlatpakProvider::new(&runner).scan_installed().unwrap();
+        assert_eq!(pkgs.len(), 4);
+        assert_eq!(pkgs[0].size_bytes, Some(462_000_000));
+        assert!(
+            pkgs[3]
+                .flatpak_ref
+                .as_deref()
+                .unwrap()
+                .ends_with("/26.08-extra")
+        );
+    }
+    #[test]
+    fn repeated_update_ids_count_once() {
+        let runner = MockRunner::new().with(UPDATES_KEY, &UPDATES_FIXTURE.repeat(2), 0);
+        assert_eq!(
+            FlatpakProvider::new(&runner).scan_updates().unwrap().len(),
+            2
         );
     }
 }

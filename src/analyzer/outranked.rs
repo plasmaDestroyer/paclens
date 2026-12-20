@@ -168,6 +168,7 @@ mod tests {
             foreign: false,
             signed: true,
             packager: Some("CachyOS <x@y>".to_string()),
+            flatpak_ref: None,
             repo_version: offer.map(|(r, v)| (r.to_string(), v.to_string())),
         }
     }

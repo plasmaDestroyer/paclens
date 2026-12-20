@@ -905,11 +905,22 @@ impl App {
             .iter()
             .zip(self.graph.sizes(&self.scan))
             .map(|(p, (bytes, inclusive))| StorageRow {
-                label: format!("{}  {}", p.source_id.as_str(), p.name),
+                label: match (&p.flatpak_ref, p.scope) {
+                    (Some(r), Some(scope)) => format!(
+                        "{} {}  {}",
+                        scope.label(),
+                        r.rsplit('/').next().unwrap_or("?"),
+                        p.name
+                    ),
+                    _ => format!("{}  {}", p.source_id.as_str(), p.name),
+                },
                 bytes,
                 detail: format!(
                     "{} {}   Inclusive estimate: {}",
-                    p.name,
+                    match (&p.flatpak_ref, p.scope) {
+                        (Some(r), Some(scope)) => format!("{} {r}", scope.label()),
+                        _ => p.name.clone(),
+                    },
                     p.version,
                     inclusive
                         .map(crate::format::human_bytes)
@@ -1902,6 +1913,7 @@ mod tests {
 
     fn pkg(name: &str, source: SourceId) -> Package {
         Package {
+            flatpak_ref: None,
             repo_version: None,
             scope: None,
             name: name.to_string(),

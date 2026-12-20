@@ -95,6 +95,7 @@ mod tests {
                 foreign: false,
                 signed: true,
                 packager: None,
+                flatpak_ref: None,
                 repo_version: None,
             })
             .collect();

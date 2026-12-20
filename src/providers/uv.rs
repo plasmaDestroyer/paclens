@@ -53,6 +53,7 @@ pub fn parse(stdout: &str) -> (Vec<Package>, Vec<PendingUpdate>) {
             foreign: false,
             signed: false,
             packager: None,
+            flatpak_ref: None,
             repo_version: None,
         });
     }

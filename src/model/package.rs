@@ -31,6 +31,9 @@ pub struct Package {
     /// Always false for pacman packages. (design §13, 2026-07-05)
     #[serde(default)]
     pub runtime: bool,
+    /// Full ID/architecture/branch, independent of the display version.
+    #[serde(default)]
+    pub flatpak_ref: Option<String>,
     /// Which flatpak installation this lives in — `None` for anything that is
     /// not a flatpak. Scope rides on the package because flatpak is one
     /// source: one tool updates both installations (design §13, 2026-09-07).

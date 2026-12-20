@@ -65,6 +65,7 @@ pub fn assemble(toolchains: &[String], check: &str) -> (Vec<Package>, Vec<Pendin
         foreign: false,
         signed: false,
         packager: None,
+        flatpak_ref: None,
         repo_version: None,
     };
     let packages = toolchains
