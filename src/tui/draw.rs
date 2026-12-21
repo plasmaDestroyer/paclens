@@ -1930,13 +1930,28 @@ fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
             detail,
         );
     }
-    frame.render_widget(
-        Paragraph::new(keys_line(
-            t,
-            &[("j/k", "select"), ("enter", "details"), ("esc", "back")],
-        )),
-        footer,
+    let mut keys = keys_line(
+        t,
+        &[
+            ("j/k", "select"),
+            (
+                "enter",
+                if app.storage_detail {
+                    "hide details"
+                } else {
+                    "details"
+                },
+            ),
+            ("esc", "back"),
+        ],
     );
+    if !app.storage.is_empty() {
+        keys.spans.push(Span::styled(
+            format!("   {} / {}", app.storage_cursor + 1, app.storage.len()),
+            t.accent,
+        ));
+    }
+    frame.render_widget(Paragraph::new(keys), footer);
 }
 
 fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
@@ -5432,7 +5447,12 @@ mod tests {
         assert!(text.find("firefox").unwrap() < text.find("glibc").unwrap());
         a.on_next();
         a.toggle_why();
-        assert!(render(&a, 80, 16).contains("Inclusive estimate: 47.68 MiB"));
+        let detail = render(&a, 80, 16);
+        assert!(detail.contains("Inclusive estimate: 47.68 MiB"));
+        assert!(
+            text.contains("1 / 3") && detail.contains("2 / 3") && detail.contains("hide details"),
+            "{detail}"
+        );
         a.back_storage();
         assert!(!a.storage_detail);
         a.back_storage();

@@ -2530,6 +2530,8 @@ YYYY-MM-DD | no --noconfirm for pacman
 
 2026-12-21 | Keep scope and advisory labels short enough for 80 columns.
 
+2026-12-21 | Show storage position and the current Enter action.
+
 ```
 
 ---
