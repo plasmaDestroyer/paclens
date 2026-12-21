@@ -2528,6 +2528,8 @@ YYYY-MM-DD | no --noconfirm for pacman
 
 2026-12-21 | Show winner and copy count before opening command detail.
 
+2026-12-21 | Keep scope and advisory labels short enough for 80 columns.
+
 ```
 
 ---

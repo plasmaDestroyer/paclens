@@ -1719,10 +1719,7 @@ fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
             ("q", "quit"),
         ],
     );
-    footer.spans.push(Span::styled(
-        "   pacman only — Flatpak keeps no equivalent log",
-        theme.dim,
-    ));
+    footer.spans.push(Span::styled("   pacman only", theme.dim));
     frame.render_widget(Paragraph::new(footer), chunks[1]);
 }
 
@@ -1981,10 +1978,9 @@ fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
             ("q", "quit"),
         ],
     );
-    footer.spans.push(Span::styled(
-        "   advisory only — commands are yours to run",
-        theme.dim,
-    ));
+    footer
+        .spans
+        .push(Span::styled("   advisory only", theme.dim));
     frame.render_widget(Paragraph::new(footer), chunks[1]);
 }
 
@@ -4921,6 +4917,10 @@ mod tests {
             "review hint missing:\n{text}"
         );
         assert!(text.contains("advisory only"), "{text}");
+        assert!(render(&app, 80, 24).lines().any(|l| {
+            l.trim_end_matches(['|', ' ', '│'])
+                .ends_with("advisory only")
+        }));
 
         // Enter swaps the right pane to the orphan's why report.
         app.toggle_why();
@@ -5189,6 +5189,11 @@ mod tests {
     #[test]
     fn history_lists_transactions_newest_first_with_their_counts() {
         let app = history_app();
+        assert!(
+            render(&app, 80, 24)
+                .lines()
+                .any(|l| l.trim_end_matches(['|', ' ', '│']).ends_with("pacman only"))
+        );
         let text = render(&app, 130, 20);
         assert!(text.contains("2 runs"), "title count:\n{text}");
         assert!(text.contains("2026-09-03 22:01"), "{text}");
