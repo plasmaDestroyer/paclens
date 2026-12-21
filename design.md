@@ -2580,6 +2580,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | the package cursor. Use ratatui's wrapped line count to clamp it.
            | Esc returns to the same filtered list. No execution keys.
 
+2026-12-21 | Bound cache evidence to the scan (#9)
+           | State default-directory coverage even without matches. Use the
+           | scanned pacman Architecture list plus any. Label host fallback
+           | if unavailable. A reinstall of the current version preserves
+           | previous-version evidence. Installs and removals end it.
+
 ```
 
 ---

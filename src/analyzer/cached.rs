@@ -2,7 +2,7 @@
 use super::{WhyReport, history, version};
 use crate::model::ScanResult;
 
-fn candidate<'a>(file: &'a str, name: &str) -> Option<&'a str> {
+fn candidate<'a>(file: &'a str, name: &str, accepted: &[String]) -> Option<&'a str> {
     if !file.starts_with(name) {
         return None;
     }
@@ -17,7 +17,12 @@ fn candidate<'a>(file: &'a str, name: &str) -> Option<&'a str> {
         return None;
     }
     let (prefix, arch) = stem.rsplit_once('-')?;
-    if arch != "any" && arch != std::env::consts::ARCH {
+    let supported = if accepted.is_empty() {
+        arch == std::env::consts::ARCH
+    } else {
+        accepted.iter().any(|a| a == arch)
+    };
+    if arch != "any" && !supported {
         return None;
     }
     let version = prefix.strip_prefix(name)?.strip_prefix('-')?;
@@ -60,6 +65,28 @@ fn command(tool: Option<&str>, path: &str) -> String {
     crate::format::display_command(&argv)
 }
 
+fn previous_version<'a>(
+    log: &'a [history::Transaction],
+    name: &str,
+    current: &str,
+) -> Option<&'a str> {
+    use history::EventKind;
+    for event in history::package_history(log, name) {
+        if event.to.as_deref() != Some(current) {
+            return None;
+        }
+        match event.kind {
+            EventKind::Reinstalled => continue,
+            EventKind::Installed | EventKind::Removed => return None,
+            EventKind::Upgraded | EventKind::Downgraded if event.from != event.to => {
+                return event.from.as_deref();
+            }
+            _ => continue,
+        }
+    }
+    None
+}
+
 pub fn annotate(
     report: &mut WhyReport,
     scan: &ScanResult,
@@ -71,6 +98,8 @@ pub fn annotate(
         return;
     }
     let Some(files) = &scan.cached_archives else {
+        d.caveats
+            .push("Default cache dir only. Archive inventory unavailable at scan time.".into());
         return;
     };
     let Some(pkg) = scan
@@ -82,18 +111,22 @@ pub fn annotate(
     };
     let mut archives: Vec<_> = files
         .iter()
-        .filter_map(|file| Some((candidate(file, &pkg.name)?, file)))
+        .filter_map(|file| Some((candidate(file, &pkg.name, &scan.repo_arch.accepted)?, file)))
         .filter(|(v, _)| version::compare(v, &pkg.version).is_lt())
         .collect();
+    let fallback = if scan.repo_arch.accepted.is_empty() {
+        " Pacman architecture unknown. Showing host and any only."
+    } else {
+        ""
+    };
     if archives.is_empty() {
+        d.caveats.push(format!(
+            "Default cache dir only. No older matching archives at scan time.{fallback}"
+        ));
         return;
     }
     archives.sort_by(|a, b| version::compare(b.0, a.0));
-    let previous = history::package_history(log, &pkg.name)
-        .into_iter()
-        .find(|e| e.from != e.to)
-        .filter(|e| e.to.as_ref() == Some(&pkg.version))
-        .and_then(|e| e.from.as_deref());
+    let previous = previous_version(log, &pkg.name, &pkg.version);
     d.downgrades = archives
         .into_iter()
         .map(|(version, file)| {
@@ -107,9 +140,7 @@ pub fn annotate(
             }
         })
         .collect();
-    d.caveats.push(
-        "Default cache only. Versions inferred from filenames. Verify archives before use.".into(),
-    );
+    d.caveats.push(format!("Default cache dir only. Archives and .sig files at scan time. Versions inferred from filenames. Verify archives before use.{fallback}"));
     d.caveats.push("Downgrades can break dependents. On a dependency conflict pacman may ask or refuse. The next -Syu normally upgrades again unless IgnorePkg blocks it. Holding packages can break compatibility.".into());
     if tool.is_none() {
         d.caveats
@@ -125,6 +156,34 @@ pub fn annotate(
 mod tests {
     use super::*;
     #[test]
+    fn previous_survives_reinstall_but_not_install_or_removal() {
+        let text = include_str!("../../tests/fixtures/pacman-log/ark-reinstall.log");
+        let log = history::parse(text);
+        assert_eq!(
+            previous_version(&log, "ark", "26.04.2-1.1"),
+            Some("26.04.1-1.1")
+        );
+        for kind in ["installed", "removed"] {
+            let log = history::parse(&text.replace("reinstalled", kind));
+            assert_eq!(previous_version(&log, "ark", "26.04.2-1.1"), None);
+        }
+    }
+
+    #[test]
+    fn configured_architectures_override_host_fallback() {
+        let arches = ["x86_64_v3".into(), "aarch64".into()];
+        for arch in ["x86_64_v3", "aarch64", "any"] {
+            assert_eq!(
+                candidate(&format!("ark-1-2-{arch}.pkg.tar.zst"), "ark", &arches),
+                Some("1-2")
+            );
+        }
+        let host = format!("ark-1-2-{}.pkg.tar.zst", std::env::consts::ARCH);
+        assert_eq!(candidate(&host, "ark", &["other".into()]), None);
+        assert_eq!(candidate(&host, "ark", &[]), Some("1-2"));
+    }
+
+    #[test]
     fn downgrade_advice_quotes_paths_and_uses_detected_tool() {
         assert_eq!(
             command(Some("pkexec"), "/cache dir/a.pkg.tar.zst"),
@@ -138,7 +197,8 @@ mod tests {
         assert_eq!(
             candidate(
                 include_str!("../../tests/fixtures/cache/archives.txt").trim(),
-                "adwaita-fonts"
+                "adwaita-fonts",
+                &[]
             ),
             Some("51.0-2")
         );
@@ -148,7 +208,7 @@ mod tests {
             "adwaita-fonts-1-1-any.pkg.tar.part",
             "adwaita-fonts-1-1-wrong.pkg.tar.xz",
         ] {
-            assert_eq!(candidate(f, "adwaita-fonts"), None);
+            assert_eq!(candidate(f, "adwaita-fonts", &[]), None);
         }
     }
 }

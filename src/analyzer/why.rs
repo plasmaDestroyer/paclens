@@ -721,6 +721,25 @@ mod tests {
         }
     }
     #[test]
+    fn cache_scope_is_visible_without_candidates() {
+        let mut s = scan();
+        for files in [None, Some(vec![])] {
+            s.cached_archives = files;
+            let mut report = why(&s, &DepGraph::build(&s), "glibc", 20);
+            crate::analyzer::cached::annotate(&mut report, &s, &[], None);
+            let WhyReport::Found(d) = report else {
+                panic!()
+            };
+            assert!(d.downgrades.is_empty());
+            assert!(
+                d.caveats
+                    .iter()
+                    .any(|c| c.contains("Default cache dir only") && c.contains("at scan time"))
+            );
+        }
+    }
+
+    #[test]
     fn cached_versions_are_ordered_and_previous_is_evidence_based() {
         let mut s = scan();
         let p = s.packages.iter_mut().find(|p| p.name == "glibc").unwrap();

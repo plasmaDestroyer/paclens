@@ -1,0 +1,6 @@
+[2026-06-06T05:20:05+0530] [ALPM] transaction started
+[2026-06-06T05:20:05+0530] [ALPM] upgraded ark (26.04.1-1.1 -> 26.04.2-1.1)
+[2026-06-06T05:20:08+0530] [ALPM] transaction completed
+[2026-06-24T21:58:22+0530] [ALPM] transaction started
+[2026-06-24T21:58:23+0530] [ALPM] reinstalled ark (26.04.2-1.1)
+[2026-06-24T21:59:24+0530] [ALPM] transaction completed
