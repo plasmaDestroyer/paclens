@@ -2534,6 +2534,9 @@ YYYY-MM-DD | no --noconfirm for pacman
 
 2026-12-21 | Use effective access for both scan paths, including copy discovery.
 
+2026-12-21 | Count app overlaps separately. Verify target before removal.
+           | Fit help at 76 columns. Empty storage offers only Back.
+
 ```
 
 ---

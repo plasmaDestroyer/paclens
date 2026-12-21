@@ -1840,7 +1840,9 @@ impl App {
     /// package screen's pane is permanent and has no toggle.
     pub fn toggle_why(&mut self) {
         match self.screen {
-            Screen::Storage => self.storage_detail = !self.storage_detail,
+            Screen::Storage if !self.storage.is_empty() => {
+                self.storage_detail = !self.storage_detail
+            }
             Screen::Cleanup => self.cleanup_why = !self.cleanup_why,
             // The overlap screen's detail toggle is the migration report.
             Screen::Overlaps if self.selected_overlap().is_some() => {

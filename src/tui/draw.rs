@@ -75,7 +75,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "dashboard",
         &[
-            ("u", "run the update or reopen it"),
+            ("u", "run or reopen update"),
             ("esc", "hide a running update"),
             ("space", "toggle a source"),
             ("h/l", "switch pane"),
@@ -100,7 +100,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("d", "flip direction"),
             ("x", "run the copy"),
-            ("R", "remove verified source"),
+            ("", "verify target first"),
+            ("R", "remove source"),
         ],
     ),
     ("storage", &[("enter", "show or hide details")]),
@@ -708,7 +709,7 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App) {
             theme.primary,
         ));
     }
-    let overlaps = app.overlap_count();
+    let overlaps = app.overlaps().len();
     if overlaps > 0 {
         found.push(kv("overlaps", overlaps.to_string(), theme.primary));
     }
@@ -1907,6 +1908,8 @@ fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
         });
     if app.storage.is_empty() {
         frame.render_widget(Paragraph::new("No sizes recorded"), list);
+        frame.render_widget(Paragraph::new(keys_line(t, &[("esc", "back")])), footer);
+        return;
     } else {
         frame.render_widget(
             Table::new(
@@ -1945,12 +1948,10 @@ fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
             ("esc", "back"),
         ],
     );
-    if !app.storage.is_empty() {
-        keys.spans.push(Span::styled(
-            format!("   {} / {}", app.storage_cursor + 1, app.storage.len()),
-            t.accent,
-        ));
-    }
+    keys.spans.push(Span::styled(
+        format!("   {} / {}", app.storage_cursor + 1, app.storage.len()),
+        t.accent,
+    ));
     frame.render_widget(Paragraph::new(keys), footer);
 }
 
@@ -3201,10 +3202,11 @@ mod tests {
     fn question_mark_lists_every_key_the_footer_dropped() {
         let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
         app.toggle_help();
-        let text = render(&app, 80, 24);
+        let text = render(&app, 76, 24);
         assert!(!text.contains("↑"));
         for row in [
-            "R         remove verified source",
+            "verify target first",
+            "R         remove source",
             "show or hide details",
             "inspect orphan",
             "switch pane",
@@ -3212,7 +3214,7 @@ mod tests {
             "c         cleanup",
             "H         history",
             "L         update log",
-            "u         run the update",
+            "u         run or reopen update",
         ] {
             assert!(text.contains(row), "{row} missing:\n{text}");
         }
@@ -5436,6 +5438,24 @@ mod tests {
         assert!(text.contains("| scanning sources"), "{text}");
     }
     #[test]
+    fn empty_storage_has_no_detail_action() {
+        let mut empty = scan_with(vec![]);
+        empty.packages.clear();
+        let mut app = App::new(empty, Theme::none(), AppOptions::test());
+        app.open_storage();
+        app.toggle_why();
+        let text = render(&app, 76, 24);
+        assert!(
+            text.contains("No sizes recorded")
+                && !text.contains("details")
+                && !text.contains("select"),
+            "{text}"
+        );
+        assert!(!app.storage_detail);
+        app.back_storage();
+        assert_eq!(app.screen(), Screen::Dashboard);
+    }
+    #[test]
     fn storage_at_eighty_columns_ranks_and_drills_down() {
         let mut a = pkg_app();
         a.open_storage();
@@ -5493,6 +5513,11 @@ mod tests {
         let mut only = scan_with(vec![]);
         only.shadows = s.shadows.clone();
         let mut view = App::new(only, Theme::none(), AppOptions::test());
+        let dash = render(&view, 80, 24);
+        assert!(
+            dash.contains("1 command [o]") && !dash.contains("overlaps"),
+            "{dash}"
+        );
         view.open_overlaps();
         let text = render(&view, 80, 24);
         assert!(
