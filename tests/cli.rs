@@ -804,6 +804,26 @@ fn ownership_failure_survives_cache_without_failing_update_counts() -> anyhow::R
     std::fs::create_dir_all(&dir).expect("cargo");
     symlink("/bin/true", dir.join("rustup")).expect("proxy");
     symlink("rustup", dir.join("sh")).expect("command also in /usr/bin");
+    symlink("rustup", dir.join("true"))?;
+    let mixed = r#"if [ "$1" = -Qo ]; then
+echo '/usr/bin/sh is owned by bash 5.3.20-1'
+echo 'error: No package owns /usr/bin/true' >&2
+exit 1
+fi
+"#;
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin)?;
+    let pacman = bin.join("pacman");
+    std::fs::write(&pacman, format!("#!/bin/sh\n{mixed}exit 0\n"))?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(pacman, std::fs::Permissions::from_mode(0o755))?;
+    let out = isolated(&home)
+        .env("HOMEBREW_PREFIX", home.join("empty"))
+        .args(["overlaps", "--refresh", "--format", "json"])
+        .output()?;
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(json["incomplete_sources"], serde_json::json!([]));
+    assert_eq!(json["shadows"][0]["bin"], "sh");
     let fail = "if [ \"$1\" = -Qo ]; then exit 2; fi\n";
     let out = run_faked_color(&home, &["overlaps", "--refresh"], true, fail);
     assert!(String::from_utf8_lossy(&out.stdout).contains("overlap check incomplete (pacman)"));

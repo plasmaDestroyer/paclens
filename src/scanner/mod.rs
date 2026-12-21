@@ -198,14 +198,16 @@ fn find_shadows(
             .collect();
         match runner.run(pacman::PACMAN_BIN, &args) {
             Ok(out) => {
-                if out.exit_code != 0 {
+                let (owners, complete) =
+                    parse_owners(&usr, &out.stdout, &out.stderr, out.exit_code);
+                if !complete {
                     failures.insert(SourceId::pacman());
                     tracing::warn!(
                         code = out.exit_code,
                         "incomplete pacman -Qo ownership lookup"
                     );
                 }
-                parse_owners(&out.stdout)
+                owners
             }
             Err(err) => {
                 failures.insert(SourceId::pacman());

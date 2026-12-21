@@ -64,7 +64,12 @@ impl CommandRunner for SystemCommandRunner {
         use std::io::Read;
         use std::process::Stdio;
 
-        let mut child = std::process::Command::new(program)
+        let mut command = std::process::Command::new(program);
+        // Ownership answers include a translated diagnostic on stderr.
+        if program == pacman::PACMAN_BIN && args.first() == Some(&"-Qo") {
+            command.env("LC_ALL", "C");
+        }
+        let mut child = command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

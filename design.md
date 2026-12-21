@@ -2551,6 +2551,9 @@ YYYY-MM-DD | no --noconfirm for pacman
            | to cycle additional lines after three, preserving room for alerts.
            | A missing privilege tool marks affected steps skipped. Only u runs.
 
+2026-12-21 | Check pacman -Qo stdout and C-locale stderr against each path.
+           | Its exit status counts unowned paths. Missing answers still warn.
+
 ```
 
 ---
