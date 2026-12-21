@@ -2522,6 +2522,8 @@ YYYY-MM-DD | no --noconfirm for pacman
 2026-12-21 | Fit help in two columns at normal terminal sizes. Keep keys
            | unchanged and show storage, cleanup and history controls.
 
+2026-12-21 | Show one duplicate command count. Keep PATH detail under o.
+
 ```
 
 ---

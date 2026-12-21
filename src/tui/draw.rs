@@ -640,23 +640,12 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App) {
             theme.accent,
         ));
     }
-    for (_, bins, runs) in crate::analyzer::shadows::groups(&app.scan().shadows) {
+    let commands = app.scan().shadows.len();
+    if commands > 0 {
+        let unit = if commands == 1 { "command" } else { "commands" };
         found.push(kv(
             "duplicates",
-            format!(
-                "{} {} · {}",
-                bins.len(),
-                if bins.len() == 1 {
-                    "command"
-                } else {
-                    "commands"
-                },
-                if runs.is_empty() {
-                    "none on PATH".to_string()
-                } else {
-                    format!("{runs} runs")
-                }
-            ),
+            format!("{commands} {unit} [o]"),
             theme.primary,
         ));
     }
@@ -5458,6 +5447,11 @@ mod tests {
                 })
                 .to_vec(),
         });
+        let mut many = s.clone();
+        many.shadows = vec![s.shadows[0].clone(); 73];
+        let dash = render(&App::new(many, Theme::none(), AppOptions::test()), 80, 24);
+        assert_eq!(dash.matches("duplicates").count(), 1, "{dash}");
+        assert!(dash.contains("73 commands [o]"), "{dash}");
         let mut a = App::new(s, Theme::none(), AppOptions::test());
         a.open_overlaps();
         for _ in 0..a.overlaps().len() {
