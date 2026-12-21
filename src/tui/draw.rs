@@ -64,7 +64,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "everywhere",
         &[
-            ("j/k ↑/↓", "move"),
+            ("j/k", "move"),
             ("enter", "look closer"),
             ("esc", "back"),
             ("L", "update log"),
@@ -75,10 +75,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "dashboard",
         &[
-            ("u", "run the update, or show it"),
+            ("u", "run the update or reopen it"),
             ("esc", "hide a running update"),
             ("space", "toggle a source"),
-            ("h/l ←/→", "switch pane"),
+            ("h/l", "switch pane"),
             ("r", "refresh"),
             ("o", "overlaps"),
             ("c", "cleanup"),
@@ -100,33 +100,54 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("d", "flip direction"),
             ("x", "run the copy"),
-            ("R", "remove the source side"),
+            ("R", "remove verified source"),
         ],
     ),
+    ("storage", &[("enter", "show or hide details")]),
+    ("cleanup", &[("enter", "inspect orphan")]),
+    ("history", &[("h/l", "switch pane")]),
 ];
 
 fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let mut lines = Vec::new();
-    for (screen, keys) in HELP {
-        if !lines.is_empty() {
-            lines.push(Line::default());
-        }
-        lines.push(Line::from(Span::styled(*screen, theme.header)));
-        for (key, what) in *keys {
-            lines.push(Line::from(vec![
-                Span::styled(format!("  {key:10}"), theme.title),
-                Span::styled(*what, theme.dim),
-            ]));
-        }
-    }
-    let height = (lines.len() as u16 + 2).min(area.height);
-    let rect = centered(area, 40.min(area.width), height);
-    frame.render_widget(ratatui::widgets::Clear, rect);
-    frame.render_widget(
-        Paragraph::new(lines).block(panel(theme, " keys · any key closes ")),
-        rect,
+    let groups = if area.width >= 76 {
+        vec![&HELP[..2], &HELP[2..]]
+    } else {
+        vec![HELP]
+    };
+    let columns: Vec<_> = groups
+        .into_iter()
+        .map(|group| {
+            let mut lines = Vec::new();
+            for (screen, keys) in group {
+                if !lines.is_empty() {
+                    lines.push(Line::default());
+                }
+                lines.push(Line::styled(*screen, theme.header));
+                for (key, what) in *keys {
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{key:10}"), theme.title),
+                        Span::styled(*what, theme.primary),
+                    ]));
+                }
+            }
+            lines
+        })
+        .collect();
+    let height = columns.iter().map(Vec::len).max().unwrap_or_default() as u16 + 2;
+    let rect = centered(
+        area,
+        (39 * columns.len() as u16 + 2).min(area.width),
+        height.min(area.height),
     );
+    let block = panel(theme, " keys · any key closes ");
+    let inner = block.inner(rect);
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    frame.render_widget(block, rect);
+    let slots = Layout::horizontal(vec![Constraint::Fill(1); columns.len()]).split(inner);
+    for (lines, slot) in columns.into_iter().zip(slots.iter()) {
+        frame.render_widget(Paragraph::new(lines), *slot);
+    }
 }
 
 /// The pty size the console gets for a `width` × `height` terminal — mirrors
@@ -3162,8 +3183,13 @@ mod tests {
     fn question_mark_lists_every_key_the_footer_dropped() {
         let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
         app.toggle_help();
-        let text = render(&app, 96, 40);
+        let text = render(&app, 80, 24);
+        assert!(!text.contains("↑"));
         for row in [
+            "R         remove verified source",
+            "show or hide details",
+            "inspect orphan",
+            "switch pane",
             "o         overlaps",
             "c         cleanup",
             "H         history",

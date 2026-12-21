@@ -2519,6 +2519,9 @@ YYYY-MM-DD | no --noconfirm for pacman
            | installation, mark conflicting versions unknown, and offer removal
            | only for one exact app ref. Reject ambiguous CLI selections.
 
+2026-12-21 | Fit help in two columns at normal terminal sizes. Keep keys
+           | unchanged and show storage, cleanup and history controls.
+
 ```
 
 ---
