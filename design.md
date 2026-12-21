@@ -2524,6 +2524,8 @@ YYYY-MM-DD | no --noconfirm for pacman
 
 2026-12-21 | Show one duplicate command count. Keep PATH detail under o.
 
+2026-12-21 | Separate app confidence filtering from duplicate command results.
+
 ```
 
 ---

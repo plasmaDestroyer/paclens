@@ -84,7 +84,13 @@ fn render_overlaps(
 
     let mut out = String::new();
     let headline = if shown.is_empty() {
-        s.summary_ok("no overlaps detected")
+        if !overlaps.is_empty() {
+            s.dim("no app overlaps meet the confidence filter")
+        } else if !scan.shadows.is_empty() {
+            s.dim("no Flatpak/native app overlaps")
+        } else {
+            s.summary_ok("no overlaps detected")
+        }
     } else {
         let n = shown.len();
         s.summary_updates(&format!(
@@ -104,6 +110,14 @@ fn render_overlaps(
             "\n{}\n",
             s.dim("paclens migrate <name> shows where each side keeps its data")
         ));
+    }
+    let n = scan.shadows.len();
+    if n > 0 {
+        let summary = format!(
+            "{n} command{} with multiple copies",
+            if n == 1 { "" } else { "s" }
+        );
+        out.push_str(&format!("\n{}\n", s.title(&summary)));
     }
     out
 }
@@ -335,6 +349,21 @@ mod tests {
         assert!(!text.contains('\u{1b}'));
     }
 
+    #[test]
+    fn command_duplicates_never_get_a_clean_headline() {
+        let mut scan = scan();
+        scan.shadows.push(crate::analyzer::shadows::Shadow {
+            bin: "rg".into(),
+            runs_dir: None,
+            copies: vec![],
+        });
+        let text = render_overlaps(&[], &scan, MinConfidence::Inferred, &plain());
+        assert!(
+            text.contains("no Flatpak/native app overlaps") && text.contains("1 command"),
+            "{text}"
+        );
+        assert!(!text.contains("no overlaps detected"));
+    }
     #[test]
     fn empty_report_is_a_green_no() {
         let text = render_overlaps(&[], &scan(), MinConfidence::Inferred, &plain());
