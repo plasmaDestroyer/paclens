@@ -2470,7 +2470,7 @@ YYYY-MM-DD | no --noconfirm for pacman
            | total across shared Flatpak data. Cleanup keeps orphan evidence
            | and suggestions. Both views use the scan’s cache measurements.
 
-2026-12-20 | Downgrade evidence only (#9)
+2026-12-20 | Downgrade evidence only (#9, superseded 2026-12-21)
            | Match regular cache filenames to installed alpm packages and use
            | version comparison, never filename order. The log must support a
            | previous-version label. §3 forbids partial upgrades. A filename
@@ -2565,6 +2565,14 @@ YYYY-MM-DD | no --noconfirm for pacman
 2026-12-21 | Use Bash ANSI-C quoting for displayed arguments with controls.
            | The dashboard drops literal newlines. Count the visible escapes
            | before enabling u. Keep the original argv for execution.
+
+2026-12-21 | Cached downgrade commands as advice (#9)
+           | Supersedes 2026-12-20. §3 forbids -Sy without -Su. A local
+           | pacman -U does no sync. Show a copyable command per older
+           | archive in the default cache, never a step in a plan. Use the
+           | detected privilege tool or label the command as requiring root.
+           | A matching .sig is not verification. Name direct dependents,
+           | explain conflict checks and warn about -Syu and IgnorePkg.
 
 ```
 

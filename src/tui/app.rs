@@ -1764,6 +1764,7 @@ impl App {
                 &mut report,
                 &self.scan,
                 self.history.get_or_init(load_history),
+                self.privilege_tool(),
             );
         }
         Some(report)

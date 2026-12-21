@@ -10,6 +10,9 @@ mod source;
 mod summary;
 mod update;
 
+/// Default directory measured by the scanner and used for cache advice.
+pub const PACMAN_CACHE_DIR: &str = "/var/cache/pacman/pkg/";
+
 pub use action::{ActionKind, ActionPlan, ActionStep};
 pub use dependency::{Confidence, DependencyEdge, EdgeKind};
 pub use migrate::{Direction, MigrationReport, PathKind, PathMapping};

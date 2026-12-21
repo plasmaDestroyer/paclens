@@ -31,6 +31,54 @@ pub fn relative_time(when: DateTime<Utc>) -> String {
     }
 }
 
+/// Quote one argument for `sh`.
+pub fn sh_quote(arg: &str) -> String {
+    format!("'{}'", arg.replace('\'', "'\\''"))
+}
+
+/// Bash ANSI-C quoting keeps control characters visible on one line.
+/// Escape UTF-8 bytes separately for non-ASCII controls.
+fn quote_controls(arg: &str) -> String {
+    let mut out = String::from("$'");
+    for ch in arg.chars() {
+        match ch {
+            '\n' => out.push_str(r"\n"),
+            '\t' => out.push_str(r"\t"),
+            '\r' => out.push_str(r"\r"),
+            '\\' => out.push_str(r"\\"),
+            '\'' => out.push_str(r"\'"),
+            c if c.is_control() => {
+                for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                    out.push_str(&format!(r"\x{byte:02X}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Display only. The session script still passes the original arguments to sh.
+pub fn display_command(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| {
+            if arg.chars().any(char::is_control) {
+                quote_controls(arg)
+            } else if !arg.is_empty()
+                && arg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_./-+:,@%=".contains(&b))
+            {
+                arg.clone()
+            } else {
+                sh_quote(arg)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

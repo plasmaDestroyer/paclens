@@ -25,7 +25,47 @@ fn candidate<'a>(file: &'a str, name: &str) -> Option<&'a str> {
     (!pkgver.is_empty() && !rel.is_empty() && !rel.contains('-')).then_some(version)
 }
 
-pub fn annotate(report: &mut WhyReport, scan: &ScanResult, log: &[history::Transaction]) {
+/// Copyable advice only. Never part of an ActionPlan.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Downgrade {
+    pub version: String,
+    pub path: String,
+    pub previous: bool,
+    pub signature_present: bool,
+    pub command: String,
+}
+
+impl Downgrade {
+    pub fn evidence(&self) -> String {
+        let history = if self.previous {
+            "previous (pacman log)"
+        } else {
+            "previous version unconfirmed by log"
+        };
+        let signature = if self.signature_present {
+            ".sig present, unverified"
+        } else {
+            "no matching .sig"
+        };
+        format!("{} - {history} - {signature}", self.version)
+    }
+}
+
+fn command(tool: Option<&str>, path: &str) -> String {
+    let argv: Vec<_> = tool
+        .into_iter()
+        .chain(["pacman", "-U", path])
+        .map(str::to_owned)
+        .collect();
+    crate::format::display_command(&argv)
+}
+
+pub fn annotate(
+    report: &mut WhyReport,
+    scan: &ScanResult,
+    log: &[history::Transaction],
+    tool: Option<&str>,
+) {
     let WhyReport::Found(d) = report else { return };
     if !d.caps.dependency_graph {
         return;
@@ -40,35 +80,41 @@ pub fn annotate(report: &mut WhyReport, scan: &ScanResult, log: &[history::Trans
     else {
         return;
     };
-    let mut versions: Vec<_> = files
+    let mut archives: Vec<_> = files
         .iter()
-        .filter_map(|f| candidate(f, &pkg.name))
-        .filter(|v| version::compare(v, &pkg.version).is_lt())
+        .filter_map(|file| Some((candidate(file, &pkg.name)?, file)))
+        .filter(|(v, _)| version::compare(v, &pkg.version).is_lt())
         .collect();
-    if versions.is_empty() {
+    if archives.is_empty() {
         return;
     }
-    versions.sort_by(|a, b| version::compare(b, a));
-    versions.dedup();
+    archives.sort_by(|a, b| version::compare(b.0, a.0));
     let previous = history::package_history(log, &pkg.name)
         .into_iter()
         .find(|e| e.from != e.to)
         .filter(|e| e.to.as_ref() == Some(&pkg.version))
         .and_then(|e| e.from.as_deref());
-    let list = versions
-        .iter()
-        .map(|v| {
-            if Some(*v) == previous {
-                format!("{v} (previous)")
-            } else {
-                v.to_string()
+    d.downgrades = archives
+        .into_iter()
+        .map(|(version, file)| {
+            let path = format!("{}{file}", crate::model::PACMAN_CACHE_DIR);
+            Downgrade {
+                version: version.into(),
+                previous: Some(version) == previous,
+                signature_present: files.contains(&format!("{file}.sig")),
+                command: command(tool, &path),
+                path,
             }
         })
-        .collect::<Vec<_>>()
-        .join(", ");
-    d.caveats
-        .push(format!("Older in cache [inferred from filenames]: {list}"));
-    d.caveats.push("Downgrades can break dependents. Next full upgrade normally restores the newer version unless IgnorePkg blocks it. Holding packages can also break compatibility.".into());
+        .collect();
+    d.caveats.push(
+        "Default cache only. Versions inferred from filenames. Verify archives before use.".into(),
+    );
+    d.caveats.push("Downgrades can break dependents. On a dependency conflict pacman may ask or refuse. The next -Syu normally upgrades again unless IgnorePkg blocks it. Holding packages can break compatibility.".into());
+    if tool.is_none() {
+        d.caveats
+            .push("No privilege tool found. Commands require root.".into());
+    }
     if !d.required_by.is_empty() {
         d.caveats
             .push(format!("Dependents at risk: {}", d.required_by.join(", ")));
@@ -78,6 +124,15 @@ pub fn annotate(report: &mut WhyReport, scan: &ScanResult, log: &[history::Trans
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn downgrade_advice_quotes_paths_and_uses_detected_tool() {
+        assert_eq!(
+            command(Some("pkexec"), "/cache dir/a.pkg.tar.zst"),
+            "pkexec pacman -U '/cache dir/a.pkg.tar.zst'"
+        );
+        assert_eq!(command(None, "/cache/a"), "pacman -U /cache/a");
+    }
+
     #[test]
     fn archives_require_exact_name_arch_and_complete_suffix() {
         assert_eq!(

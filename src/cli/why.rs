@@ -34,7 +34,7 @@ pub fn run(
     )
     .map(|text| analyzer::history::parse(&text))
     .unwrap_or_default();
-    analyzer::cached::annotate(&mut report, &scan, &log);
+    analyzer::cached::annotate(&mut report, &scan, &log, crate::executor::sudo::detect());
     match &report {
         WhyReport::NotFound {
             package,
@@ -102,6 +102,11 @@ fn render_detail(
         Verdict::IsADependency => s.summary_updates(&p.verdict.to_string()),
         Verdict::Unclear => s.error(&p.verdict.to_string()),
     };
+    let verdict = if p.downgrades.is_empty() {
+        verdict
+    } else {
+        format!("removal: {verdict}")
+    };
     let mut out = format!(
         "{} {} {verdict} {}\n",
         s.title(&p.package),
@@ -142,6 +147,11 @@ fn render_detail(
     }
     for caveat in &p.caveats {
         out.push_str(&field(s, "caveat", &s.summary_updates(caveat)));
+    }
+    for archive in &p.downgrades {
+        out.push_str(&field(s, "downgrade", &archive.evidence()));
+        out.push_str(&archive.command);
+        out.push('\n');
     }
     if !p.commands.is_empty() {
         out.push_str(&field(s, "commands", &p.commands.join(", ")));
@@ -253,6 +263,7 @@ mod tests {
             caps: crate::model::SourceKind::Pacman.capabilities(),
             runtime: false,
             caveats: Vec::new(),
+            downgrades: Vec::new(),
             commands: Vec::new(),
             copies: Vec::new(),
             reason: InstallReason::Explicit,
@@ -264,6 +275,31 @@ mod tests {
             verdict: Verdict::LikelySafe,
             confidence: Confidence::Confirmed,
         }
+    }
+
+    #[test]
+    fn downgrade_text_and_schema_one_json_share_commands() {
+        let mut d = base();
+        d.downgrades.push(analyzer::cached::Downgrade {
+            version: "1-1".into(),
+            path: "/cache dir/a".into(),
+            previous: false,
+            signature_present: false,
+            command: "sudo pacman -U '/cache dir/a'".into(),
+        });
+        let text = render_detail(&d, false, None, &plain());
+        assert!(text.contains("removal: likely safe"));
+        assert!(text.contains("no matching .sig"));
+        assert!(text.contains("unconfirmed by log"));
+        let json: serde_json::Value = serde_json::from_str(&render_json(&d).unwrap()).unwrap();
+        assert_eq!(json["schema"], 1);
+        let row = &json["report"]["downgrades"][0];
+        assert_eq!(row["command"], "sudo pacman -U '/cache dir/a'");
+        assert!(
+            text.lines()
+                .any(|line| Some(line) == row["command"].as_str())
+        );
+        assert_eq!(row["signature_present"], false);
     }
 
     #[test]

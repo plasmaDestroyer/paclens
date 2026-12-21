@@ -412,6 +412,20 @@ mod tests {
     }
 
     #[test]
+    fn cached_downgrades_never_change_the_update_plan() {
+        let mut s = scan();
+        let before = plan_full_upgrade(&s, |_| true);
+        s.cached_archives = Some(vec!["linux-1-1-any.pkg.tar.zst".into()]);
+        assert_eq!(plan_full_upgrade(&s, |_| true), before);
+        assert!(
+            before
+                .steps
+                .iter()
+                .all(|step| !step.command.iter().any(|arg| arg == "-U"))
+        );
+    }
+
+    #[test]
     fn an_unscanned_flatpak_updates_both_installations() {
         // `paclens update` looked nothing up, so neither scope can be ruled out.
         let mut s = scan();

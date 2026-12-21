@@ -22,8 +22,7 @@ use crate::providers::pacman::{self, PacmanProvider};
 use crate::providers::simple::{SIMPLE, SimpleSource};
 use crate::providers::{CommandRunner, binary_on_path};
 
-/// pacman's package cache; its size is reported under cleanup advisories.
-const PACMAN_CACHE_DIR: &str = "/var/cache/pacman/pkg/";
+use crate::model::PACMAN_CACHE_DIR;
 /// Where a kernel's modules live. Gone means the running kernel's were
 /// removed by an upgrade — anything not already loaded cannot load (#3).
 const MODULES_DIR: &str = "/usr/lib/modules";

@@ -14,6 +14,7 @@ use std::io::{Read, Write};
 use std::sync::mpsc;
 
 use crate::executor::{self, ExecutionReport, StepReport, StepStatus, UpdateLog, pty, skip_reason};
+use crate::format::{display_command, sh_quote};
 use crate::model::ActionPlan;
 
 /// What the worker streams back to the event loop.
@@ -233,56 +234,8 @@ fn run_session(
     let _ = events.send(ExecEvent::Done(report));
 }
 
-/// Quote one argument for `sh`.
-fn sh_quote(arg: &str) -> String {
-    format!("'{}'", arg.replace('\'', "'\\''"))
-}
-
 pub(super) const PRIME: &str = "sudo -v";
 pub(super) const REFRESH: &str = "sudo -n -v";
-
-/// Bash ANSI-C quoting keeps control characters visible on one line.
-/// Escape UTF-8 bytes separately for non-ASCII controls.
-fn quote_controls(arg: &str) -> String {
-    let mut out = String::from("$'");
-    for ch in arg.chars() {
-        match ch {
-            '\n' => out.push_str(r"\n"),
-            '\t' => out.push_str(r"\t"),
-            '\r' => out.push_str(r"\r"),
-            '\\' => out.push_str(r"\\"),
-            '\'' => out.push_str(r"\'"),
-            c if c.is_control() => {
-                for byte in c.encode_utf8(&mut [0; 4]).bytes() {
-                    out.push_str(&format!(r"\x{byte:02X}"));
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
-}
-
-/// Display only. The session script still passes the original arguments to sh.
-pub(super) fn display_command(argv: &[String]) -> String {
-    argv.iter()
-        .map(|arg| {
-            if arg.chars().any(char::is_control) {
-                quote_controls(arg)
-            } else if !arg.is_empty()
-                && arg
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_./-+:,@%=".contains(&b))
-            {
-                arg.clone()
-            } else {
-                sh_quote(arg)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
 
 /// The shell script for one run: optionally one `sudo -v` (and a keepalive
 /// loop that dies with the script), then each step behind a `::` header,

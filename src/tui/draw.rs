@@ -416,8 +416,9 @@ fn draw_commands(
     app: &App,
     plan: &crate::model::ActionPlan,
 ) -> (Rect, bool) {
-    use super::exec::{PRIME, REFRESH, display_command};
+    use super::exec::{PRIME, REFRESH};
     use crate::executor::{effective_command, skip_reason};
+    use crate::format::display_command;
     use unicode_width::UnicodeWidthChar;
     if !app.scan_settled() {
         return (area, false);
@@ -3693,7 +3694,7 @@ mod tests {
         // Compare every row, including continuations, in execution order.
         let mut rows = text.lines().rev().skip(1);
         for step in plan.steps.iter().rev() {
-            let command = crate::tui::exec::display_command(&crate::executor::effective_command(
+            let command = crate::format::display_command(&crate::executor::effective_command(
                 step,
                 app.privilege_tool(),
             ));

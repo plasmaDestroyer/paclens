@@ -67,6 +67,7 @@ pub struct WhyDetail {
     /// Source-specific warnings: AUR PKGBUILD review, VCS
     /// build-snapshot versions. Rendered verbatim by the CLI and the TUI.
     pub caveats: Vec<String>,
+    pub downgrades: Vec<super::cached::Downgrade>,
     /// The commands it installs, for a source with no dependency graph —
     /// where they are most of what there is to say (#18).
     pub commands: Vec<String>,
@@ -275,6 +276,7 @@ pub fn why_package(
         caps,
         runtime: pkg.runtime,
         caveats: caveats_for(pkg),
+        downgrades: Vec::new(),
         commands: if caps.dependency_graph {
             Vec::new()
         } else {
@@ -728,20 +730,38 @@ mod tests {
                 .map(|v| format!("glibc-{v}-1-any.pkg.tar.zst"))
                 .to_vec(),
         );
+        s.cached_archives
+            .as_mut()
+            .unwrap()
+            .push("glibc-9-1-any.pkg.tar.zst.sig".into());
         let mut report = why(&s, &DepGraph::build(&s), "glibc", 20);
         let log = crate::analyzer::history::parse(
             "[2026-10-16T11:37:20+0530] [ALPM] transaction started\n[2026-10-16T11:37:21+0530] [ALPM] upgraded glibc (9-1 -> 12-1)\n[2026-10-16T11:37:22+0530] [ALPM] transaction completed\n",
         );
-        crate::analyzer::cached::annotate(&mut report, &s, &log);
+        crate::analyzer::cached::annotate(&mut report, &s, &log, Some("doas"));
         let WhyReport::Found(d) = report else {
             panic!()
         };
-        assert!(
-            d.caveats[0].ends_with("10-1, 9-1 (previous)"),
-            "{:?}",
-            d.caveats
+        assert_eq!(d.downgrades.len(), 2);
+        assert_eq!(d.downgrades[0].version, "10-1");
+        assert!(!d.downgrades[0].previous);
+        assert!(d.downgrades[1].previous);
+        assert!(d.downgrades[1].signature_present);
+        assert!(!d.downgrades[0].signature_present);
+        assert_eq!(
+            d.downgrades[1].command,
+            "doas pacman -U /var/cache/pacman/pkg/glibc-9-1-any.pkg.tar.zst"
         );
-        assert!(d.caveats[1].contains("IgnorePkg"));
-        assert!(d.caveats[2].contains("Dependents"));
+        let warnings = d.caveats.join(" ");
+        for word in [
+            "IgnorePkg",
+            "-Syu",
+            "Dependents at risk",
+            "conflict",
+            "refuse",
+            "ask",
+        ] {
+            assert!(warnings.contains(word), "{warnings}");
+        }
     }
 }
