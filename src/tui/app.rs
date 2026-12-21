@@ -140,11 +140,12 @@ pub enum PkgRow<'a> {
 
 /// Which key map is active. The exec console and log viewer are overlays
 /// that outrank the screen (they can cover the dashboard). The package
-/// list has two: the list itself and the fuzzy-filter input.
+/// list also has filter input and an expanded why pager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     Dashboard,
     Packages,
+    Why,
     PackageFilter,
     Overlaps,
     Cleanup,
@@ -233,6 +234,7 @@ pub struct App {
     pkg_source: Option<SourceId>,
     /// Package list: cursor over `visible_packages()`.
     pkg_cursor: usize,
+    pub(super) why_scroll: Option<u16>,
     /// Package list: the fuzzy filter query.
     pkg_filter: String,
     /// Package list: the filter input line has focus.
@@ -416,6 +418,7 @@ impl App {
             scan_started: None,
             pkg_source: None,
             pkg_cursor: 0,
+            why_scroll: None,
             pkg_filter: String::new(),
             filter_active: false,
             pane_bias: 0,
@@ -549,6 +552,7 @@ impl App {
     }
 
     pub fn replace_scan(&mut self, scan: ScanResult) {
+        self.why_scroll = None;
         self.history.take();
         self.graph = DepGraph::build(&scan);
         self.orphans = self.graph.orphans_ignoring(&scan, &self.opts.orphan_ignore);
@@ -608,6 +612,7 @@ impl App {
         }
         match self.screen {
             Screen::Dashboard => InputMode::Dashboard,
+            Screen::Packages if self.why_scroll.is_some() => InputMode::Why,
             Screen::Packages if self.filter_active => InputMode::PackageFilter,
             Screen::Packages => InputMode::Packages,
             Screen::Overlaps => InputMode::Overlaps,
@@ -1844,10 +1849,10 @@ impl App {
         self.clamp_pkg_cursor();
     }
 
-    /// The overlap and cleanup screens open their detail on demand; the
-    /// package screen's pane is permanent and has no toggle.
+    /// On the package list, expand the permanent pane to read long reports.
     pub fn toggle_why(&mut self) {
         match self.screen {
+            Screen::Packages if self.selected_package().is_some() => self.why_scroll = Some(0),
             Screen::Storage if !self.storage.is_empty() => {
                 self.storage_detail = !self.storage_detail
             }
@@ -1863,6 +1868,9 @@ impl App {
 
     /// Esc on the list unwinds one layer at a time: why pane → filter → back.
     pub fn back_packages(&mut self) {
+        if self.why_scroll.take().is_some() {
+            return;
+        }
         if !self.pkg_filter.is_empty() {
             self.pkg_filter.clear();
             self.clamp_pkg_cursor();
@@ -2573,13 +2581,14 @@ mod tests {
     }
 
     #[test]
-    fn the_package_screens_pane_has_no_toggle() {
+    fn expanded_why_returns_to_the_permanent_package_pane() {
         let mut app = app();
         app.open_packages();
         assert_eq!(app.pkg_sort(), PkgSort::Size, "size is the default sort");
-        // The pane is permanent (#56): nothing closes it, and esc leaves for
-        // the dashboard rather than unwinding it first.
         app.toggle_why();
+        assert_eq!(app.input_mode(), InputMode::Why);
+        app.back_packages();
+        assert_eq!(app.input_mode(), InputMode::Packages);
         app.back_packages();
         assert_eq!(app.screen(), Screen::Dashboard);
     }

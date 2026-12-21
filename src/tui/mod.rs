@@ -290,6 +290,12 @@ fn run_loop(
             Action::StartFilter => app.start_filter(),
             Action::CycleSort => app.cycle_sort(),
             Action::ToggleWhy => app.toggle_why(),
+            Action::ScrollWhy(delta) => {
+                let (_, limit) = draw::expanded_why(app, area);
+                if let Some(top) = &mut app.why_scroll {
+                    *top = (*top).min(limit).saturating_add_signed(delta).min(limit);
+                }
+            }
             Action::FlipDirection => app.flip_migrate_direction(),
             Action::FilterChar(c) => app.filter_push(c),
             Action::FilterBackspace => app.filter_pop(),
@@ -476,6 +482,7 @@ fn read_action(mode: InputMode, exec_done: bool) -> anyhow::Result<Action> {
             }
             InputMode::Dashboard => map_dashboard_key(key),
             InputMode::Packages => map_packages_key(key),
+            InputMode::Why => input::map_why_key(key),
             InputMode::Overlaps => map_overlaps_key(key),
             InputMode::Cleanup => map_cleanup_key(key),
             InputMode::History => map_history_key(key),

@@ -48,8 +48,9 @@ pub enum Action {
     StartFilter,
     /// Package list → next sort mode (updates → reason → name → size).
     CycleSort,
-    /// Package list → toggle the why side pane.
+    /// Package list → expand why. Other detail panes toggle.
     ToggleWhy,
+    ScrollWhy(i16),
     /// Package list → move the divider: `]` right (a wider table, `+`), `[`
     /// left (a wider pane, `-`). The sign is the pane's, so it reads inverted
     /// here — the keys point at where the divider goes.
@@ -190,11 +191,25 @@ pub fn map_packages_key(key: KeyEvent) -> Action {
         KeyCode::Up | KeyCode::Char('k') => Action::Prev,
         KeyCode::PageDown => Action::NextPage,
         KeyCode::PageUp => Action::PrevPage,
+        KeyCode::Enter => Action::ToggleWhy,
         KeyCode::Char('/') => Action::StartFilter,
         KeyCode::Char('s') | KeyCode::Char('S') => Action::CycleSort,
         KeyCode::Char(']') | KeyCode::Char('>') => Action::ResizePane(-2),
         KeyCode::Char('[') | KeyCode::Char('<') => Action::ResizePane(2),
         KeyCode::Esc => Action::Back,
+        _ => Action::Ignore,
+    }
+}
+
+/// Expanded why is a read-only pager, including when it shows commands.
+pub fn map_why_key(key: KeyEvent) -> Action {
+    match map_log_key(key) {
+        Action::Next => Action::ScrollWhy(1),
+        Action::Prev => Action::ScrollWhy(-1),
+        Action::NextPage => Action::ScrollWhy(10),
+        Action::PrevPage => Action::ScrollWhy(-10),
+        Action::CloseLog => Action::Back,
+        Action::Quit => Action::Quit,
         _ => Action::Ignore,
     }
 }
@@ -400,7 +415,7 @@ mod tests {
             map_packages_key(plain(KeyCode::Char('s'))),
             Action::CycleSort
         );
-        // The package screen's pane is permanent — no toggle key (#56).
+        // The package pane stays visible (#56). Enter expands it.
         assert_eq!(map_packages_key(plain(KeyCode::Char('w'))), Action::Ignore);
         // The brackets move the divider where they point: `]` right, which is
         // a wider table and so a negative delta for the pane.
@@ -414,7 +429,26 @@ mod tests {
         );
         assert_eq!(map_packages_key(plain(KeyCode::Esc)), Action::Back);
         assert_eq!(map_packages_key(plain(KeyCode::Char('q'))), Action::Quit);
-        assert_eq!(map_packages_key(plain(KeyCode::Enter)), Action::Ignore);
+        assert_eq!(map_packages_key(plain(KeyCode::Enter)), Action::ToggleWhy);
+    }
+
+    #[test]
+    fn downgrade_advice_has_no_execution_key() {
+        for code in (' '..='~')
+            .map(KeyCode::Char)
+            .chain([KeyCode::Enter, KeyCode::Esc])
+        {
+            assert!(matches!(
+                map_why_key(plain(code)),
+                Action::ScrollWhy(_) | Action::Back | Action::Ignore
+            ));
+            assert!(!matches!(
+                map_packages_key(plain(code)),
+                Action::Execute | Action::RunMigration
+            ));
+        }
+        assert_eq!(map_why_key(plain(KeyCode::Esc)), Action::Back);
+        assert_eq!(map_why_key(plain(KeyCode::Down)), Action::ScrollWhy(1));
     }
 
     #[test]

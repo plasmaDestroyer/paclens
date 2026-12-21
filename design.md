@@ -2574,6 +2574,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | A matching .sig is not verification. Name direct dependents,
            | explain conflict checks and warn about -Syu and IgnorePkg.
 
+2026-12-21 | Expand the permanent package why pane with Enter (#9)
+           | The stacked pane only has seven rows at 80x24. Show the archive
+           | count there. Let the reader scroll the full report without moving
+           | the package cursor. Use ratatui's wrapped line count to clamp it.
+           | Esc returns to the same filtered list. No execution keys.
+
 ```
 
 ---

@@ -93,6 +93,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "packages",
         &[
+            ("enter", "expand why"),
             ("/", "filter"),
             ("s", "sort"),
             ("[ ]", "move the divider"),
@@ -2358,7 +2359,28 @@ pub fn pkg_body_rows(height: u16) -> usize {
     (height as usize).saturating_sub(6)
 }
 
+/// Use the same wrapping for scroll limits and painting, even after resize.
+pub(super) fn expanded_why(app: &App, area: Rect) -> (Paragraph<'static>, u16) {
+    let lines = app
+        .why_report()
+        .map(|report| why_pane_lines(&report, &app.theme, true, why_history(app, &report)))
+        .unwrap_or_default();
+    let block = panel(&app.theme, " why - j/k scroll, esc back ").padding(Padding::ZERO);
+    let inner = block.inner(area);
+    let body = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false });
+    let limit = body
+        .line_count(inner.width)
+        .saturating_sub(inner.height as usize)
+        .min(u16::MAX as usize) as u16;
+    (body.block(block), limit)
+}
+
 fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
+    if let Some(top) = app.why_scroll {
+        let (body, limit) = expanded_why(app, area);
+        frame.render_widget(body.scroll((top.min(limit), 0)), area);
+        return;
+    }
     let theme = &app.theme;
     let source = app.pkg_source().map(|s| s.to_string()).unwrap_or_default();
     let title = format!(" paclens · {source} · {} packages ", app.pkg_total());
@@ -2438,17 +2460,17 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
             &[("type", "to filter"), ("enter", "apply"), ("esc", "cancel")],
         )
     } else {
-        keys_line(
-            theme,
-            &[
-                (&updown, "navigate"),
-                ("/", "filter"),
-                ("s", "sort"),
-                ("[ ]", "pane"),
-                ("esc", "back"),
-                ("q", "quit"),
-            ],
-        )
+        let hints = [
+            (updown.as_str(), "move"),
+            ("enter", "why"),
+            ("/", "filter"),
+            ("s", "sort"),
+            ("[ ]", "pane"),
+            ("esc", "back"),
+            ("q", "quit"),
+        ];
+        let rows = wrap_hints(&hints, chunks[3].width as usize);
+        keys_line(theme, rows.first().map(Vec::as_slice).unwrap_or_default())
     };
     frame.render_widget(Paragraph::new(line), chunks[3]);
 }
@@ -2763,6 +2785,14 @@ fn render_why_pane(frame: &mut Frame, area: Rect, app: &App, borders: Borders) {
             Span::styled(p.name.clone(), theme.accent),
             Span::styled(format!("  {}", p.version), theme.dim),
         ]));
+        if let crate::analyzer::WhyReport::Found(d) = &report
+            && !d.downgrades.is_empty()
+        {
+            lines.push(Line::styled(
+                format!("{} older in cache - enter for details", d.downgrades.len()),
+                theme.accent,
+            ));
+        }
         lines.push(Line::from(Span::styled(
             p.description
                 .clone()
@@ -2865,6 +2895,13 @@ fn why_pane_lines(
                     Span::styled(caveat.clone(), theme.accent),
                 ]));
             }
+            if !p.downgrades.is_empty() {
+                lines.push(Line::styled("Downgrade commands (text only)", theme.title));
+            }
+            for archive in &p.downgrades {
+                lines.push(Line::styled(archive.evidence(), theme.accent));
+                lines.push(Line::styled(archive.command.clone(), theme.primary));
+            }
             if !p.commands.is_empty() {
                 lines.push(kv("commands", p.commands.join(", "), theme.primary));
             }
@@ -2930,7 +2967,14 @@ fn why_pane_lines(
                 Verdict::Unclear => theme.error,
             };
             lines.push(Line::from(vec![
-                Span::styled(p.verdict.to_string(), verdict_style),
+                Span::styled(
+                    if p.downgrades.is_empty() {
+                        p.verdict.to_string()
+                    } else {
+                        format!("removal: {}", p.verdict)
+                    },
+                    verdict_style,
+                ),
                 Span::styled(format!("  [{}]", p.confidence), theme.dim),
             ]));
             lines
@@ -4494,6 +4538,39 @@ mod tests {
             text.contains("enter apply"),
             "filter footer missing:\n{text}"
         );
+    }
+
+    #[test]
+    fn downgrade_why_expands_and_scrolls_at_80x24() {
+        let mut scan = pkg_scan();
+        scan.packages[1].version = "99-1".into();
+        scan.cached_archives = Some(
+            (1..=20)
+                .map(|v| format!("glibc-{v}-1-any.pkg.tar.zst"))
+                .collect(),
+        );
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        app.set_history("");
+        app.open_packages();
+        app.on_next();
+        assert!(render(&app, 80, 24).contains("20 older in cache"));
+        app.toggle_why();
+        assert_eq!(app.input_mode(), crate::tui::app::InputMode::Why);
+        let text = render(&app, 80, 24);
+        for expected in [
+            "IgnorePkg",
+            "Dependents at risk: bash, firefox",
+            "no matching .sig",
+            "sudo pacman -U /var/cache/pacman/pkg/glibc-20-1-any.pkg.tar.zst",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        let (_, limit) = expanded_why(&app, Rect::new(0, 0, 80, 24));
+        assert!(limit > 0);
+        app.why_scroll = Some(limit);
+        assert!(render(&app, 80, 24).contains("glibc-1-1-any.pkg.tar.zst"));
+        app.back_packages();
+        assert_eq!(app.input_mode(), crate::tui::app::InputMode::Packages);
     }
 
     #[test]

@@ -127,6 +127,7 @@ detection and the update step go away.
 | `o` / `c` | dashboard | overlap screen / cleanup screen |
 | `H` | dashboard | history screen — what past upgrades changed |
 | `r` / `L` | dashboard | refresh scan / view the update log |
+| `enter` | package list | expand why, including cached downgrade advice. Scroll with `j` / `k`, close with `esc` |
 | `/` | package list | fuzzy filter |
 | `s` | package list | cycle sort: size → updates → reason → name |
 | `[` `]` | package list | move the divider between the table and the pane |
