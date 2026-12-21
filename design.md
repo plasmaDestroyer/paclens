@@ -2586,6 +2586,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | if unavailable. A reinstall of the current version preserves
            | previous-version evidence. Installs and removals end it.
 
+2026-12-21 | Never wrap downgrade commands in the TUI (#9)
+           | A pasted line break may start another shell command. Prefix
+           | incomplete previews with #, mark truncation and point to CLI why.
+           | Supersede the earlier ratatui line-count choice. Lay out prose
+           | at grapheme boundaries and count those rows for scrolling. No
+           | unstable rendered-line-info feature required.
+
 ```
 
 ---

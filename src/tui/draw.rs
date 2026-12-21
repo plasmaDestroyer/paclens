@@ -2340,7 +2340,7 @@ fn render_cleanup_why_pane(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(Paragraph::new("no selection").style(theme.dim), inner);
         return;
     };
-    let lines = why_pane_lines(&report, theme, true, why_history(app, &report));
+    let lines = why_pane_lines(&report, theme, true, why_history(app, &report), inner.width);
     frame.render_widget(
         Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
         inner,
@@ -2359,20 +2359,73 @@ pub fn pkg_body_rows(height: u16) -> usize {
     (height as usize).saturating_sub(6)
 }
 
-/// Use the same wrapping for scroll limits and painting, even after resize.
+/// Lay out long prose once. The pager counts and paints these same rows.
+/// Command previews already fit, so they never enter the wrapping path.
+fn why_rows(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    let mut rows = Vec::new();
+    for line in lines {
+        if line.width() <= usize::from(width) {
+            rows.push(line);
+            continue;
+        }
+        let cells: Vec<_> = line.styled_graphemes(Style::default()).collect();
+        let mut rest = cells.as_slice();
+        while !rest.is_empty() {
+            let mut used = 0;
+            let mut end = rest.len();
+            let mut space = None;
+            for (i, g) in rest.iter().enumerate() {
+                used += g.symbol.width();
+                if used > usize::from(width) {
+                    end = space.unwrap_or(i).max(1);
+                    break;
+                }
+                if g.symbol == " " {
+                    space = Some(i + 1);
+                }
+            }
+            let (row, next) = rest.split_at(end);
+            // Large reverse-dependency lists can span hundreds of rows.
+            // Keep one span per style run, not one allocation per character.
+            let mut line = Line::default();
+            for g in row {
+                if let Some(last) = line.spans.last_mut()
+                    && last.style == g.style
+                {
+                    last.content.to_mut().push_str(g.symbol);
+                } else {
+                    line.push_span(Span::styled(g.symbol.to_owned(), g.style));
+                }
+            }
+            rows.push(line);
+            rest = next;
+        }
+    }
+    rows
+}
+
 pub(super) fn expanded_why(app: &App, area: Rect) -> (Paragraph<'static>, u16) {
-    let lines = app
-        .why_report()
-        .map(|report| why_pane_lines(&report, &app.theme, true, why_history(app, &report)))
-        .unwrap_or_default();
     let block = panel(&app.theme, " why - j/k scroll, esc back ").padding(Padding::ZERO);
     let inner = block.inner(area);
-    let body = Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false });
-    let limit = body
-        .line_count(inner.width)
+    let lines = app
+        .why_report()
+        .map(|report| {
+            why_pane_lines(
+                &report,
+                &app.theme,
+                true,
+                why_history(app, &report),
+                inner.width,
+            )
+        })
+        .unwrap_or_default();
+    let rows = why_rows(lines, inner.width);
+    let limit = rows
+        .len()
         .saturating_sub(inner.height as usize)
         .min(u16::MAX as usize) as u16;
-    (body.block(block), limit)
+    (Paragraph::new(rows).block(block), limit)
 }
 
 fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
@@ -2789,7 +2842,10 @@ fn render_why_pane(frame: &mut Frame, area: Rect, app: &App, borders: Borders) {
             && !d.downgrades.is_empty()
         {
             lines.push(Line::styled(
-                format!("{} older in cache - enter for details", d.downgrades.len()),
+                format!(
+                    "{} older in cache at scan time - enter for details",
+                    d.downgrades.len()
+                ),
                 theme.accent,
             ));
         }
@@ -2818,6 +2874,7 @@ fn render_why_pane(frame: &mut Frame, area: Rect, app: &App, borders: Borders) {
         theme,
         false,
         why_history(app, &report),
+        inner.width,
     ));
     frame.render_widget(
         Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
@@ -2832,6 +2889,7 @@ fn why_pane_lines(
     theme: &Theme,
     title: bool,
     history: Option<String>,
+    width: u16,
 ) -> Vec<Line<'static>> {
     use crate::analyzer::{Verdict, WhyReport};
     use crate::model::InstallReason;
@@ -2900,7 +2958,34 @@ fn why_pane_lines(
             }
             for archive in &p.downgrades {
                 lines.push(Line::styled(archive.evidence(), theme.accent));
-                lines.push(Line::styled(archive.command.clone(), theme.primary));
+                // Archive names and tool names are ASCII by construction.
+                // Comment out incomplete previews so a paste cannot run them.
+                let width = usize::from(width);
+                if archive.command.len() <= width {
+                    lines.push(Line::styled(archive.command.clone(), theme.primary));
+                } else {
+                    let suffix = "... [truncated]";
+                    let prefix_len = width.saturating_sub(2 + suffix.len());
+                    let preview = if prefix_len == 0 {
+                        "# [cut]".into()
+                    } else {
+                        format!(
+                            "# {}{suffix}",
+                            archive.command.chars().take(prefix_len).collect::<String>()
+                        )
+                    };
+                    lines.push(Line::styled(preview, theme.accent));
+                    let hint = format!("full command: paclens why {}", p.package);
+                    let generic = "full command: paclens why <pkg>";
+                    let hint = if hint.len() <= width {
+                        hint
+                    } else if width >= generic.len() {
+                        generic.into()
+                    } else {
+                        "enter: expand why".into()
+                    };
+                    lines.push(Line::styled(hint, theme.dim));
+                }
             }
             if !p.commands.is_empty() {
                 lines.push(kv("commands", p.commands.join(", "), theme.primary));
@@ -4541,6 +4626,40 @@ mod tests {
     }
 
     #[test]
+    fn long_downgrade_command_is_one_commented_row_at_80x24() {
+        let mut scan = pkg_scan();
+        let name = "firefox-developer-edition-with-extra-language-packs";
+        scan.packages[0].name = name.into();
+        scan.packages[0].version = "99-1".into();
+        scan.cached_archives = Some(vec![format!("{name}-1-1-any.pkg.tar.zst")]);
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        app.set_history("");
+        app.open_packages();
+        app.toggle_why();
+        let text = render(&app, 80, 24);
+        let row = text.lines().find(|l| l.contains("pacman -U")).unwrap();
+        assert!(
+            row.starts_with("|# sudo pacman -U") && row.ends_with("... [truncated]|"),
+            "{text}"
+        );
+        assert!(!text.contains(".pkg.tar.zst"), "{text}");
+        assert!(
+            text.contains(&format!("full command: paclens why {name}")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn why_rows_keep_wide_graphemes_and_long_words() {
+        let rows = why_rows(vec![Line::raw("abc 界界界xyz")], 4);
+        assert!(rows.iter().all(|row| row.width() <= 4));
+        assert_eq!(
+            rows.iter().map(ToString::to_string).collect::<String>(),
+            "abc 界界界xyz"
+        );
+    }
+
+    #[test]
     fn downgrade_why_expands_and_scrolls_at_80x24() {
         let mut scan = pkg_scan();
         scan.packages[1].version = "99-1".into();
@@ -5850,6 +5969,7 @@ mod tests {
             &a.theme,
             false,
             Some("unrelated".into()),
+            78,
         );
         let text = lines.iter().map(ToString::to_string).collect::<String>();
         assert!(
