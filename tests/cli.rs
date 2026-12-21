@@ -795,3 +795,54 @@ fn fresh_and_cached_path_skip_owner_blocked_executable() {
     }
     std::fs::remove_dir_all(home).expect("cleanup");
 }
+
+#[test]
+fn ownership_failure_survives_cache_without_failing_update_counts() -> anyhow::Result<()> {
+    use std::os::unix::fs::symlink;
+    let home = sandbox("ownership-failure");
+    let dir = home.join(".cargo/bin");
+    std::fs::create_dir_all(&dir).expect("cargo");
+    symlink("/bin/true", dir.join("rustup")).expect("proxy");
+    symlink("rustup", dir.join("sh")).expect("command also in /usr/bin");
+    let fail = "if [ \"$1\" = -Qo ]; then exit 2; fi\n";
+    let out = run_faked_color(&home, &["overlaps", "--refresh"], true, fail);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("overlap check incomplete (pacman)"));
+    let out = run_faked_color(&home, &["overlaps", "--format", "json"], true, fail);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(json["incomplete_sources"], serde_json::json!(["pacman"]));
+    let out = run_faked_color(
+        &home,
+        &["status", "--check", "--only", "pacman"],
+        true,
+        fail,
+    );
+    assert_eq!(out.stdout, b"1\n");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn flatpak_remote_failure_keeps_overlap_inventory_complete() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox("remote-only");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin)?;
+    let file = bin.join("flatpak");
+    std::fs::write(
+        &file,
+        "#!/bin/sh\nif [ \"$1\" = remote-ls ]; then exit 9; fi\nexit 0\n",
+    )?;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))?;
+    let out = isolated(&home)
+        .args(["overlaps", "--refresh", "--format", "json"])
+        .output()?;
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(json["incomplete_sources"], serde_json::json!([]));
+    let out = isolated(&home)
+        .args(["status", "--check", "--only", "flatpak"])
+        .output()?;
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stdout, b"0+\n");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}

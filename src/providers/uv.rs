@@ -66,25 +66,13 @@ pub fn parse(stdout: &str) -> (Vec<Package>, Vec<PendingUpdate>) {
 pub fn scan(
     runner: &dyn CommandRunner,
 ) -> Result<(Vec<Package>, Vec<PendingUpdate>), ProviderError> {
-    let out = runner
-        .run(UV_BIN, &["tool", "list", "--outdated"])
-        .map_err(|source| ProviderError::Exec {
-            program: UV_BIN.to_string(),
-            source,
-        })?;
-    if out.exit_code != 0 {
-        return Err(ProviderError::CommandFailed {
-            program: "uv tool list --outdated".to_string(),
-            exit_code: out.exit_code,
-            stderr: out.stderr,
-        });
-    }
-    // `--outdated` lists only the tools with updates; the full list is the
-    // inventory, so ask for it too and merge.
-    let full = super::checked(runner, UV_BIN, &["tool", "list"], 0)?.stdout;
-    let (packages, _) = parse(&full);
-    let (_, updates) = parse(&out.stdout);
-    Ok((packages, updates))
+    let full = super::checked(runner, UV_BIN, &["tool", "list"], 0)?;
+    let (packages, _) = parse(&full.stdout);
+    super::with_updates(
+        packages,
+        super::checked(runner, UV_BIN, &["tool", "list", "--outdated"], 0)
+            .map(|out| parse(&out.stdout).1),
+    )
 }
 
 /// `uv tool upgrade --all`. Asks nothing.
@@ -135,5 +123,14 @@ mod tests {
                 .with("uv tool list", FULL, code);
             assert!(scan(&runner).is_err());
         }
+    }
+
+    #[test]
+    fn missing_update_query_keeps_inventory() {
+        let runner =
+            crate::providers::test_support::MockRunner::new().with("uv tool list", FULL, 0);
+        assert!(
+            matches!(scan(&runner),Err(ProviderError::Incomplete{packages,..}) if !packages.is_empty())
+        );
     }
 }

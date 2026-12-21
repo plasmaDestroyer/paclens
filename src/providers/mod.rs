@@ -136,6 +136,20 @@ pub enum ProviderError {
     },
 }
 
+/// Preserve inventory if only the second (update) query failed.
+fn with_updates(
+    packages: Vec<crate::model::Package>,
+    updates: Result<Vec<crate::model::PendingUpdate>, ProviderError>,
+) -> Result<(Vec<crate::model::Package>, Vec<crate::model::PendingUpdate>), ProviderError> {
+    match updates {
+        Ok(updates) => Ok((packages, updates)),
+        Err(err) => Err(ProviderError::Incomplete {
+            packages,
+            reason: err.to_string(),
+        }),
+    }
+}
+
 fn checked(
     runner: &dyn CommandRunner,
     bin: &str,

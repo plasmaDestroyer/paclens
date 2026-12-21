@@ -480,6 +480,7 @@ mod tests {
             repo_arch: Default::default(),
             news: Vec::new(),
             mirror: None,
+            overlap_failures: Default::default(),
             shadows: Vec::new(),
         }
     }
@@ -756,6 +757,7 @@ mod tests {
             repo_arch: Default::default(),
             news: Vec::new(),
             mirror: None,
+            overlap_failures: Default::default(),
             shadows: Vec::new(),
         };
         let plan = plan_full_upgrade(&empty, enable_all);

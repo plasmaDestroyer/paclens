@@ -607,6 +607,7 @@ mod tests {
             repo_arch: Default::default(),
             news: Vec::new(),
             mirror: None,
+            overlap_failures: Default::default(),
             shadows: Vec::new(),
         }
     }

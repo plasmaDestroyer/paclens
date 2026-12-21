@@ -94,8 +94,10 @@ pub fn scan(
     runner: &dyn CommandRunner,
 ) -> Result<(Vec<Package>, Vec<PendingUpdate>), ProviderError> {
     let installed = parse_list(&brew(runner, &["list", "--versions"])?);
-    let updates = parse_outdated(&brew(runner, &["outdated", "--verbose"])?);
-    Ok((installed, updates))
+    super::with_updates(
+        installed,
+        brew(runner, &["outdated", "--verbose"]).map(|text| parse_outdated(&text)),
+    )
 }
 
 /// `brew upgrade`: every outdated formula. Asks nothing.
@@ -141,5 +143,17 @@ mod tests {
             );
         let (p, u) = scan(&runner).expect("scans");
         assert_eq!((p.len(), u.len()), (1, 1));
+    }
+
+    #[test]
+    fn missing_update_query_keeps_inventory() {
+        let runner = crate::providers::test_support::MockRunner::new().with(
+            "env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew list --versions",
+            "gcc 15.2.0_1\n",
+            0,
+        );
+        assert!(
+            matches!(scan(&runner),Err(ProviderError::Incomplete{packages,..}) if !packages.is_empty())
+        );
     }
 }

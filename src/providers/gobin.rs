@@ -95,23 +95,7 @@ pub fn scan(
     }
     let binaries = parse_version_m(&run(runner, &["version", "-m", &dir])?);
     let mut packages = Vec::new();
-    let mut updates = Vec::new();
     for b in &binaries {
-        if let Some(current) = &b.version {
-            let target = format!("{}@latest", b.module);
-            {
-                let latest = run(runner, &["list", "-m", "-f", "{{.Version}}", &target])?;
-                let latest = latest.trim();
-                if !latest.is_empty() && latest != current {
-                    updates.push(PendingUpdate {
-                        package_name: b.bin.clone(),
-                        current_version: current.clone(),
-                        available_version: latest.to_string(),
-                        source_id: SourceId::gobin(),
-                    });
-                }
-            }
-        }
         packages.push(Package {
             name: b.bin.clone(),
             version: b.version.clone().unwrap_or_else(|| "(devel)".to_string()),
@@ -133,7 +117,32 @@ pub fn scan(
             repo_version: None,
         });
     }
-    Ok((packages, updates))
+    super::with_updates(packages, latest_versions(runner, &binaries))
+}
+
+fn latest_versions(
+    runner: &dyn CommandRunner,
+    binaries: &[GoBinary],
+) -> Result<Vec<PendingUpdate>, ProviderError> {
+    let mut updates = Vec::new();
+    for b in binaries {
+        if let Some(current) = &b.version {
+            let target = format!("{}@latest", b.module);
+            {
+                let latest = run(runner, &["list", "-m", "-f", "{{.Version}}", &target])?;
+                let latest = latest.trim();
+                if !latest.is_empty() && latest != current {
+                    updates.push(PendingUpdate {
+                        package_name: b.bin.clone(),
+                        current_version: current.clone(),
+                        available_version: latest.to_string(),
+                        source_id: SourceId::gobin(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(updates)
 }
 
 /// Reinstall every binary that came from a published module at `@latest`.
@@ -198,7 +207,9 @@ mod tests {
                     "v1.3.0",
                     code,
                 );
-            assert!(scan(&runner).is_err());
+            assert!(
+                matches!(scan(&runner),Err(ProviderError::Incomplete{packages,..}) if !packages.is_empty())
+            );
         }
     }
 }

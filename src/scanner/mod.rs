@@ -97,6 +97,7 @@ fn find_shadows(
     home: Option<&Path>,
     packages: &[crate::model::Package],
     pacman_present: bool,
+    failures: &mut std::collections::HashSet<SourceId>,
 ) -> Vec<crate::analyzer::shadows::Shadow> {
     use crate::analyzer::shadows::{BinDir, cellar_formula, find, parse_owners};
     use std::os::unix::fs::MetadataExt;
@@ -195,10 +196,23 @@ fn find_shadows(
         let args: Vec<&str> = std::iter::once("-Qo")
             .chain(usr.iter().map(String::as_str))
             .collect();
-        runner
-            .run(pacman::PACMAN_BIN, &args)
-            .map(|o| parse_owners(&o.stdout))
-            .unwrap_or_default()
+        match runner.run(pacman::PACMAN_BIN, &args) {
+            Ok(out) => {
+                if out.exit_code != 0 {
+                    failures.insert(SourceId::pacman());
+                    tracing::warn!(
+                        code = out.exit_code,
+                        "incomplete pacman -Qo ownership lookup"
+                    );
+                }
+                parse_owners(&out.stdout)
+            }
+            Err(err) => {
+                failures.insert(SourceId::pacman());
+                tracing::warn!(error=%err,"pacman -Qo ownership lookup failed");
+                Vec::new()
+            }
+        }
     } else {
         Vec::new()
     };
@@ -633,6 +647,7 @@ type FlatpakLane = (
 /// Lanes report as they land rather than all at the end, so the dashboard can
 /// fill in a row at a time (design §13, 2026-09-09).
 enum LaneResult {
+    InventoryError(SourceId, String),
     Error(SourceId, String),
     Pacman(Vec<Package>, Vec<PendingUpdate>),
     /// What every configured repo offers — `pacman -Sl`, local and cheap.
@@ -653,6 +668,7 @@ enum LaneResult {
 /// What the lanes have reported so far. `None` means still out.
 #[derive(Default)]
 struct Parts {
+    inventory_errors: std::collections::HashSet<SourceId>,
     errors: std::collections::HashMap<SourceId, String>,
     pacman: Option<(Vec<Package>, Vec<PendingUpdate>)>,
     flatpak: Option<FlatpakLane>,
@@ -774,10 +790,10 @@ fn assemble(
             let (pkgs, ups, error) = collect_provider(
                 provider.scan_installed(),
                 || provider.scan_updates(),
-                "pacman",
+                SourceId::pacman(),
             );
             if let Some(error) = error {
-                let _ = pacman_tx.send(LaneResult::Error(SourceId::pacman(), error));
+                let _ = pacman_tx.send(error);
             }
             let _ = pacman_tx.send(LaneResult::Pacman(pkgs, ups));
         });
@@ -792,11 +808,11 @@ fn assemble(
                 collect_provider(
                     provider.scan_installed(),
                     || provider.scan_updates(),
-                    "flatpak",
+                    SourceId::flatpak(),
                 )
             };
             if let Some(error) = error {
-                let _ = flatpak_tx.send(LaneResult::Error(SourceId::flatpak(), error));
+                let _ = flatpak_tx.send(error);
             }
             let sizes = gather_profile_sizes(runner, flatpak_profile_dir, &pkgs);
             let _ = flatpak_tx.send(LaneResult::Flatpak((pkgs, ups, sizes)));
@@ -833,8 +849,10 @@ fn assemble(
                     Ok(pkgs) => pkgs,
                     Err(err) => {
                         tracing::error!(error = %err, "could not parse cargo's record");
-                        let _ =
-                            cargo_tx.send(LaneResult::Error(SourceId::cargo(), err.to_string()));
+                        let _ = cargo_tx.send(LaneResult::InventoryError(
+                            SourceId::cargo(),
+                            err.to_string(),
+                        ));
                         Vec::new()
                     }
                 },
@@ -868,8 +886,10 @@ fn assemble(
                     }
                     Err(err) => {
                         tracing::error!(source = source.id, error = %err, "scan failed");
-                        let _ =
-                            simple_tx.send(LaneResult::Error(source.source_id(), err.to_string()));
+                        let _ = simple_tx.send(LaneResult::InventoryError(
+                            source.source_id(),
+                            err.to_string(),
+                        ));
                         Default::default()
                     }
                 };
@@ -897,8 +917,12 @@ fn assemble(
                 Ok(names) => names,
                 Err(err) => {
                     tracing::error!(error = %err, "pacman -Qm failed; no aur source");
-                    let _ = aur_tx.send(LaneResult::Error(SourceId::pacman(), err.to_string()));
-                    let _ = aur_tx.send(LaneResult::Error(SourceId::aur(), err.to_string()));
+                    let _ = aur_tx.send(LaneResult::InventoryError(
+                        SourceId::pacman(),
+                        err.to_string(),
+                    ));
+                    let _ =
+                        aur_tx.send(LaneResult::InventoryError(SourceId::aur(), err.to_string()));
                     Default::default()
                 }
             };
@@ -928,6 +952,10 @@ fn assemble(
 
         for message in rx {
             match message {
+                LaneResult::InventoryError(id, error) => {
+                    parts.inventory_errors.insert(id.clone());
+                    parts.errors.insert(id, error);
+                }
                 LaneResult::Error(id, error) => {
                     parts.errors.insert(id, error);
                 }
@@ -987,7 +1015,13 @@ fn assemble(
     {
         scan.repo_arch = pacman::repo_arch(runner, offers);
     }
-    scan.shadows = find_shadows(runner, home_dir, &scan.packages, lanes.pacman);
+    scan.shadows = find_shadows(
+        runner,
+        home_dir,
+        &scan.packages,
+        lanes.pacman,
+        &mut scan.overlap_failures,
+    );
     scan.stale_processes = if config.scan.stale_services {
         find_stale_processes()
     } else {
@@ -1264,6 +1298,7 @@ fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         repo_arch: Default::default(),
         news: Vec::new(),
         mirror: None,
+        overlap_failures: parts.inventory_errors.clone(),
         shadows: Vec::new(),
     }
 }
@@ -1392,22 +1427,22 @@ fn gather_profile_sizes(
 fn collect_provider<E: std::fmt::Display>(
     installed: Result<Vec<Package>, E>,
     updates: impl FnOnce() -> Result<Vec<PendingUpdate>, E>,
-    label: &str,
-) -> (Vec<Package>, Vec<PendingUpdate>, Option<String>) {
+    id: SourceId,
+) -> (Vec<Package>, Vec<PendingUpdate>, Option<LaneResult>) {
     let mut error = None;
     let packages = match installed {
         Ok(pkgs) => pkgs,
         Err(err) => {
-            tracing::error!(source = label, error = %err, "scan_installed failed");
-            error = Some(err.to_string());
+            tracing::error!(source = %id, error = %err, "scan_installed failed");
+            error = Some(LaneResult::InventoryError(id.clone(), err.to_string()));
             Vec::new()
         }
     };
     let updates = match updates() {
         Ok(ups) => ups,
         Err(err) => {
-            tracing::error!(source = label, error = %err, "scan_updates failed");
-            error = Some(err.to_string());
+            tracing::error!(source = %id, error = %err, "scan_updates failed");
+            error.get_or_insert_with(|| LaneResult::Error(id, err.to_string()));
             Vec::new()
         }
     };

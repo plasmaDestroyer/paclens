@@ -72,7 +72,7 @@ fn incomplete_sources(scan: &ScanResult) -> Vec<&str> {
                     | SourceKind::Brew
                     | SourceKind::GoBin
                     | SourceKind::Uv
-            ) && (source.scan_error.is_some() || source.unchecked())
+            ) && (scan.overlap_failures.contains(&source.id) || source.unchecked())
         })
         .map(|source| source.id.as_str())
         .collect()
@@ -296,6 +296,7 @@ mod tests {
             repo_arch: Default::default(),
             news: Vec::new(),
             mirror: None,
+            overlap_failures: Default::default(),
             shadows: Vec::new(),
         }
     }
@@ -403,6 +404,7 @@ mod tests {
     fn failed_or_unchecked_inventory_cannot_report_clean_overlaps() {
         let mut data = scan();
         data.sources[0].scan_error = Some("inventory failed".into());
+        data.overlap_failures.insert(SourceId::pacman());
         data.sources[2].last_scanned = None;
         let text = render_overlaps(&[], &data, MinConfidence::Inferred, &plain());
         assert!(

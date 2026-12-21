@@ -38,7 +38,9 @@ use super::{Package, PendingUpdate, Source};
 /// v21: that marker is the mirror's `lastsync`, not its `lastupdate`; a v20
 /// cache holds the rejected metric and must not be read as the new one.
 /// v22: rescan to recover distinct installed Flatpak refs.
-pub const SCHEMA_VERSION: u32 = 23;
+/// v23: preserve named Flatpak installations.
+/// v24: separate inventory and ownership failures from update failures.
+pub const SCHEMA_VERSION: u32 = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanResult {
@@ -97,6 +99,9 @@ pub struct ScanResult {
     /// `lastupdate` (#6). `None`: the check did not run.
     #[serde(default)]
     pub mirror: Option<crate::providers::mirror::MirrorCheck>,
+    /// Missing inventory or ownership evidence, independent of update health.
+    #[serde(default)]
+    pub overlap_failures: std::collections::HashSet<super::SourceId>,
     /// Commands installed more than once, across sources (#18).
     #[serde(default)]
     pub shadows: Vec<crate::analyzer::shadows::Shadow>,
@@ -255,6 +260,7 @@ impl ScanResult {
             repo_arch: Default::default(),
             news: Vec::new(),
             mirror: None,
+            overlap_failures: Default::default(),
             shadows: Vec::new(),
         }
     }

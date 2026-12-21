@@ -98,31 +98,15 @@ pub fn assemble(toolchains: &[String], check: &str) -> (Vec<Package>, Vec<Pendin
 pub fn scan(
     runner: &dyn CommandRunner,
 ) -> Result<(Vec<Package>, Vec<PendingUpdate>), ProviderError> {
-    let run = |args: &[&str]| {
-        runner
-            .run(RUSTUP_BIN, args)
-            .map_err(|source| ProviderError::Exec {
-                program: RUSTUP_BIN.to_string(),
-                source,
-            })
-    };
-    let list = run(&["toolchain", "list"])?;
-    if list.exit_code != 0 {
-        return Err(ProviderError::CommandFailed {
-            program: "rustup toolchain list".to_string(),
-            exit_code: list.exit_code,
-            stderr: list.stderr,
-        });
+    let list = super::checked(runner, RUSTUP_BIN, &["toolchain", "list"], 0)?;
+    let names = parse_toolchains(&list.stdout);
+    match super::checked(runner, RUSTUP_BIN, &["check"], 100) {
+        Ok(check) => Ok(assemble(&names, &check.stdout)),
+        Err(err) => Err(ProviderError::Incomplete {
+            packages: assemble(&names, "").0,
+            reason: err.to_string(),
+        }),
     }
-    let check = run(&["check"])?;
-    if check.exit_code != 0 && check.exit_code != 100 {
-        return Err(ProviderError::CommandFailed {
-            program: "rustup check".to_string(),
-            exit_code: check.exit_code,
-            stderr: check.stderr,
-        });
-    }
-    Ok(assemble(&parse_toolchains(&list.stdout), &check.stdout))
 }
 
 /// `rustup update`: every toolchain, and rustup itself. Asks nothing.
@@ -162,5 +146,17 @@ mod tests {
             .with("rustup check", CHECK, 100);
         let (pkgs, ups) = scan(&runner).expect("100 is an answer");
         assert_eq!((pkgs.len(), ups.len()), (2, 2));
+    }
+
+    #[test]
+    fn missing_update_query_keeps_inventory() {
+        let runner = crate::providers::test_support::MockRunner::new().with(
+            "rustup toolchain list",
+            LIST,
+            0,
+        );
+        assert!(
+            matches!(scan(&runner),Err(ProviderError::Incomplete{packages,..}) if !packages.is_empty())
+        );
     }
 }

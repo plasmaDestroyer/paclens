@@ -2543,6 +2543,10 @@ YYYY-MM-DD | no --noconfirm for pacman
 2026-12-21 | List failed or unchecked overlap sources in text and JSON.
            | Keep partial matches visible and withhold a clean verdict.
 
+2026-12-21 | Cache schema 24 records inventory and ownership failures apart
+           | from update checks. Keep known copies on partial -Qo output.
+           | An update-only error still affects status, never overlap coverage.
+
 ```
 
 ---
