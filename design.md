@@ -2526,6 +2526,8 @@ YYYY-MM-DD | no --noconfirm for pacman
 
 2026-12-21 | Separate app confidence filtering from duplicate command results.
 
+2026-12-21 | Show winner and copy count before opening command detail.
+
 ```
 
 ---

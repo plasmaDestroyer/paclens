@@ -1301,10 +1301,23 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .split(inner);
 
+    let commands = overlaps.is_empty();
     let header = Row::new(vec![
         Cell::from("NAME"),
-        Cell::from("NATIVE"),
-        Cell::from("FLATPAK"),
+        Cell::from(if commands {
+            "RUNS FIRST"
+        } else if app.scan().shadows.is_empty() {
+            "NATIVE"
+        } else {
+            "NATIVE / RUNS"
+        }),
+        Cell::from(if commands {
+            "COPIES"
+        } else if app.scan().shadows.is_empty() {
+            "FLATPAK"
+        } else {
+            "FLATPAK / #"
+        }),
         Cell::from("CONFIDENCE"),
         Cell::from("MATCHED VIA"),
     ])
@@ -1333,8 +1346,13 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
         .chain(app.scan().shadows.iter().map(|shadow| {
             Row::new(vec![
                 Cell::from(shadow.bin.clone()),
-                Cell::from(""),
-                Cell::from(""),
+                Cell::from(match (shadow.runs(), &shadow.runs_dir) {
+                    (Some(c), _) => c.source.as_str(),
+                    (None, Some(_)) => "external",
+                    (None, None) => "none on PATH",
+                })
+                .style(theme.accent),
+                Cell::from(shadow.copies.len().to_string()),
                 Cell::from(confidence_span(crate::model::Confidence::Confirmed, theme)),
                 Cell::from("PATH"),
             ])
@@ -5447,6 +5465,15 @@ mod tests {
                 })
                 .to_vec(),
         });
+        let mut only = scan_with(vec![]);
+        only.shadows = s.shadows.clone();
+        let mut view = App::new(only, Theme::none(), AppOptions::test());
+        view.open_overlaps();
+        let text = render(&view, 80, 24);
+        assert!(
+            text.contains("RUNS FIRST") && text.contains("COPIES") && text.contains("external"),
+            "{text}"
+        );
         let mut many = s.clone();
         many.shadows = vec![s.shadows[0].clone(); 73];
         let dash = render(&App::new(many, Theme::none(), AppOptions::test()), 80, 24);
