@@ -166,16 +166,21 @@ pub fn binary_on_path(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// A regular file with at least one execute bit set.
+/// A regular file executable by this caller.
 ///
 /// The mode check is not pedantry: detection decides which AUR helper paclens
 /// will hand a plan to, so a non-executable file named `paru` sitting on
 /// `PATH` must not answer that question. `is_file()` alone would say yes.
 pub(crate) fn is_executable(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: name remains a live NUL-terminated path for the call.
+    path.is_file()
+        && unsafe {
+            libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0
+        }
 }
 
 /// Test-only helpers shared by the provider submodule tests.

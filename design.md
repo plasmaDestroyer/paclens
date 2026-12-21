@@ -2511,6 +2511,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | Count installed refs per kind and scope, overlaps per app and scope,
            | and pending IDs once. Conflicting versions remain unknown.
 
+2026-12-21 | Check executable access with effective credentials. Reject old
+           | status caches. Keep timer units manual until both release paths
+           | can install them together without triggering publication.
+
 ```
 
 ---

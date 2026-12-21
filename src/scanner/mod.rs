@@ -1689,8 +1689,12 @@ mod tests {
                 "du -sb /home/t/.var/app/org.gnome.Calculator",
                 "1024\t/home/t/.var/app/org.gnome.Calculator\n",
                 0,
+            )
+            .with(
+                "du -sb /home/t/.var/app/md.obsidian.Obsidian",
+                "555 /partial",
+                1,
             );
-        // md.obsidian.Obsidian has no mock → du "fails" → no profile dir.
         let scan = assemble(
             &runner,
             &Config::default(),

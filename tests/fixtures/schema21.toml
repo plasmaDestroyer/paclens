@@ -1,0 +1,50 @@
+schema_version = 21
+scanned_at = "2026-12-20T18:51:45.631507960Z"
+pacfiles = []
+stale_processes = []
+news = []
+shadows = []
+
+[[sources]]
+id = "pipx"
+kind = "Pipx"
+available = true
+last_scanned = "2026-12-20T18:51:45.631507960Z"
+accurate_updates = true
+
+[[packages]]
+name = "cowsay"
+version = "5.0"
+source_id = "pipx"
+install_reason = "Explicit"
+description = "pipx venv: Python 3.14.10"
+depends_on = []
+required_by = []
+optional_deps = []
+provides = ["cowsay"]
+runtime = false
+foreign = false
+signed = false
+
+[[updates]]
+package_name = "cowsay"
+current_version = "5.0"
+available_version = "6.1"
+source_id = "pipx"
+
+[cache_sizes]
+
+[flatpak_profile_sizes]
+
+[profile_dir_sizes]
+
+[aur_helper]
+detected = "paru"
+
+[kernel]
+release = "7.3.9-zen1-1-zen"
+modules_present = true
+
+[repo_arch]
+accepted = []
+served = []

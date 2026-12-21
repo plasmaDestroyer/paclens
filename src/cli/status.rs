@@ -191,7 +191,8 @@ pub fn check(filter: &SourceFilter) -> std::process::ExitCode {
     let mut scan = scanner::cache::Cache::locate()
         .and_then(|c| c.read())
         .ok()
-        .flatten();
+        .flatten()
+        .filter(|s| s.schema_version == crate::model::SCHEMA_VERSION);
     // No cache, nothing to check the ids against: the answer is `?` anyway.
     if let Some(scan) = scan.as_mut()
         && let Err(err) = filter.narrow(scan)

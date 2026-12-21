@@ -622,7 +622,25 @@ fn one_cache_follows_reader_path_and_cwd() {
     scan["shadows"] = toml::Value::try_from(serde_json::json!([{"bin":"sample","copies":copies}]))
         .expect("shadows");
     std::fs::write(&file, toml::to_string(&scan).expect("toml")).expect("save");
-    for (path, winner) in [("./bin:other", "bin"), ("other:bin", "other"), (":bin", "")] {
+    use std::os::unix::fs::PermissionsExt;
+    let blocked = home.join("blocked");
+    std::fs::create_dir(&blocked).expect("dir");
+    let sample = blocked.join("sample");
+    std::fs::write(&sample, "").expect("file");
+    std::fs::set_permissions(&sample, std::fs::Permissions::from_mode(0o001)).expect("mode");
+    // Root can execute with any execute bit set.
+    let first = if std::fs::metadata(&sample).expect("stat").uid() == 0 {
+        "blocked"
+    } else {
+        "bin"
+    };
+    use std::os::unix::fs::MetadataExt;
+    for (path, winner) in [
+        ("blocked:bin", first),
+        ("./bin:other", "bin"),
+        ("other:bin", "other"),
+        (":bin", ""),
+    ] {
         let out = isolated(&home)
             .env("PATH", path)
             .args(["status", "--format", "json"])
@@ -651,6 +669,7 @@ fn timer_and_interactive_checks_trace_only_queries_and_publish_complete_scans() 
         .lines()
         .find_map(|l| l.strip_prefix("Environment=CHECKUPDATES_DB=%t/"))
         .expect("runtime database");
+    assert_eq!(db, "paclens-checkupdates");
     let home = sandbox("timer-race");
     assert!(isolated(&home).args(["status", "--check"]).status().is_ok());
     let bin = home.join("bin");
@@ -713,5 +732,20 @@ fi
         updates[0]["package_name"].as_str(),
         Some("timer" | "cli")
     ));
+    std::fs::remove_dir_all(home).expect("cleanup");
+}
+
+#[test]
+fn check_rejects_schema_21_with_pending_update() {
+    let home = sandbox("schema-21");
+    let dir = home.join("cache/paclens");
+    std::fs::create_dir_all(&dir).expect("cache");
+    let data = include_str!("fixtures/schema21.toml");
+    let scan: toml::Value = toml::from_str(data).expect("valid old scan");
+    assert_eq!(scan["updates"].as_array().expect("updates").len(), 1);
+    std::fs::write(dir.join("scan.toml"), data).expect("write");
+    let out = run(&home, &["status", "--check"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.stdout, b"?\n");
     std::fs::remove_dir_all(home).expect("cleanup");
 }
