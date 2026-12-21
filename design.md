@@ -2562,6 +2562,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | dashboard plan. Show the refresh interval. Quote complex arguments
            | alike in the preview, console and log so sh -c stays one argument.
 
+2026-12-21 | Use Bash ANSI-C quoting for displayed arguments with controls.
+           | The dashboard drops literal newlines. Count the visible escapes
+           | before enabling u. Keep the original argv for execution.
+
 ```
 
 ---
