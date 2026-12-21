@@ -107,7 +107,12 @@ pub fn detect_overlaps(
         .filter(|p| p.source_id == crate::model::SourceId::flatpak() && !p.runtime)
         .filter(|app| {
             !ignored(&app.name)
-                && seen.insert((&app.name, app.scope.map(crate::model::FlatpakScope::label)))
+                && seen.insert((
+                    &app.name,
+                    app.installation
+                        .as_deref()
+                        .or_else(|| app.scope.map(crate::model::FlatpakScope::label)),
+                ))
         })
         .filter_map(|app| {
             let (pacman_pkg, method, confidence) = match_app(app, &native, &map)?;
@@ -115,7 +120,34 @@ pub fn detect_overlaps(
                 return None;
             }
             let profile_size = scan.flatpak_profile_sizes.get(&app.name).copied();
-            Some(candidate(app, pacman_pkg, method, confidence, profile_size))
+            let mut row = candidate(app, pacman_pkg, method, confidence, profile_size);
+            if let Some(name) = &app.installation
+                && scan.packages.iter().any(|p| {
+                    !p.runtime
+                        && p.source_id == app.source_id
+                        && p.name == app.name
+                        && p.installation != app.installation
+                })
+            {
+                row.display_name.push_str(&format!(" ({name})"));
+            }
+            let target = row.flatpak_app.as_mut()?;
+            for other in scan.packages.iter().filter(|p| {
+                !p.runtime
+                    && p.source_id == app.source_id
+                    && p.name == app.name
+                    && p.installation == app.installation
+                    && p.scope == app.scope
+            }) {
+                if other.flatpak_ref != app.flatpak_ref {
+                    target.flatpak_ref = None;
+                }
+                if other.version != app.version {
+                    target.version = "unknown".into();
+                    row.tradeoff.flatpak_version = None;
+                }
+            }
+            Some(row)
         })
         .collect();
     out.sort_by(|a, b| a.display_name.cmp(&b.display_name));
@@ -210,6 +242,8 @@ fn candidate(
 
 fn package_ref(p: &Package) -> PackageRef {
     PackageRef {
+        installation: p.installation.clone(),
+        flatpak_ref: p.flatpak_ref.clone(),
         scope: p.scope,
         name: p.name.clone(),
         version: p.version.clone(),
@@ -226,6 +260,7 @@ mod tests {
 
     fn pacman_pkg(name: &str, reason: InstallReason) -> Package {
         Package {
+            installation: None,
             flatpak_ref: None,
             repo_version: None,
             scope: None,
@@ -248,6 +283,7 @@ mod tests {
 
     fn flatpak_app(id: &str, display: Option<&str>) -> Package {
         Package {
+            installation: None,
             flatpak_ref: None,
             repo_version: None,
             scope: None,
@@ -512,9 +548,12 @@ mod tests {
         a.flatpak_ref = Some("org.mozilla.firefox/x86_64/stable".into());
         let mut b = a.clone();
         b.flatpak_ref = Some("org.mozilla.firefox/x86_64/beta".into());
-        assert_eq!(
-            detect(vec![pacman_pkg("firefox", InstallReason::Explicit), a, b]).len(),
-            1
-        );
+        b.version = "beta".into();
+        let rows = detect(vec![pacman_pkg("firefox", InstallReason::Explicit), a, b]);
+        assert_eq!(rows.len(), 1);
+        let app = rows[0].flatpak_app.as_ref().unwrap();
+        assert_eq!(app.version, "unknown");
+        assert!(app.flatpak_ref.is_none());
+        assert!(rows[0].tradeoff.flatpak_version.is_none());
     }
 }

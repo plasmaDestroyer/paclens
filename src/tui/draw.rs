@@ -1474,7 +1474,9 @@ fn render_tradeoff_pane(
         row(
             "version",
             t.native_version.clone().unwrap_or_default(),
-            t.flatpak_version.clone().unwrap_or_default(),
+            t.flatpak_version
+                .clone()
+                .unwrap_or_else(|| "unknown".into()),
         ),
         row(
             "updates",
@@ -2479,7 +2481,10 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
             // of em dashes; it carries the installation instead — the thing
             // that used to be a source of its own (design §13).
             let reason = match (p.scope, p.install_reason) {
-                (Some(scope), _) => Span::styled(scope.label(), theme.primary),
+                (Some(scope), _) => Span::styled(
+                    p.installation.as_deref().unwrap_or(scope.label()),
+                    theme.primary,
+                ),
                 (None, crate::model::InstallReason::Explicit) => {
                     Span::styled("explicit", theme.primary)
                 }
@@ -2655,7 +2660,13 @@ fn render_why_pane(frame: &mut Frame, area: Rect, app: &App, borders: Borders) {
         if let Some(scope) = p.scope {
             lines.push(Line::from(vec![
                 Span::styled(format!("{:10}", "where"), theme.dim),
-                Span::styled(format!("{} installation", scope.label()), theme.primary),
+                Span::styled(
+                    format!(
+                        "{} installation",
+                        p.installation.as_deref().unwrap_or(scope.label())
+                    ),
+                    theme.primary,
+                ),
             ]));
         }
         lines.push(Line::default());
@@ -2892,6 +2903,7 @@ mod tests {
 
     fn pkg(name: &str, source: SourceId) -> Package {
         Package {
+            installation: None,
             flatpak_ref: None,
             repo_version: None,
             scope: None,

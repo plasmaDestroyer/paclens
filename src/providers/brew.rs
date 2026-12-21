@@ -61,6 +61,7 @@ fn package(name: &str, version: &str) -> Package {
         foreign: false,
         signed: false,
         packager: None,
+        installation: None,
         flatpak_ref: None,
         repo_version: None,
     }

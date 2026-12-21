@@ -57,7 +57,7 @@ impl FlatpakProvider<'_> {
             (
                 &p.name,
                 p.runtime,
-                p.scope.map(FlatpakScope::label),
+                p.installation.as_deref(),
                 p.flatpak_ref.as_deref().unwrap_or(&p.version),
             )
         }
@@ -159,6 +159,8 @@ fn parse_list(stdout: &str, runtime: bool) -> Vec<Package> {
                 .map(|r| r.to_string());
             let size_bytes = parse_flatpak_size(cols.next().unwrap_or_default().trim());
             Some(Package {
+                installation: (!installation.trim().is_empty())
+                    .then(|| installation.trim().to_owned()),
                 flatpak_ref: cols
                     .next()
                     .map(str::trim)
@@ -410,6 +412,15 @@ mod tests {
             update_command(FlatpakScope::System),
             vec!["flatpak", "update", "--system", "--noninteractive"]
         );
+    }
+    #[test]
+    fn named_system_installations_keep_each_ref() {
+        let refs = include_str!("../../tests/fixtures/flatpak/gl_refs.txt");
+        let data = refs.replace("user", "work") + &refs.replace("user", "test");
+        let runner = runner_with_lists("", &data);
+        let pkgs = FlatpakProvider::new(&runner).scan_installed().unwrap();
+        assert_eq!(pkgs.len(), 8);
+        assert_eq!(pkgs[0].installation.as_deref(), Some("test"));
     }
     #[test]
     fn same_version_keeps_four_distinct_gl_refs() {

@@ -2643,6 +2643,7 @@ mod tests {
 
     fn flatpak_pkg(name: &str, version: &str, scope: SourceId) -> Package {
         Package {
+            installation: None,
             flatpak_ref: None,
             repo_version: None,
             scope: None,

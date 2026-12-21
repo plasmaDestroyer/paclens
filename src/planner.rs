@@ -332,18 +332,30 @@ pub fn plan_removal(report: &MigrationReport, candidate: &OverlapCandidate) -> O
         // (no -y).
         Direction::ToNative => {
             let app = candidate.flatpak_app.as_ref()?;
-            // A flatpak with no recorded scope is a scan that predates the
-            // field; user scope is the safe read — it is the unprivileged one.
-            let scope = app.scope.unwrap_or(FlatpakScope::User);
+            let scope = app.scope?;
+            let flag = match (scope, app.installation.as_deref()?) {
+                (FlatpakScope::User, "user") | (FlatpakScope::System, "system") => {
+                    scope.flag().to_owned()
+                }
+                (FlatpakScope::System, name) if !name.is_empty() && name != "user" => {
+                    format!("--installation={name}")
+                }
+                _ => return None,
+            };
+            let reference = app.flatpak_ref.as_deref()?;
+            let mut parts = reference.split('/');
+            if parts.next() != Some(app.name.as_str())
+                || parts.next()?.is_empty()
+                || parts.next()?.is_empty()
+                || parts.next().is_some()
+            {
+                return None;
+            }
+            let target = format!("app/{reference}");
             (
                 app.source_id.clone(),
-                vec![app.name.clone()],
-                vec![
-                    "flatpak".to_string(),
-                    "uninstall".to_string(),
-                    scope.flag().to_string(),
-                    app.name.clone(),
-                ],
+                vec![target.clone()],
+                vec!["flatpak".into(), "uninstall".into(), flag, target],
                 scope.needs_privilege(),
             )
         }
@@ -435,6 +447,7 @@ mod tests {
 
     fn flatpak_pkg(name: &str, scope: FlatpakScope) -> crate::model::Package {
         crate::model::Package {
+            installation: None,
             flatpak_ref: None,
             repo_version: None,
             name: name.to_string(),
@@ -748,13 +761,17 @@ mod tests {
         OverlapCandidate {
             display_name: "Firefox".to_string(),
             native_package: Some(PackageRef {
+                installation: None,
+                flatpak_ref: None,
                 scope: None,
                 name: "firefox".to_string(),
                 version: "141.0-1".to_string(),
                 source_id: SourceId::pacman(),
             }),
             flatpak_app: Some(PackageRef {
-                scope: None,
+                installation: Some("user".into()),
+                flatpak_ref: Some("org.mozilla.firefox/x86_64/stable".into()),
+                scope: Some(FlatpakScope::User),
                 name: "org.mozilla.firefox".to_string(),
                 version: "141.0".to_string(),
                 source_id: SourceId::flatpak(),
@@ -976,7 +993,12 @@ mod tests {
         assert_eq!(step.source_id, SourceId::flatpak());
         assert_eq!(
             step.command,
-            vec!["flatpak", "uninstall", "--user", "org.mozilla.firefox"]
+            vec![
+                "flatpak",
+                "uninstall",
+                "--user",
+                "app/org.mozilla.firefox/x86_64/stable"
+            ]
         );
         assert!(!step.privileged);
     }
@@ -986,12 +1008,24 @@ mod tests {
         // The scope flag follows the package, not the source id — there is
         // one flatpak id and it cannot answer this.
         let mut c = candidate();
-        c.flatpak_app.as_mut().expect("app").scope = Some(FlatpakScope::System);
+        let app = c.flatpak_app.as_mut().unwrap();
+        app.scope = Some(FlatpakScope::System);
+        app.installation = Some("system".into());
         let r = report(Direction::ToNative, Vec::new());
         let plan = plan_removal(&r, &c).expect("plan");
         assert!(plan.requires_sudo());
         assert!(plan.steps[0].privileged);
         assert_eq!(plan.steps[0].command[2], "--system");
+        c.flatpak_app.as_mut().unwrap().installation = Some("office".into());
+        assert_eq!(
+            plan_removal(&r, &c).unwrap().steps[0].command[2],
+            "--installation=office"
+        );
+        c.flatpak_app.as_mut().unwrap().installation = None;
+        assert!(plan_removal(&r, &c).is_none());
+        c = candidate();
+        c.flatpak_app.as_mut().unwrap().flatpak_ref = None;
+        assert!(plan_removal(&r, &c).is_none());
     }
 
     #[test]

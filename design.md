@@ -2515,6 +2515,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | status caches. Keep timer units manual until both release paths
            | can install them together without triggering publication.
 
+2026-12-21 | Flatpak schema 23 stores installation names. Group branches per
+           | installation, mark conflicting versions unknown, and offer removal
+           | only for one exact app ref. Reject ambiguous CLI selections.
+
 ```
 
 ---

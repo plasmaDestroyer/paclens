@@ -34,6 +34,9 @@ pub struct Package {
     /// Full ID/architecture/branch, independent of the display version.
     #[serde(default)]
     pub flatpak_ref: Option<String>,
+    /// Exact installation reported by Flatpak, including named system roots.
+    #[serde(default)]
+    pub installation: Option<String>,
     /// Which flatpak installation this lives in — `None` for anything that is
     /// not a flatpak. Scope rides on the package because flatpak is one
     /// source: one tool updates both installations (design §13, 2026-09-07).

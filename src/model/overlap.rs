@@ -19,6 +19,8 @@ pub struct OverlapCandidate {
 /// Lightweight reference to a package without cloning all data.
 #[derive(serde::Serialize)]
 pub struct PackageRef {
+    pub installation: Option<String>,
+    pub flatpak_ref: Option<String>,
     pub name: String,
     pub version: String,
     pub source_id: SourceId,

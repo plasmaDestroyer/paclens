@@ -271,6 +271,7 @@ mod tests {
             foreign: false,
             signed: false,
             packager: None,
+            installation: None,
             flatpak_ref: None,
             repo_version: None,
         };

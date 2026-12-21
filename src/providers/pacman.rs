@@ -177,6 +177,7 @@ fn parse_record(lines: &[&str]) -> Option<Package> {
         .filter(|d| !d.is_empty() && d != "None");
 
     Some(Package {
+        installation: None,
         flatpak_ref: None,
         repo_version: None,
         // pacman has no scopes; the field belongs to flatpak.

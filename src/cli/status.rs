@@ -480,6 +480,7 @@ mod tests {
 
     fn pkg(name: &str, source: SourceId) -> Package {
         Package {
+            installation: None,
             flatpak_ref: None,
             repo_version: None,
             scope: None,

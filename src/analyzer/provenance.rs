@@ -59,6 +59,7 @@ mod tests {
 
     fn pkg(name: &str, foreign: bool, signed: bool, packager: Option<&str>) -> Package {
         Package {
+            installation: None,
             flatpak_ref: None,
             repo_version: None,
             scope: None,

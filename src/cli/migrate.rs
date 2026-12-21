@@ -46,7 +46,7 @@ pub fn run(
             );
         }
         anyhow::bail!(
-            "no overlap matches `{name}` — detected: {}",
+            "no unique overlap matches `{name}` — detected: {}",
             overlaps
                 .iter()
                 .map(|o| o.display_name.as_str())
@@ -203,7 +203,7 @@ fn render_rollback(report: &MigrationReport, backup_dir: &Path, s: &Styles) -> S
 /// Match by display name, native package name, or Flatpak app id.
 fn find<'a>(overlaps: &'a [OverlapCandidate], name: &str) -> Option<&'a OverlapCandidate> {
     let n = name.to_lowercase();
-    overlaps.iter().find(|o| {
+    let mut matches = overlaps.iter().filter(|o| {
         o.display_name.to_lowercase() == n
             || o.native_package
                 .as_ref()
@@ -211,7 +211,9 @@ fn find<'a>(overlaps: &'a [OverlapCandidate], name: &str) -> Option<&'a OverlapC
             || o.flatpak_app
                 .as_ref()
                 .is_some_and(|p| p.name.to_lowercase() == n)
-    })
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 /// The report. Under `--run` the execution plan follows with the exact,
@@ -314,13 +316,7 @@ fn removal_hint(direction: Direction, candidate: &OverlapCandidate) -> String {
                 "only then consider removing the native package (run `paclens why {name}` first)"
             )
         }
-        Direction::ToNative => {
-            let id = candidate
-                .flatpak_app
-                .as_ref()
-                .map_or("<app-id>", |p| p.name.as_str());
-            format!("only then consider `flatpak uninstall {id}`")
-        }
+        Direction::ToNative => "check the Flatpak installation and branch before removal".into(),
     }
 }
 
@@ -350,12 +346,16 @@ mod tests {
         OverlapCandidate {
             display_name: "Firefox".to_string(),
             native_package: Some(PackageRef {
+                installation: None,
+                flatpak_ref: None,
                 scope: None,
                 name: "firefox".to_string(),
                 version: "141.0-1".to_string(),
                 source_id: SourceId::pacman(),
             }),
             flatpak_app: Some(PackageRef {
+                installation: None,
+                flatpak_ref: None,
                 scope: None,
                 name: "org.mozilla.firefox".to_string(),
                 version: "141.0".to_string(),
@@ -475,10 +475,7 @@ mod tests {
             text.contains("cp -aT ~/.var/app/org.videolan.VLC/config/vlc ~/.config/vlc"),
             "{text}"
         );
-        assert!(
-            text.contains("flatpak uninstall org.mozilla.firefox"),
-            "{text}"
-        );
+        assert!(!text.contains("flatpak uninstall"), "{text}");
     }
 
     #[test]
@@ -572,5 +569,6 @@ mod tests {
         assert!(find(&overlaps, "Firefox").is_some());
         assert!(find(&overlaps, "org.mozilla.firefox").is_some());
         assert!(find(&overlaps, "chromium").is_none());
+        assert!(find(&[candidate(), candidate()], "firefox").is_none());
     }
 }

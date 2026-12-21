@@ -908,7 +908,7 @@ impl App {
                 label: match (&p.flatpak_ref, p.scope) {
                     (Some(r), Some(scope)) => format!(
                         "{} {}  {}",
-                        scope.label(),
+                        p.installation.as_deref().unwrap_or(scope.label()),
                         r.rsplit('/').next().unwrap_or("?"),
                         p.name
                     ),
@@ -918,7 +918,8 @@ impl App {
                 detail: format!(
                     "{} {}   Inclusive estimate: {}",
                     match (&p.flatpak_ref, p.scope) {
-                        (Some(r), Some(scope)) => format!("{} {r}", scope.label()),
+                        (Some(r), Some(scope)) =>
+                            format!("{} {r}", p.installation.as_deref().unwrap_or(scope.label())),
                         _ => p.name.clone(),
                     },
                     p.version,
@@ -1913,6 +1914,7 @@ mod tests {
 
     fn pkg(name: &str, source: SourceId) -> Package {
         Package {
+            installation: None,
             flatpak_ref: None,
             repo_version: None,
             scope: None,

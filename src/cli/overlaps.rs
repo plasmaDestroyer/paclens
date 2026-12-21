@@ -214,6 +214,7 @@ mod tests {
                 },
             ],
             packages: vec![Package {
+                installation: None,
                 flatpak_ref: None,
                 repo_version: None,
                 scope: None,
@@ -254,12 +255,16 @@ mod tests {
         OverlapCandidate {
             display_name: "Firefox".to_string(),
             native_package: Some(PackageRef {
+                installation: None,
+                flatpak_ref: None,
                 scope: None,
                 name: "firefox".to_string(),
                 version: "128.0-1".to_string(),
                 source_id: SourceId::pacman(),
             }),
             flatpak_app: Some(PackageRef {
+                installation: None,
+                flatpak_ref: None,
                 scope: None,
                 name: "org.mozilla.firefox".to_string(),
                 version: "128.0".to_string(),
@@ -302,6 +307,13 @@ mod tests {
         assert_eq!(json["overlaps"][1]["confidence"], "unknown");
     }
 
+    #[test]
+    fn conflicting_versions_render_unknown() {
+        let mut o = overlap(Confidence::Confirmed, MatchMethod::KnownMap);
+        o.flatpak_app.as_mut().unwrap().version = "unknown".into();
+        o.tradeoff.flatpak_version = None;
+        assert!(render_one(&o, &scan(), &plain()).contains("org.mozilla.firefox unknown"));
+    }
     #[test]
     fn renders_the_spec_shape_with_confidence_inline() {
         let overlaps = vec![overlap(Confidence::Confirmed, MatchMethod::KnownMap)];
