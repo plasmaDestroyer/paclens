@@ -2537,6 +2537,9 @@ YYYY-MM-DD | no --noconfirm for pacman
 2026-12-21 | Count app overlaps separately. Verify target before removal.
            | Fit help at 76 columns. Empty storage offers only Back.
 
+2026-12-21 | Scanned plans address each Flatpak installation by name. CLI
+           | update keeps PATH-only detection and states its two default targets.
+
 ```
 
 ---

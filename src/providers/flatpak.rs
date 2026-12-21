@@ -19,11 +19,15 @@ const UPDATE_COLUMNS: &str = "--columns=application,version";
 /// suppresses Flatpak's own prompts; paclens gates on its own confirm first.
 /// User scope needs no sudo; system scope does (the executor adds it).
 /// Pure — building the command never runs anything.
-pub fn update_command(scope: FlatpakScope) -> Vec<String> {
+pub fn update_command(installation: &str) -> Vec<String> {
     vec![
         FLATPAK_BIN.to_string(),
         "update".to_string(),
-        scope.flag().to_string(),
+        match installation {
+            "user" => FlatpakScope::User.flag().to_owned(),
+            "system" => FlatpakScope::System.flag().to_owned(),
+            name => format!("--installation={name}"),
+        },
         "--noninteractive".to_string(),
     ]
 }
@@ -405,11 +409,11 @@ mod tests {
     #[test]
     fn update_command_is_scoped_and_noninteractive() {
         assert_eq!(
-            update_command(FlatpakScope::User),
+            update_command("user"),
             vec!["flatpak", "update", "--user", "--noninteractive"]
         );
         assert_eq!(
-            update_command(FlatpakScope::System),
+            update_command("system"),
             vec!["flatpak", "update", "--system", "--noninteractive"]
         );
     }

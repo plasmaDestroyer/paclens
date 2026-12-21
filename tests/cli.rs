@@ -275,7 +275,9 @@ fn the_filter_reaches_the_plan_the_status_table_and_check() {
     let home = sandbox("filter-faked");
     let text = |out: std::process::Output| String::from_utf8_lossy(&out.stdout).into_owned();
 
-    let all = text(run_faked(&home, &["update", "--dry-run"]));
+    let preview = run_faked(&home, &["update", "--dry-run"]);
+    assert!(String::from_utf8_lossy(&preview.stderr).contains("user and default system only"));
+    let all = text(preview);
     assert!(
         all.contains("pacman -Syu") && all.contains("flatpak update"),
         "{all}"

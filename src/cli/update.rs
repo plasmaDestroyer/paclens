@@ -41,6 +41,19 @@ pub fn run(
     filter.check(&known)?;
     let plan = planner::plan_full_upgrade(&scan, |id| filter.allows(id));
 
+    if plan
+        .steps
+        .iter()
+        .any(|step| step.source_id == crate::model::SourceId::flatpak())
+    {
+        eprintln!(
+            "{}",
+            styles.dim(
+                "Flatpak: user and default system only. Use the dashboard for named installations."
+            )
+        );
+    }
+
     // Typing `update` is the decision: no plan and no [Y/n] of paclens's
     // own. pacman and the helper show what they will change and ask for
     // themselves (design §13, 2026-10-06). `--dry-run` still shows it all.

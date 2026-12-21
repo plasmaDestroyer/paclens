@@ -56,7 +56,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
         // A source with no known updates still gets its command: the tool
         // checks for itself, and says "nothing to do" faster than a scan.
         // Most sources are one step. Flatpak is one source updated by one
-        // tool, but its two installations are two commands with different
+        // tool, but separate installations need separate commands with different
         // privilege — so a source contributes a *list* of steps (design §13,
         // 2026-09-07).
         let built: Vec<Built> = match &source.kind {
@@ -110,64 +110,48 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                 targets,
                 label: source.id.to_string(),
             }],
-            // One tool, two installations, two commands with different
-            // privilege. Which scope an update belongs to is the installed
-            // package's answer — `flatpak remote-ls` does not say, and the
-            // same app id can legitimately be installed in both, in which
-            // case both steps are right.
-            //
-            // `flatpak update` takes no package names: the command updates a
-            // whole installation, so `targets` here is what the plan *shows*
-            // and the scope is what it *does*. An update whose package the
-            // scan cannot place falls to user scope, the unprivileged half —
-            // it must not vanish from a plan the dashboard already counted.
+            // remote-ls reports IDs only. Include every installation holding
+            // an ID, once per installation even when several branches match.
             SourceKind::Flatpak => {
-                let scope_of = |name: &String| {
-                    let scopes: Vec<FlatpakScope> = scan
-                        .packages
-                        .iter()
-                        .filter(|p| &p.name == name && p.source_id == source.id)
-                        .filter_map(|p| p.scope)
-                        .collect();
-                    if scopes.is_empty() {
-                        vec![FlatpakScope::User]
-                    } else {
-                        scopes
+                let mut roots =
+                    std::collections::BTreeMap::<&str, std::collections::HashSet<&str>>::new();
+                if source.last_scanned.is_none() || source.scan_error.is_some() {
+                    roots.entry("user").or_default();
+                    roots.entry("system").or_default();
+                }
+                for p in scan.packages.iter().filter(|p| p.source_id == source.id) {
+                    if let Some(scope) = p.scope {
+                        let root = p
+                            .installation
+                            .as_deref()
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or(scope.label());
+                        roots.entry(root).or_default().insert(&p.name);
                     }
-                };
-                [FlatpakScope::User, FlatpakScope::System]
+                }
+                // Preserve the unprivileged fallback for unplaced updates.
+                for name in &targets {
+                    if !roots.values().any(|ids| ids.contains(name.as_str())) {
+                        roots.entry("user").or_default().insert(name);
+                    }
+                }
+                let mut steps: Vec<_> = roots
                     .into_iter()
-                    .filter_map(|scope| {
-                        let scoped: Vec<String> = targets
+                    .map(|(root, ids)| Built {
+                        command: flatpak::update_command(root),
+                        privileged: root != "user",
+                        interactive: false,
+                        pacman_db: false,
+                        targets: targets
                             .iter()
-                            .filter(|name| scope_of(name).contains(&scope))
+                            .filter(|name| ids.contains(name.as_str()))
                             .cloned()
-                            .collect();
-                        // Unchecked, both installations get a command: which
-                        // one holds an out-of-date app is exactly what was not
-                        // looked up. Once a scan has listed flatpak, a scope
-                        // with nothing installed has nothing to update — and
-                        // the system half would ask for root to do nothing.
-                        let listed = source.last_scanned.is_some() && source.scan_error.is_none();
-                        let occupied = scan
-                            .packages
-                            .iter()
-                            .any(|p| p.source_id == source.id && p.scope == Some(scope));
-                        (!scoped.is_empty() || !listed || occupied).then(|| {
-                            Built {
-                                command: flatpak::update_command(scope),
-                                privileged: scope.needs_privilege(),
-                                // `--noninteractive` is in the command itself:
-                                // flatpak answers its own prompts, so nothing
-                                // is lost by taking its output away.
-                                interactive: false,
-                                pacman_db: false,
-                                targets: scoped,
-                                label: format!("{} · {}", source.id, scope.label()),
-                            }
-                        })
+                            .collect(),
+                        label: format!("{} · {root}", source.id),
                     })
-                    .collect()
+                    .collect();
+                steps.sort_by_key(|step| step.privileged);
+                steps
             }
             // A simple-source row: unprivileged, and it asks nothing.
             // Every other kind is a row of the simple-source table.
@@ -652,6 +636,32 @@ mod tests {
         assert!(!plan.requires_sudo());
     }
 
+    #[test]
+    fn named_flatpak_updates_target_each_installation_once() {
+        let mut s = scan();
+        let mut app = flatpak_pkg("org.office.App", FlatpakScope::System);
+        app.installation = Some("office".into());
+        s.packages.push(app.clone());
+        app.flatpak_ref = Some("org.office.App/x86_64/beta".into());
+        s.packages.push(app);
+        s.updates.push(upd("org.office.App", SourceId::flatpak()));
+        let plan = plan_full_upgrade(&s, |id| id == &SourceId::flatpak());
+        assert_eq!(plan.steps.len(), 2);
+        let step = &plan.steps[1];
+        assert_eq!(
+            step.command,
+            [
+                "flatpak",
+                "update",
+                "--installation=office",
+                "--noninteractive"
+            ]
+        );
+        assert!(step.privileged);
+        assert_eq!(step.targets, ["org.office.App"]);
+        assert_eq!(step.label, "flatpak · office");
+        assert_eq!(plan.steps[0].targets, ["org.gimp.GIMP"]);
+    }
     #[test]
     fn flatpak_system_with_updates_requires_sudo() {
         // One source, two installations: the scope comes from the installed
