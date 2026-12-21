@@ -55,6 +55,29 @@ fn visible_overlaps(overlaps: &[OverlapCandidate], min: MinConfidence) -> Vec<&O
         .collect()
 }
 
+// A failed provider can leave useful partial rows. Keep those rows but
+// never report a clean scan when evidence for apps or commands is missing.
+fn incomplete_sources(scan: &ScanResult) -> Vec<&str> {
+    use crate::model::SourceKind;
+    scan.sources
+        .iter()
+        .filter(|source| {
+            matches!(
+                source.kind,
+                SourceKind::Pacman
+                    | SourceKind::Aur
+                    | SourceKind::Flatpak
+                    | SourceKind::Cargo
+                    | SourceKind::Rustup
+                    | SourceKind::Brew
+                    | SourceKind::GoBin
+                    | SourceKind::Uv
+            ) && (source.scan_error.is_some() || source.unchecked())
+        })
+        .map(|source| source.id.as_str())
+        .collect()
+}
+
 fn render_json(
     overlaps: &[OverlapCandidate],
     scan: &ScanResult,
@@ -64,12 +87,14 @@ fn render_json(
     struct Payload<'a> {
         overlaps: Vec<&'a OverlapCandidate>,
         shadows: &'a [crate::analyzer::shadows::Shadow],
+        incomplete_sources: Vec<&'a str>,
     }
     output::json(
         "overlaps",
         &Payload {
             overlaps: visible_overlaps(overlaps, min),
             shadows: &scan.shadows,
+            incomplete_sources: incomplete_sources(scan),
         },
     )
 }
@@ -83,7 +108,17 @@ fn render_overlaps(
     let shown = visible_overlaps(overlaps, min);
 
     let mut out = String::new();
-    let headline = if shown.is_empty() {
+    let missing = incomplete_sources(scan);
+    if !missing.is_empty() {
+        out.push_str(&s.warned(&format!(
+            "overlap check incomplete ({}) - see paclens status",
+            missing.join(", ")
+        )));
+        out.push('\n');
+    }
+    let headline = if shown.is_empty() && !missing.is_empty() {
+        s.dim("no app matches to show from partial results")
+    } else if shown.is_empty() {
         if !overlaps.is_empty() {
             s.dim("no app overlaps meet the confidence filter")
         } else if !scan.shadows.is_empty() {
@@ -206,7 +241,7 @@ mod tests {
                     id: SourceId::pacman(),
                     kind: crate::model::SourceKind::Pacman,
                     available: true,
-                    last_scanned: None,
+                    last_scanned: Some(Utc::now()),
                     accurate_updates: true,
                     scan_error: None,
                 },
@@ -214,7 +249,7 @@ mod tests {
                     id: SourceId::aur(),
                     kind: crate::model::SourceKind::Aur,
                     available: true,
-                    last_scanned: None,
+                    last_scanned: Some(Utc::now()),
                     accurate_updates: true,
                     scan_error: None,
                 },
@@ -222,7 +257,7 @@ mod tests {
                     id: SourceId::flatpak(),
                     kind: crate::model::SourceKind::Flatpak,
                     available: true,
-                    last_scanned: None,
+                    last_scanned: Some(Utc::now()),
                     accurate_updates: true,
                     scan_error: None,
                 },
@@ -363,6 +398,28 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("no overlaps detected"));
+    }
+    #[test]
+    fn failed_or_unchecked_inventory_cannot_report_clean_overlaps() {
+        let mut data = scan();
+        data.sources[0].scan_error = Some("inventory failed".into());
+        data.sources[2].last_scanned = None;
+        let text = render_overlaps(&[], &data, MinConfidence::Inferred, &plain());
+        assert!(
+            text.contains("overlap check incomplete (pacman, flatpak)")
+                && !text.contains("no overlaps detected"),
+            "{text}"
+        );
+        let rows = [overlap(Confidence::Confirmed, MatchMethod::KnownMap)];
+        let partial = render_overlaps(&rows, &data, MinConfidence::Inferred, &plain());
+        assert!(partial.contains("incomplete") && partial.contains("Firefox"));
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&rows, &data, MinConfidence::Inferred).unwrap())
+                .unwrap();
+        assert_eq!(
+            json["incomplete_sources"],
+            serde_json::json!(["pacman", "flatpak"])
+        );
     }
     #[test]
     fn empty_report_is_a_green_no() {
