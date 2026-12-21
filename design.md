@@ -2554,6 +2554,10 @@ YYYY-MM-DD | no --noconfirm for pacman
 2026-12-21 | Check pacman -Qo stdout and C-locale stderr against each path.
            | Its exit status counts unowned paths. Missing answers still warn.
 
+2026-12-21 | Show every update step in execution order. Drop p paging.
+           | When commands cannot fit, withhold execution until resize or deselection.
+           | Pass the displayed plan to u and reject a changed plan or terminal size.
+
 ```
 
 ---

@@ -27,11 +27,12 @@ const SIDE_PANE_MIN_WIDTH: u16 = 90;
 /// report, and the width beyond that reads better as table.
 const PANE_MAX_WIDTH: u16 = 64;
 
-pub fn draw(frame: &mut Frame, app: &App) {
+/// Only a completely visible dashboard returns a plan for the update key.
+pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         render_too_small(frame, area, &app.theme);
-        return;
+        return None;
     }
     // No cold-start splash: the scan reports its detected sources before it
     // counts anything, so the first frame is a dashboard with rows in it
@@ -40,14 +41,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
     // update flow — the console and log viewer draw on top of it).
     if let Some(view) = app.exec().filter(|_| !app.exec_hidden()) {
         draw_exec(frame, area, app, view);
-        return;
+        return None;
     }
     if let Some(view) = app.log_view() {
         draw_log(frame, area, app, view);
-        return;
+        return None;
     }
+    let mut displayed = None;
     match app.screen() {
-        Screen::Dashboard => draw_dashboard(frame, area, app),
+        Screen::Dashboard => displayed = draw_dashboard(frame, area, app),
         Screen::Packages => draw_packages(frame, area, app),
         Screen::Overlaps => draw_overlaps(frame, area, app),
         Screen::Storage => draw_storage(frame, area, app),
@@ -56,7 +58,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     if app.is_help_open() {
         draw_help(frame, area, app);
+        return None;
     }
+    displayed
 }
 
 /// Every key, by screen — what the one-line footers have no room for.
@@ -76,7 +80,6 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "dashboard",
         &[
             ("u", "run or reopen update"),
-            ("p", "next Flatpak plan page"),
             ("esc", "hide a running update"),
             ("space", "toggle a source"),
             ("h/l", "switch pane"),
@@ -336,7 +339,7 @@ fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::Lo
 /// The linutil-style quadrant dashboard (chosen with the user): sources +
 /// system panes on the left, pending updates + keys on the right. Below a
 /// comfortable size it falls back to the flat single-table layout.
-fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model::ActionPlan> {
     let theme = &app.theme;
     let block = panel(theme, " paclens ");
     let inner = block.inner(area);
@@ -365,10 +368,10 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     let plan = app.update_plan();
-    let inner = draw_flatpak_commands(frame, inner, app, &plan);
+    let (inner, complete) = draw_commands(frame, inner, app, &plan);
     if inner.width < 56 || inner.height < 14 {
         draw_dashboard_flat(frame, inner, app);
-        return;
+        return complete.then_some(plan);
     }
 
     // One footer row of key hints; `?` has the rest.
@@ -402,29 +405,25 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
 
     render_system_pane(frame, left[1], app, &plan);
     render_updates_pane(frame, cols[1], app);
+    complete.then_some(plan)
 }
 
-/// One source can expand into multiple privileged installations. Keep their
-/// argv visible even when the cursor is on another source. Reserve at most
-/// three command lines so a long list cannot push the dashboard off screen.
-fn draw_flatpak_commands(
+/// Reserve six rows for the source selector and key hints. Never let an
+/// overflow, including wrapped shell commands, become a partial preview.
+fn draw_commands(
     frame: &mut Frame,
     area: Rect,
     app: &App,
     plan: &crate::model::ActionPlan,
-) -> Rect {
+) -> (Rect, bool) {
     use crate::executor::{effective_command, skip_reason};
     use unicode_width::UnicodeWidthChar;
     if !app.scan_settled() {
-        return area;
+        return (area, false);
     }
     let tool = app.privilege_tool();
     let mut lines = Vec::new();
-    for step in plan
-        .steps
-        .iter()
-        .filter(|step| step.source_id == crate::model::SourceId::flatpak())
-    {
+    for step in &plan.steps {
         let skipped = skip_reason(step, tool).is_some();
         let (prefix, style) = if skipped {
             ("skip (no privilege tool) ", app.theme.error)
@@ -448,22 +447,19 @@ fn draw_flatpak_commands(
         lines.push(Line::styled(line, style));
     }
     if lines.is_empty() {
-        return area;
+        return (area, true);
     }
-    let pages = lines.len().div_ceil(3);
-    let page = app.plan_page % pages;
-    let mut visible: Vec<_> = lines.into_iter().skip(page * 3).take(3).collect();
-    if pages > 1 {
-        visible.push(Line::styled(
-            format!("p next Flatpak plan page  {}/{pages}", page + 1),
-            app.theme.title,
-        ));
+    let complete = lines.len() <= usize::from(area.height.saturating_sub(6));
+    if !complete {
+        lines = vec![Line::styled(
+            "u blocked: enlarge or deselect sources",
+            app.theme.error,
+        )];
     }
     let [body, preview] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(visible.len() as u16)])
-            .areas(area);
-    frame.render_widget(Paragraph::new(visible), preview);
-    body
+        Layout::vertical([Constraint::Min(1), Constraint::Length(lines.len() as u16)]).areas(area);
+    frame.render_widget(Paragraph::new(lines), preview);
+    (body, complete)
 }
 
 /// The pre-quadrant layout, kept for small terminals.
@@ -3105,7 +3101,11 @@ mod tests {
     fn render(app: &App, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|frame| draw(frame, app)).unwrap();
+        terminal
+            .draw(|frame| {
+                let _ = draw(frame, app);
+            })
+            .unwrap();
         flatten(terminal.backend().buffer())
     }
 
@@ -3638,13 +3638,54 @@ mod tests {
             render(&app, 80, 24)
                 .contains("skip (no privilege tool) flatpak update --installation=office")
         );
-        let mut extra = scan.packages.last().unwrap().clone();
-        extra.installation = Some("work".into());
-        scan.packages.push(extra);
-        let mut app = App::new(scan, Theme::none(), AppOptions::test());
-        assert!(render(&app, 80, 24).contains("p next Flatpak plan page  1/2"));
-        app.plan_page = 1;
-        assert!(render(&app, 80, 24).contains("sudo flatpak update --installation=work"));
+        for name in ["work", "games"] {
+            let mut extra = scan.packages.last().unwrap().clone();
+            extra.installation = Some(name.into());
+            scan.packages.push(extra);
+        }
+        for (id, kind) in [
+            (SourceId::cargo(), SourceKind::Cargo),
+            (SourceId::uv(), SourceKind::Uv),
+            (SourceId::brew(), SourceKind::Brew),
+            (SourceId::rustup(), SourceKind::Rustup),
+            (SourceId::pipx(), SourceKind::Pipx),
+            (SourceId::gobin(), SourceKind::GoBin),
+        ] {
+            scan.sources.push(Source {
+                id,
+                kind,
+                ..scan.sources[0].clone()
+            });
+        }
+        let app = App::new(scan, Theme::none(), AppOptions::test());
+        let snapshot = |w, h| {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut shown = None;
+            term.draw(|f| shown = draw(f, &app)).unwrap();
+            (shown, flatten(term.backend().buffer()))
+        };
+        let (shown, text) = snapshot(80, 24);
+        let plan = shown.expect("all commands fit");
+        assert_eq!(plan, app.update_plan());
+        assert_eq!(plan.steps.len(), 12);
+        // The ASCII panel leaves 76 columns between its padded borders.
+        // Compare every row, including continuations, in execution order.
+        let mut rows = text.lines().rev().skip(1);
+        for step in plan.steps.iter().rev() {
+            let command = crate::executor::effective_command(step, app.privilege_tool()).join(" ");
+            let label = if step.privileged { "root" } else { "user" };
+            let line = format!("{label}  {command}");
+            for chunk in line.as_bytes().chunks(76).rev() {
+                let row = rows.next().unwrap();
+                assert_eq!(
+                    row[2..78].trim_end(),
+                    std::str::from_utf8(chunk).unwrap().trim_end(),
+                    "{text}"
+                );
+            }
+        }
+        let (shown, text) = snapshot(80, 12);
+        assert!(shown.is_none() && text.contains("u blocked"), "{text}");
     }
     #[test]
     fn system_pane_shows_what_u_will_run() {
@@ -3874,7 +3915,11 @@ mod tests {
         // an up-to-date one does not.
         let backend = TestBackend::new(120, 16);
         let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal.draw(|frame| draw(frame, &app)).expect("draw");
+        terminal
+            .draw(|frame| {
+                draw(frame, &app);
+            })
+            .expect("draw");
         let buf = terminal.backend().buffer().clone();
         let accent = Theme::dark().accent.fg;
         let rows: Vec<String> = (0..buf.area.height)
@@ -3930,7 +3975,11 @@ mod tests {
 
         let backend = TestBackend::new(120, 16);
         let mut terminal = Terminal::new(backend).expect("terminal");
-        terminal.draw(|frame| draw(frame, &app)).expect("draw");
+        terminal
+            .draw(|frame| {
+                draw(frame, &app);
+            })
+            .expect("draw");
         let buf = terminal.backend().buffer().clone();
         let style_of = |needle: &str| {
             for y in 0..buf.area.height {

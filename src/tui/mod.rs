@@ -116,9 +116,11 @@ fn run_loop(
         if let Ok(size) = terminal.size() {
             app.set_pkg_viewport(draw::pkg_body_rows(size.height));
         }
-        terminal
-            .draw(|frame| draw::draw(frame, app))
-            .context("failed to draw the terminal frame")?;
+        let mut displayed = None;
+        let area = terminal
+            .draw(|frame| displayed = draw::draw(frame, app))
+            .context("failed to draw the terminal frame")?
+            .area;
 
         // A lock that appeared, went, or whose holder exited: "wait for it"
         // must not outlive the pacman that held it (#5).
@@ -300,13 +302,25 @@ fn run_loop(
                 Some(id) => app.set_flash(format!("still counting {id}…")),
                 None => {}
             },
-            Action::NextPlanPage => app.plan_page = app.plan_page.wrapping_add(1),
             Action::Execute if app.exec_hidden() => app.show_exec(),
             Action::Execute => {
                 // u runs directly — the plan view is the confirmation
                 // (user decision 2026-07-08); pacman/sudo prompt for
                 // themselves inside the pty console.
-                let plan = app.update_plan();
+                // A scan can finish between rendering and key dispatch. Only
+                // hand the executor the exact plan drawn on this frame.
+                let Some(plan) = displayed else {
+                    app.set_flash(if app.scan_settled() {
+                        "show the full plan before updating"
+                    } else {
+                        "still checking for updates — the plan is not complete yet"
+                    });
+                    continue;
+                };
+                if terminal.size().ok() != Some(area.as_size()) || plan != app.update_plan() {
+                    app.set_flash("plan or size changed - review before updating");
+                    continue;
+                }
                 let tool = app.privilege_tool();
                 app.set_db_lock(scanner::probe_db_lock());
                 if !app.scan_settled() {
@@ -327,10 +341,7 @@ fn run_loop(
                     // Before pacman fails on it with a terse error (#5).
                     app.set_flash(why);
                 } else {
-                    let (rows, cols) = terminal
-                        .size()
-                        .map(|s| draw::exec_pty_size(s.width, s.height))
-                        .unwrap_or((24, 80));
+                    let (rows, cols) = draw::exec_pty_size(area.width, area.height);
                     app.start_exec(rows, cols, app::ExecKind::Update);
                     exec_session = Some(exec::start(
                         plan,
