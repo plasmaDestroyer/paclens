@@ -99,13 +99,8 @@ fn find_shadows(
     pacman_present: bool,
 ) -> Vec<crate::analyzer::shadows::Shadow> {
     use crate::analyzer::shadows::{BinDir, cellar_formula, find, parse_owners};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    // An executable a shell would run: following links, a file with an
-    // execute bit. A broken link or a directory is nothing.
-    let exec = |d: &Path, b: &str| {
-        std::fs::metadata(d.join(b))
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
+    use std::os::unix::fs::MetadataExt;
+    let exec = executable_in;
     let real = |d: PathBuf| std::fs::canonicalize(&d).unwrap_or(d);
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let under = |p: &str| home.map(|h| h.join(p));
@@ -208,6 +203,10 @@ fn find_shadows(
         Vec::new()
     };
     find(&dirs, &owned, &reader_path(), exec)
+}
+
+fn executable_in(dir: &Path, bin: &str) -> bool {
+    !bin.contains('/') && crate::providers::is_executable(&dir.join(bin))
 }
 
 fn reader_path() -> Vec<PathBuf> {
@@ -448,9 +447,7 @@ pub fn load_cached(
         match cache::staleness(&scan, cache.path(), config, config_path) {
             None => {
                 tracing::info!("using cached scan");
-                crate::analyzer::shadows::resolve(&mut scan.shadows, &reader_path(), |dir, bin| {
-                    !bin.contains('/') && crate::providers::is_executable(&dir.join(bin))
-                });
+                crate::analyzer::shadows::resolve(&mut scan.shadows, &reader_path(), executable_in);
                 return Ok(Some(scan));
             }
             Some(reason) => tracing::info!(reason, "cache stale; re-scanning"),

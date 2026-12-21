@@ -2532,6 +2532,8 @@ YYYY-MM-DD | no --noconfirm for pacman
 
 2026-12-21 | Show storage position and the current Enter action.
 
+2026-12-21 | Use effective access for both scan paths, including copy discovery.
+
 ```
 
 ---

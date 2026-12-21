@@ -749,3 +749,47 @@ fn check_rejects_schema_21_with_pending_update() {
     assert_eq!(out.stdout, b"?\n");
     std::fs::remove_dir_all(home).expect("cleanup");
 }
+
+#[test]
+fn fresh_and_cached_path_skip_owner_blocked_executable() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let home = sandbox("fresh-access");
+    let cargo = home.join(".cargo/bin");
+    let brew = home.join("brew/bin");
+    let blocked = home.join("blocked");
+    for dir in [&cargo, &brew, &blocked, &home.join("brew/Cellar/tool")] {
+        std::fs::create_dir_all(dir).expect("fixture dir");
+    }
+    symlink("/bin/true", cargo.join("rustup")).expect("rustup");
+    symlink("rustup", cargo.join("rg")).expect("proxy");
+    symlink("/bin/true", home.join("brew/Cellar/tool/rg")).expect("formula");
+    symlink("../Cellar/tool/rg", brew.join("rg")).expect("brew");
+    let file = blocked.join("rg");
+    std::fs::write(&file, "").expect("file");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o001)).expect("mode");
+    let expected = if file.metadata().expect("stat").uid() == 0 {
+        &blocked
+    } else {
+        &cargo
+    };
+    for fresh in [true, false] {
+        let mut cmd = isolated(&home);
+        cmd.env(
+            "PATH",
+            std::env::join_paths([&blocked, &cargo, &brew]).expect("path"),
+        )
+        .env("HOMEBREW_PREFIX", home.join("brew"))
+        .args(["status", "--format", "json"]);
+        if fresh {
+            cmd.arg("--refresh");
+        }
+        let out = cmd.output().expect("status");
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert_eq!(
+            j["shadows"][0]["runs_dir"],
+            expected.to_string_lossy().as_ref(),
+            "fresh={fresh}: {j}"
+        );
+    }
+    std::fs::remove_dir_all(home).expect("cleanup");
+}
