@@ -300,9 +300,10 @@ fn run_loop(
                 Some(id) => app.set_flash(format!("still counting {id}…")),
                 None => {}
             },
+            Action::NextPlanPage => app.plan_page = app.plan_page.wrapping_add(1),
             Action::Execute if app.exec_hidden() => app.show_exec(),
             Action::Execute => {
-                // Enter runs directly — the plan view is the confirmation
+                // u runs directly — the plan view is the confirmation
                 // (user decision 2026-07-08); pacman/sudo prompt for
                 // themselves inside the pty console.
                 let plan = app.update_plan();

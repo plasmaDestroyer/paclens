@@ -194,6 +194,7 @@ pub struct StorageRow {
 }
 
 pub struct App {
+    pub(super) plan_page: usize,
     pub(super) storage: Vec<StorageRow>,
     pub(super) storage_cursor: usize,
     pub(super) storage_detail: bool,
@@ -432,6 +433,7 @@ impl App {
             orphans,
             storage: vec![],
             storage_cursor: 0,
+            plan_page: 0,
             storage_detail: false,
             cleanup_cursor: 0,
             history_cursor: 0,
@@ -546,6 +548,7 @@ impl App {
     }
 
     pub fn replace_scan(&mut self, scan: ScanResult) {
+        self.plan_page = 0;
         self.history.take();
         self.graph = DepGraph::build(&scan);
         self.orphans = self.graph.orphans_ignoring(&scan, &self.opts.orphan_ignore);
@@ -1188,6 +1191,7 @@ impl App {
             return;
         }
         let now = !self.is_enabled(&id);
+        self.plan_page = 0;
         self.enabled.insert(id, now);
     }
 

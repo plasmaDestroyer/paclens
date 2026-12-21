@@ -2547,6 +2547,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | from update checks. Keep known copies on partial -Qo output.
            | An update-only error still affects status, never overlap coverage.
 
+2026-12-21 | Show exact Flatpak argv and privilege on the dashboard. Use p
+           | to cycle additional lines after three, preserving room for alerts.
+           | A missing privilege tool marks affected steps skipped. Only u runs.
+
 ```
 
 ---

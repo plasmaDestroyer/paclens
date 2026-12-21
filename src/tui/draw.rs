@@ -76,6 +76,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "dashboard",
         &[
             ("u", "run or reopen update"),
+            ("p", "next Flatpak plan page"),
             ("esc", "hide a running update"),
             ("space", "toggle a source"),
             ("h/l", "switch pane"),
@@ -363,6 +364,8 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(Paragraph::new(Line::from(Span::styled(hint, style))), rect);
     }
 
+    let plan = app.update_plan();
+    let inner = draw_flatpak_commands(frame, inner, app, &plan);
     if inner.width < 56 || inner.height < 14 {
         draw_dashboard_flat(frame, inner, app);
         return;
@@ -397,8 +400,70 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(sources_pane, left[0]);
     render_table(frame, sources_inner, app);
 
-    render_system_pane(frame, left[1], app);
+    render_system_pane(frame, left[1], app, &plan);
     render_updates_pane(frame, cols[1], app);
+}
+
+/// One source can expand into multiple privileged installations. Keep their
+/// argv visible even when the cursor is on another source. Reserve at most
+/// three command lines so a long list cannot push the dashboard off screen.
+fn draw_flatpak_commands(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    plan: &crate::model::ActionPlan,
+) -> Rect {
+    use crate::executor::{effective_command, skip_reason};
+    use unicode_width::UnicodeWidthChar;
+    if !app.scan_settled() {
+        return area;
+    }
+    let tool = app.privilege_tool();
+    let mut lines = Vec::new();
+    for step in plan
+        .steps
+        .iter()
+        .filter(|step| step.source_id == crate::model::SourceId::flatpak())
+    {
+        let skipped = skip_reason(step, tool).is_some();
+        let (prefix, style) = if skipped {
+            ("skip (no privilege tool) ", app.theme.error)
+        } else if step.privileged {
+            ("root  ", app.theme.accent)
+        } else {
+            ("user  ", app.theme.primary)
+        };
+        let command = effective_command(step, tool).join(" ");
+        let mut line = prefix.to_owned();
+        let mut used = prefix.len();
+        for ch in command.chars() {
+            let width = ch.width().unwrap_or(0);
+            if used + width > area.width as usize {
+                lines.push(Line::styled(std::mem::take(&mut line), style));
+                used = 0;
+            }
+            line.push(ch);
+            used += width;
+        }
+        lines.push(Line::styled(line, style));
+    }
+    if lines.is_empty() {
+        return area;
+    }
+    let pages = lines.len().div_ceil(3);
+    let page = app.plan_page % pages;
+    let mut visible: Vec<_> = lines.into_iter().skip(page * 3).take(3).collect();
+    if pages > 1 {
+        visible.push(Line::styled(
+            format!("p next Flatpak plan page  {}/{pages}", page + 1),
+            app.theme.title,
+        ));
+    }
+    let [body, preview] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(visible.len() as u16)])
+            .areas(area);
+    frame.render_widget(Paragraph::new(visible), preview);
+    body
 }
 
 /// The pre-quadrant layout, kept for small terminals.
@@ -582,7 +647,7 @@ fn mirror_value(label: String, host: &str, room: usize) -> String {
 
 /// System pane: cache size, orphans, overlaps, scan age — the analyzer's
 /// dashboard debut (design §13 "dashboard enrichment").
-fn render_system_pane(frame: &mut Frame, area: Rect, app: &App) {
+fn render_system_pane(frame: &mut Frame, area: Rect, app: &App, plan: &crate::model::ActionPlan) {
     let theme = &app.theme;
     let pane = subpane(theme, " attention ");
     let inner = pane.inner(area);
@@ -597,12 +662,11 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App) {
     };
     // What `u` will run right now (P1: what will happen is visible before
     // the key is pressed). Mid-scan it is unknown, not empty (design §3).
-    let plan = app.update_plan();
     let plan_line = if !app.scan_settled() {
         kv("plan", "still checking".into(), theme.dim)
     } else if plan.is_empty() {
         kv("plan", "nothing to run".into(), theme.dim)
-    } else if app.db_lock().blocks(&plan) {
+    } else if app.db_lock().blocks(plan) {
         // `u` will refuse; the border says why (#5).
         kv("plan", "blocked by pacman db".into(), theme.error)
     } else {
@@ -3534,6 +3598,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn dashboard_previews_every_flatpak_installation_before_update() {
+        use crate::model::FlatpakScope;
+        let mut scan = scan_with(vec![]);
+        for root in ["user", "system", "office"] {
+            let mut p = pkg("org.test", SourceId::flatpak());
+            p.scope = Some(if root == "user" {
+                FlatpakScope::User
+            } else {
+                FlatpakScope::System
+            });
+            p.installation = Some(root.into());
+            scan.packages.push(p);
+        }
+        let mut app = App::new(scan.clone(), Theme::none(), AppOptions::test());
+        let text = render(&app, 80, 24);
+        for line in [
+            "user  flatpak update --user --noninteractive",
+            "root  sudo flatpak update --system --noninteractive",
+            "root  sudo flatpak update --installation=office --noninteractive",
+            "u update",
+            "pending updates",
+        ] {
+            assert!(text.contains(line), "{line}: {text}");
+        }
+        app.on_next();
+        app.toggle_selected();
+        assert!(!render(&app, 80, 24).contains("flatpak update"));
+        let app = App::new(
+            scan.clone(),
+            Theme::none(),
+            AppOptions {
+                privilege_tool: None,
+                ..AppOptions::test()
+            },
+        );
+        assert!(
+            render(&app, 80, 24)
+                .contains("skip (no privilege tool) flatpak update --installation=office")
+        );
+        let mut extra = scan.packages.last().unwrap().clone();
+        extra.installation = Some("work".into());
+        scan.packages.push(extra);
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        assert!(render(&app, 80, 24).contains("p next Flatpak plan page  1/2"));
+        app.plan_page = 1;
+        assert!(render(&app, 80, 24).contains("sudo flatpak update --installation=work"));
+    }
     #[test]
     fn system_pane_shows_what_u_will_run() {
         let mut scan = scan_with(vec![

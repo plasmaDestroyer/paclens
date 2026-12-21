@@ -20,6 +20,7 @@ pub enum Action {
     /// Dashboard → run the plan in the pty console (the dashboard IS the
     /// plan view; pacman/sudo ask their own questions in the console).
     Execute,
+    NextPlanPage,
     /// Update screen / dashboard → open the newest update log inline.
     OpenLog,
     /// Dashboard → focus the sources pane (←/h).
@@ -113,6 +114,7 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Right | KeyCode::Char('l') => Action::FocusRight,
         KeyCode::Char(' ') => Action::Toggle,
         KeyCode::Char('r') => Action::Refresh,
+        KeyCode::Char('p') => Action::NextPlanPage,
         KeyCode::Char('u') | KeyCode::Char('U') => Action::Execute,
         KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I') => Action::OpenPackages,
         KeyCode::Char('o') | KeyCode::Char('O') => Action::OpenOverlaps,
@@ -337,6 +339,10 @@ mod tests {
         assert_eq!(
             map_dashboard_key(plain(KeyCode::Char('r'))),
             Action::Refresh
+        );
+        assert_eq!(
+            map_dashboard_key(plain(KeyCode::Char('p'))),
+            Action::NextPlanPage
         );
         // The dashboard owns the update flow: space toggles, `u` runs.
         assert_eq!(map_dashboard_key(plain(KeyCode::Char(' '))), Action::Toggle);
