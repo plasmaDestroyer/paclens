@@ -20,6 +20,7 @@ use crate::tui::theme::Theme;
 pub struct AppOptions {
     /// `config.why.max_depth`.
     pub why_depth: u32,
+    pub sudo_interval: Option<std::time::Duration>,
     /// The privilege tool detected at startup (design §11), if any.
     pub privilege_tool: Option<&'static str>,
     /// `config.overlap.ignore`, for the dashboard's overlap count.
@@ -39,6 +40,7 @@ pub struct AppOptions {
 impl AppOptions {
     pub fn from_config(config: &Config, privilege_tool: Option<&'static str>) -> Self {
         AppOptions {
+            sudo_interval: config.update.loop_interval(),
             why_depth: config.why.max_depth,
             privilege_tool,
             overlap_ignore: config.overlap.ignore.clone(),
@@ -53,6 +55,7 @@ impl AppOptions {
     #[cfg(test)]
     pub fn test() -> Self {
         AppOptions {
+            sudo_interval: None,
             why_depth: 20,
             privilege_tool: Some("sudo"),
             overlap_ignore: Vec::new(),
@@ -1095,6 +1098,10 @@ impl App {
     /// `paclens update` runs (P5).
     pub fn update_plan(&self) -> ActionPlan {
         planner::plan_full_upgrade(&self.scan, |id| self.is_enabled(id))
+    }
+
+    pub fn sudo_interval(&self) -> Option<std::time::Duration> {
+        self.opts.sudo_interval
     }
 
     pub fn privilege_tool(&self) -> Option<&'static str> {

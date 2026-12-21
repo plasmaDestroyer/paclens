@@ -2558,6 +2558,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | When commands cannot fit, withhold execution until resize or deselection.
            | Pass the displayed plan to u and reject a changed plan or terminal size.
 
+2026-12-21 | Count sudo validation and optional timestamp refresh in the
+           | dashboard plan. Show the refresh interval. Quote complex arguments
+           | alike in the preview, console and log so sh -c stays one argument.
+
 ```
 
 ---

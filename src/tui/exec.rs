@@ -131,7 +131,11 @@ fn run_session(
             }
             None => {
                 let argv = executor::effective_command(step, tool);
-                log.line(&format!("{}: running {}", step.label, argv.join(" ")));
+                log.line(&format!(
+                    "{}: running {}",
+                    step.label,
+                    display_command(&argv)
+                ));
                 runnable.push((i, argv, step.pacman_db));
             }
         }
@@ -234,6 +238,28 @@ fn sh_quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }
 
+pub(super) const PRIME: &str = "sudo -v";
+pub(super) const REFRESH: &str = "sudo -n -v";
+
+/// Keep simple words readable. Use the script's quoting for everything
+/// else, including empty arguments and whole sh -c scripts.
+pub(super) fn display_command(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| {
+            if !arg.is_empty()
+                && arg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_./-+:,@%=".contains(&b))
+            {
+                arg.clone()
+            } else {
+                sh_quote(arg)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The shell script for one run: optionally one `sudo -v` (and a keepalive
 /// loop that dies with the script), then each step behind a `::` header,
 /// appending `<index> <exit code>` to `status_file` as it finishes. A step on
@@ -254,19 +280,19 @@ fn session_script(
     );
     if prime {
         // No password, no run: a cancelled or failed prompt ends it here.
-        script.push_str("sudo -v || exit 1\n");
+        script.push_str(&format!("{PRIME} || exit 1\n"));
         if let Some(every) = keepalive {
             script.push_str(&format!(
                 // Not on INT: that would replace the trap above, and Ctrl-C
                 // would carry on to the next step.
-                "(while sleep {}; do sudo -n -v 2>/dev/null; done) & ka=$!\ntrap 'kill $ka 2>/dev/null' EXIT\ntrap 'exit 143' TERM\n",
+                "(while sleep {}; do {REFRESH} 2>/dev/null; done) & ka=$!\ntrap 'kill $ka 2>/dev/null' EXIT\ntrap 'exit 143' TERM\n",
                 every.as_secs().max(1)
             ));
         }
     }
     for (i, argv, pacman_db) in steps {
         let cmd: Vec<String> = argv.iter().map(|a| sh_quote(a)).collect();
-        let shown = sh_quote(&argv.join(" "));
+        let shown = sh_quote(&display_command(argv));
         let run = format!(
             "printf '\\033[1m:: %s\\033[0m\\n' {shown}\ncur={i}\n{}\nrc=$?\necho \"{i} $rc\" >> {file}\ncur=\n",
             cmd.join(" ")
@@ -457,6 +483,20 @@ mod tests {
     }
 
     #[test]
+    fn displayed_command_preserves_argument_boundaries() {
+        let args = ["printf", "%s", "it's two words", "", "$HOME"].map(String::from);
+        let shown = display_command(&args);
+        assert_eq!(shown, r"printf %s 'it'\''s two words' '' '$HOME'");
+        let script = session_script(
+            &[(0, args.to_vec(), false)],
+            false,
+            None,
+            std::path::Path::new("/tmp/s"),
+        );
+        assert!(script.contains(&sh_quote(&shown)));
+    }
+
+    #[test]
     fn statuses_parse_and_garbage_is_skipped() {
         assert_eq!(
             parse_statuses("0 0\n1 2\nnope\n2 held\n3 x\n"),
@@ -493,6 +533,7 @@ mod tests {
             Some(std::time::Duration::from_secs(60)),
             std::path::Path::new("/tmp/s"),
         );
+        assert!(script.contains("while sleep 60; do sudo -n -v"));
         assert_eq!(
             script.matches(" INT").count(),
             1,

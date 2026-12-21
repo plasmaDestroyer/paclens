@@ -416,6 +416,7 @@ fn draw_commands(
     app: &App,
     plan: &crate::model::ActionPlan,
 ) -> (Rect, bool) {
+    use super::exec::{PRIME, REFRESH, display_command};
     use crate::executor::{effective_command, skip_reason};
     use unicode_width::UnicodeWidthChar;
     if !app.scan_settled() {
@@ -423,16 +424,7 @@ fn draw_commands(
     }
     let tool = app.privilege_tool();
     let mut lines = Vec::new();
-    for step in &plan.steps {
-        let skipped = skip_reason(step, tool).is_some();
-        let (prefix, style) = if skipped {
-            ("skip (no privilege tool) ", app.theme.error)
-        } else if step.privileged {
-            ("root  ", app.theme.accent)
-        } else {
-            ("user  ", app.theme.primary)
-        };
-        let command = effective_command(step, tool).join(" ");
+    let mut push = |prefix: &str, style, command: &str| {
         let mut line = prefix.to_owned();
         let mut used = prefix.len();
         for ch in command.chars() {
@@ -445,6 +437,25 @@ fn draw_commands(
             used += width;
         }
         lines.push(Line::styled(line, style));
+    };
+    if crate::executor::sudo::worth_priming(plan, tool) {
+        let mut auth = format!("{PRIME} (authenticate)");
+        if let Some(interval) = app.sudo_interval() {
+            auth.push_str(&format!("  {REFRESH} every {}s", interval.as_secs()));
+        }
+        push("root  ", app.theme.accent, &auth);
+    }
+    for step in &plan.steps {
+        let skipped = skip_reason(step, tool).is_some();
+        let (prefix, style) = if skipped {
+            ("skip (no privilege tool) ", app.theme.error)
+        } else if step.privileged {
+            ("root  ", app.theme.accent)
+        } else {
+            ("user  ", app.theme.primary)
+        };
+        let command = display_command(&effective_command(step, tool));
+        push(prefix, style, &command);
     }
     if lines.is_empty() {
         return (area, true);
@@ -3615,6 +3626,7 @@ mod tests {
         let mut app = App::new(scan.clone(), Theme::none(), AppOptions::test());
         let text = render(&app, 80, 24);
         for line in [
+            "root  sudo -v (authenticate)",
             "user  flatpak update --user --noninteractive",
             "root  sudo flatpak update --system --noninteractive",
             "root  sudo flatpak update --installation=office --noninteractive",
@@ -3623,6 +3635,7 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
+        assert!(!text.contains("sudo -n -v"));
         app.on_next();
         app.toggle_selected();
         assert!(!render(&app, 80, 24).contains("flatpak update"));
@@ -3638,6 +3651,7 @@ mod tests {
             render(&app, 80, 24)
                 .contains("skip (no privilege tool) flatpak update --installation=office")
         );
+        assert!(!render(&app, 80, 24).contains("sudo -v"));
         for name in ["work", "games"] {
             let mut extra = scan.packages.last().unwrap().clone();
             extra.installation = Some(name.into());
@@ -3657,7 +3671,14 @@ mod tests {
                 ..scan.sources[0].clone()
             });
         }
-        let app = App::new(scan, Theme::none(), AppOptions::test());
+        let mut config = crate::config::Config::default();
+        config.update.sudo_loop = true;
+        config.update.sudo_loop_interval = 90;
+        let app = App::new(
+            scan,
+            Theme::none(),
+            AppOptions::from_config(&config, Some("sudo")),
+        );
         let snapshot = |w, h| {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let mut shown = None;
@@ -3672,7 +3693,10 @@ mod tests {
         // Compare every row, including continuations, in execution order.
         let mut rows = text.lines().rev().skip(1);
         for step in plan.steps.iter().rev() {
-            let command = crate::executor::effective_command(step, app.privilege_tool()).join(" ");
+            let command = crate::tui::exec::display_command(&crate::executor::effective_command(
+                step,
+                app.privilege_tool(),
+            ));
             let label = if step.privileged { "root" } else { "user" };
             let line = format!("{label}  {command}");
             for chunk in line.as_bytes().chunks(76).rev() {
@@ -3684,7 +3708,12 @@ mod tests {
                 );
             }
         }
-        let (shown, text) = snapshot(80, 12);
+        assert_eq!(
+            rows.next().unwrap()[2..78].trim_end(),
+            "root  sudo -v (authenticate)  sudo -n -v every 90s"
+        );
+        assert!(text.contains("sh -c 'd=$(go env GOBIN)"));
+        let (shown, text) = snapshot(80, 23);
         assert!(shown.is_none() && text.contains("u blocked"), "{text}");
     }
     #[test]
