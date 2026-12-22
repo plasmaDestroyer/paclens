@@ -250,6 +250,8 @@ fn run_loop(
             title.restore(&mut std::io::stdout());
         }
 
+        app.check_prompt(std::time::Instant::now());
+
         // Wait for a key with a timeout so the spinner keeps animating.
         let tick = TICK;
         if !event::poll(tick).context("failed to poll for terminal events")? {
@@ -483,6 +485,7 @@ fn run_loop(
             Action::FocusRight => app.focus_right(),
             Action::ExecKey(key) => {
                 if let (Some(session), Some(bytes)) = (&exec_session, input::encode_key(key)) {
+                    app.manual_input();
                     session.forward(bytes);
                 }
             }

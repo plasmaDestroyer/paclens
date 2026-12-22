@@ -2614,6 +2614,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-22 | Show manual prompt hints, defer automatic answers (#27)
+           | A downloader can write a convincing table before pacman asks.
+           | A queued answer can reach a different reader. The shared PTY
+           | proves neither identity nor delivery. Keep every question and
+           | pager manual, even with a complete table. A quiet screen drives
+           | hints only. Notifications remain scoped to background scans.
+
 ```
 
 ---

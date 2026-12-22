@@ -172,7 +172,9 @@ pub fn exec_pty_size(width: u16, height: u16) -> (u16, u16) {
 fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::ExecView) {
     let theme = &app.theme;
     let running = view.done.is_none();
-    let title = if running {
+    let title = if let Some(reason) = view.waiting {
+        format!(" waiting for you: {reason} ")
+    } else if running {
         format!(" paclens · updating {} ", app.spinner())
     } else {
         " paclens · update finished ".to_string()
@@ -358,7 +360,11 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     // The note in the error colour, a flash in the accent: a refused `u`
     // repeats the sentence, and the colour change shows the key landed.
     let lock_note = app.db_lock().explain(app.privilege_tool());
-    let border = match app.flash() {
+    let waiting = app
+        .exec()
+        .and_then(|v| v.waiting)
+        .map(|why| format!("waiting for you: {why} / u console"));
+    let border = match waiting.as_deref().or(app.flash()) {
         Some(flash) => Some((flash, theme.accent)),
         None => lock_note.as_deref().map(|n| (n, theme.error)),
     };
@@ -3858,6 +3864,17 @@ mod tests {
         assert!(text.contains("sh -c 'd=$(go env GOBIN)"));
         let (shown, text) = snapshot(80, 23);
         assert!(shown.is_none() && text.contains("u blocked"), "{text}");
+    }
+    #[test]
+    fn manual_prompt_survives_hiding_and_unrelated_style_output() {
+        let mut app = App::new(scan_with(vec![]), Theme::none(), AppOptions::test());
+        app.start_exec(21, 76, crate::tui::app::ExecKind::Update);
+        app.exec_feed(b":: Proceed with installation? [Y/n] ");
+        app.check_prompt(std::time::Instant::now() + std::time::Duration::from_secs(1));
+        assert!(render(&app, 80, 24).contains("waiting for you: confirm manually"));
+        app.hide_exec();
+        app.exec_feed(b"\x1b[0m");
+        assert!(render(&app, 80, 24).contains("waiting for you: confirm manually / u console"));
     }
     #[test]
     fn system_pane_shows_what_u_will_run() {

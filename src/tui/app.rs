@@ -170,6 +170,9 @@ pub struct LogView {
 /// The inline execution console: a vt100 screen fed by the pty's raw output
 /// (exact passthrough); `done` set when the session finished.
 pub struct ExecView {
+    pub waiting: Option<&'static str>,
+    quiet_since: std::time::Instant,
+    typed: bool,
     pub parser: vt100::Parser,
     pub done: Option<ExecutionReport>,
 }
@@ -1264,6 +1267,9 @@ impl App {
         self.exec_hidden = false;
         self.exec_kind = kind;
         self.exec = Some(ExecView {
+            waiting: None,
+            quiet_since: std::time::Instant::now(),
+            typed: false,
             parser: vt100::Parser::new(rows.max(2), cols.max(20), 0),
             done: None,
         });
@@ -1274,11 +1280,54 @@ impl App {
     /// Feed a chunk of raw pty output into the console's screen.
     pub fn exec_feed(&mut self, bytes: &[u8]) {
         if let Some(view) = &mut self.exec {
+            let row = view.parser.screen().cursor_position().0;
             view.parser.process(bytes);
+            view.quiet_since = std::time::Instant::now();
+            if view.parser.screen().cursor_position().0 != row || bytes.contains(&b'\n') {
+                view.typed = false;
+                view.waiting = None;
+            }
         }
     }
+    pub fn manual_input(&mut self) {
+        if let Some(v) = &mut self.exec {
+            v.typed = true;
+            v.waiting = None;
+        }
+    }
+
+    /// A screen can suggest that input is needed. It cannot authenticate
+    /// the reader of a shared PTY. Never send a response from here.
+    pub fn check_prompt(&mut self, now: std::time::Instant) {
+        let Some(v) = &mut self.exec else { return };
+        if v.done.is_some()
+            || v.typed
+            || v.waiting.is_some()
+            || now.saturating_duration_since(v.quiet_since) < std::time::Duration::from_millis(600)
+        {
+            return;
+        }
+        let screen = v.parser.screen();
+        let row = screen.cursor_position().0;
+        let line = screen
+            .rows(0, screen.size().1)
+            .nth(usize::from(row))
+            .unwrap_or_default();
+        let line = line.trim_end();
+        v.waiting = if screen.alternate_screen() || line.ends_with("(END)") {
+            Some("review or pager")
+        } else if line.ends_with("[Y/n]") || line.ends_with("[y/N]") {
+            Some("confirm manually")
+        } else if crate::update_view::screen_line::may_be_question(line) {
+            Some("possible prompt")
+        } else {
+            None
+        };
+    }
+
     pub fn exec_finish(&mut self, report: ExecutionReport) {
         if let Some(view) = &mut self.exec {
+            view.waiting = None;
             view.done = Some(report);
         }
     }
@@ -2053,6 +2102,44 @@ mod tests {
     }
 
     // --- dashboard (unchanged behavior) ---
+    #[test]
+    fn shared_pty_prompts_always_stay_manual() {
+        let mut app = app();
+        for text in [
+            "Password:",
+            "(END)",
+            "\x1b[?1049hPKGBUILD",
+            "Review PKGBUILDs? [Y/n]",
+            "Proceed? [y/N]",
+            "Replace a? [Y/n]",
+            "Remove conflicting package? [Y/n]",
+            "Import PGP key? [Y/n]",
+            "Enter a number (default=1):",
+            "Fortfahren? [J/n]",
+            "Skip these packages? [Y/n]",
+            "Delete corrupted file? [Y/n]",
+            "Package (2)\r\ncore/a 1 2\r\n:: Proceed with installation? [Y/n] ",
+            "a [removal]\r\n:: Proceed with installation? [Y/n] ",
+            "build script\r\n:: Proceed with installation? [Y/n] ",
+            "scriptlet\r\n:: Proceed with download? [Y/n] ",
+            ":: Proceed with installation? [Y/n] ",
+        ] {
+            app.start_exec(24, 80, ExecKind::Update);
+            app.exec_feed(text.as_bytes());
+            let now = app.exec().unwrap().quiet_since;
+            app.check_prompt(now);
+            assert!(app.exec().unwrap().waiting.is_none());
+            let later = now + std::time::Duration::from_secs(1);
+            app.check_prompt(later);
+            assert!(app.exec().unwrap().waiting.is_some(), "{text}");
+            app.exec_feed(b"\x1b[0m");
+            assert!(app.exec().unwrap().waiting.is_some());
+            app.manual_input();
+            app.check_prompt(later);
+            assert!(app.exec().unwrap().waiting.is_none());
+        }
+    }
+
     #[test]
     fn new_selects_first_row_when_non_empty() {
         assert_eq!(app().selected(), Some(0));
