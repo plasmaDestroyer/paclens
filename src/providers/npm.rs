@@ -182,6 +182,7 @@ pub fn update_prefix(runner: &dyn CommandRunner) -> Result<String, String> {
         (out.exit_code == 0
             && out.stderr.is_empty()
             && Path::new(path).is_absolute()
+            && !path.contains("${")
             && !path.chars().any(char::is_control)
             && !path.contains('\u{fffd}'))
         .then(|| path.to_owned())
@@ -309,6 +310,19 @@ mod prefix_tests {
                 _ => panic!("{cmd} {args:?}"),
             }
             Ok(out)
+        }
+    }
+    #[test]
+    fn npm_rejects_expansion_in_either_global_path() {
+        let unsafe_path = "/home/test/${HOME}";
+        for (prefix, expected) in [
+            (unsafe_path, "prefix unknown"),
+            ("/home/test", "module path unknown"),
+        ] {
+            let runner = crate::providers::test_support::MockRunner::new()
+                .with("npm prefix -g", prefix, 0)
+                .with("npm root -g", unsafe_path, 0);
+            assert_eq!(update_prefix(&runner), Err(expected.into()));
         }
     }
     #[test]
