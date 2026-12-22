@@ -20,6 +20,8 @@ use crate::model::ActionPlan;
 /// What the worker streams back to the event loop.
 pub enum ExecEvent {
     Step(String),
+    /// A routine question could not be tied to its program: the user answers.
+    Unanswered,
     /// A chunk of raw pty output (escape codes included — vt100 renders it).
     Bytes(Vec<u8>),
     /// The whole session finished; the report is final.
@@ -28,17 +30,39 @@ pub enum ExecEvent {
     Failed(String),
 }
 
+enum Input {
+    Keys(Vec<u8>),
+    /// Say yes to the routine question this program is asking (#27).
+    Yes(&'static str),
+}
+
+/// The program asking `line`, when it is the one question full auto answers.
+/// The whole line has to match: a replacement, a removal, a key, a provider
+/// or a PKGBUILD review is the user's to answer (design §3, #27).
+pub fn routine_asker(line: &str) -> Option<&'static str> {
+    match line {
+        ":: Proceed with installation? [Y/n]" => Some("pacman"),
+        ":: Proceed with installation? [Y/n]:" => Some("paru"),
+        _ => None,
+    }
+}
+
 /// Handles to a running session: events out, forwarded key bytes in.
 pub struct ExecSession {
     pub events: mpsc::Receiver<ExecEvent>,
-    input: mpsc::Sender<Vec<u8>>,
+    input: mpsc::Sender<Input>,
 }
 
 impl ExecSession {
     /// Forward raw bytes (typed keys) to the running command's pty.
     /// Best-effort: after the command exits there is nobody to receive them.
     pub fn forward(&self, bytes: Vec<u8>) {
-        let _ = self.input.send(bytes);
+        let _ = self.input.send(Input::Keys(bytes));
+    }
+
+    /// Say yes to `asker`'s question, if it is still the one waiting.
+    pub fn say_yes(&self, asker: &'static str) {
+        let _ = self.input.send(Input::Yes(asker));
     }
 }
 
@@ -54,7 +78,7 @@ pub fn start(
     update: crate::config::schema::Update,
 ) -> ExecSession {
     let (event_tx, events) = mpsc::channel();
-    let (input, input_rx) = mpsc::channel::<Vec<u8>>();
+    let (input, input_rx) = mpsc::channel::<Input>();
 
     std::thread::spawn(move || run_session(plan, tool, size, log_dir, &update, event_tx, input_rx));
 
@@ -68,7 +92,7 @@ fn run_session(
     log_dir: Option<std::path::PathBuf>,
     update: &crate::config::schema::Update,
     events: mpsc::Sender<ExecEvent>,
-    input: mpsc::Receiver<Vec<u8>>,
+    input: mpsc::Receiver<Input>,
 ) {
     let opened = match &log_dir {
         Some(dir) => UpdateLog::open_in(dir),
@@ -157,6 +181,7 @@ fn run_session(
         size,
         &events,
         &input,
+        &mut log,
         || {
             let status = std::fs::read_to_string(&status_file).ok()?;
             let index = status
@@ -357,7 +382,8 @@ fn run_step(
     argv: &[String],
     (rows, cols): (u16, u16),
     events: &mpsc::Sender<ExecEvent>,
-    input: &mpsc::Receiver<Vec<u8>>,
+    input: &mpsc::Receiver<Input>,
+    log: &mut UpdateLog,
     current: impl Fn() -> Option<String>,
 ) -> Result<(), String> {
     let mut pty = pty::spawn(argv, rows, cols).map_err(|err| format!("launch failed: {err:#}"))?;
@@ -379,7 +405,21 @@ fn run_step(
             Err(err) => break Err(err),
         }
         match input.recv_timeout(std::time::Duration::from_millis(60)) {
-            Ok(bytes) => {
+            Ok(typed) => {
+                let bytes = match typed {
+                    Input::Keys(bytes) => bytes,
+                    Input::Yes(asker) => {
+                        let pid = pty.child.process_id();
+                        if !pid.is_some_and(|pid| pty::waits_alone(pid, asker)) {
+                            let _ = events.send(ExecEvent::Unanswered);
+                            continue;
+                        }
+                        log.line(&format!(
+                            "{asker} asked \"Proceed with installation? [Y/n]\", full auto answered y"
+                        ));
+                        b"y\r".to_vec()
+                    }
+                };
                 if let Some(w) = &mut pty.writer {
                     let _ = w.write_all(&bytes);
                     let _ = w.flush();
@@ -449,7 +489,7 @@ mod tests {
                 .events
                 .recv_timeout(std::time::Duration::from_secs(10))
             {
-                Ok(ExecEvent::Step(_)) => continue,
+                Ok(ExecEvent::Step(_) | ExecEvent::Unanswered) => continue,
                 Ok(ExecEvent::Bytes(bytes)) => {
                     text.push_str(&String::from_utf8_lossy(&bytes));
                     if let Some((trigger, reply)) = answer
@@ -730,6 +770,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The question on the screen is not enough: `sh` is not pacman.
+    #[test]
+    fn a_question_from_another_program_is_left_to_the_user() {
+        let dir = std::env::temp_dir().join(format!("paclens-exec-yes-{}", std::process::id()));
+        let session = start(
+            plan_for("read -r a; echo \"got <$a>\""),
+            None,
+            (24, 80),
+            Some(dir.clone()),
+            Default::default(),
+        );
+        session.say_yes("pacman");
+        let wait = std::time::Duration::from_secs(10);
+        while !matches!(
+            session.events.recv_timeout(wait).unwrap(),
+            ExecEvent::Unanswered
+        ) {}
+        session.forward(b"mine\r".to_vec());
+        let (text, report) = drain(&session, None);
+        assert!(text.contains("got <mine>"), "{text}");
+        let log = std::fs::read_to_string(report.log_path).unwrap();
+        assert!(!log.contains("answered"), "{log}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn session_errors_reach_the_console_and_log() {
         let dir =
@@ -741,6 +806,7 @@ mod tests {
             (24, 80),
             &tx,
             &mpsc::channel().1,
+            &mut log,
             || None,
         )
         .unwrap_err();

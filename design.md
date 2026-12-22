@@ -2614,6 +2614,22 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-23 | Full auto answers one question, from the program that asks (#27)
+           | Supersedes the decision of 2026-12-22 below. Off by default.
+           | `a` warns first and lasts for the session; `auto_answer` in the
+           | config is the lasting opt-in. A marker shows while it is on.
+           | Only the whole line "Proceed with installation? [Y/n]" is
+           | answered, never `--noconfirm`: replacements, conflicts, keys,
+           | providers and PKGBUILD review stop the run and notify (§3).
+           | Who drew it: the answer is sent only while one pacman (or paru)
+           | runs under our session with no child of its own. A downloader
+           | is a child, so it is gone or the answer is not sent. Who reads
+           | it: pacman waits there until answered. Left open: something
+           | kills pacman between the check and the key, a few microseconds.
+           | It implies the sudo loop, and the warning says so. TUI only:
+           | `paclens update` gives the helper the real terminal, with no
+           | pty to answer on.
+
 2026-12-22 | Show manual prompt hints, defer automatic answers (#27)
            | A downloader can write a convincing table before pacman asks.
            | A queued answer can reach a different reader. The shared PTY

@@ -80,6 +80,9 @@ pub struct Scan {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Update {
+    /// Start with full auto on (#27): routine prompts are answered. Off by
+    /// default; the dashboard's `a` turns it on for one session.
+    pub auto_answer: bool,
     pub hold_console: bool,
     pub pre_commands: Vec<String>,
     pub post_commands: Vec<String>,
@@ -143,6 +146,7 @@ impl Update {
 impl Default for Update {
     fn default() -> Self {
         Self {
+            auto_answer: false,
             hold_console: false,
             pre_commands: Vec::new(),
             post_commands: Vec::new(),

@@ -156,6 +156,55 @@ pub fn signal(pid: u32, sig: i32) {
     }
 }
 
+/// Is a `name` running somewhere under `root`, with nothing running under it?
+/// pacman and paru wait for every program they start, so one that sits at a
+/// question has no live child: nothing else can have drawn that question or
+/// be reading the answer (#27).
+pub fn waits_alone(root: u32, name: &str) -> bool {
+    let procs: Vec<Proc> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+        .filter_map(|stat| parse_stat(&stat))
+        .collect();
+    alone(&procs, root, name)
+}
+
+/// pid, parent, name.
+type Proc = (u32, u32, String);
+
+/// `/proc/<pid>/stat`, or `None` for a process that has already ended.
+fn parse_stat(stat: &str) -> Option<Proc> {
+    // The name is in parentheses and may hold any character itself.
+    let (pid, rest) = stat.split_once(" (")?;
+    let (name, rest) = rest.rsplit_once(") ")?;
+    let mut rest = rest.split(' ');
+    if matches!(rest.next()?, "Z" | "X") {
+        return None;
+    }
+    Some((pid.parse().ok()?, rest.next()?.parse().ok()?, name.into()))
+}
+
+fn alone(procs: &[Proc], root: u32, name: &str) -> bool {
+    let mut under = vec![root];
+    let mut i = 0;
+    let mut found = 0;
+    while let Some(&pid) = under.get(i) {
+        let children = procs.iter().filter(|p| p.1 == pid && !under.contains(&p.0));
+        let children: Vec<u32> = children.map(|p| p.0).collect();
+        if procs.iter().any(|p| p.0 == pid && p.2 == name) {
+            if !children.is_empty() {
+                return false;
+            }
+            found += 1;
+        }
+        under.extend(children);
+        i += 1;
+    }
+    found == 1
+}
+
 /// The exit code, or `None` when a signal ended the process.
 pub fn exit_code(status: &ExitStatus) -> Option<i32> {
     match status.signal() {
@@ -262,6 +311,28 @@ mod tests {
         pty.child.kill()?;
         pty.child.wait()?;
         Ok(())
+    }
+
+    #[test]
+    fn only_a_childless_reader_under_our_child_waits_alone() {
+        let p = |pid, parent, name: &str| (pid, parent, name.to_string());
+        let run = [p(10, 1, "sh"), p(11, 10, "sudo"), p(12, 11, "pacman")];
+        assert!(alone(&run, 10, "pacman"));
+        assert!(!alone(&run, 10, "paru"));
+        assert!(!alone(&run, 12345, "pacman"), "not ours");
+        let with = |extra| [&run[..], &[extra]].concat();
+        assert!(!alone(&with(p(13, 12, "curl")), 10, "pacman"));
+        assert!(!alone(&with(p(13, 10, "pacman")), 10, "pacman"), "which?");
+        assert!(alone(&with(p(13, 1, "pacman")), 10, "pacman"));
+    }
+
+    #[test]
+    fn stat_names_may_hold_anything_and_zombies_are_gone() {
+        assert_eq!(
+            parse_stat("7 (a) R (b) S 3 7 7 0"),
+            Some((7, 3, "a) R (b".into()))
+        );
+        assert_eq!(parse_stat("7 (curl) Z 3 7 7 0"), None);
     }
 
     /// ^C typed into a shared pty raises nothing, so it is sent instead.

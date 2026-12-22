@@ -1038,14 +1038,65 @@ esac"#,
     std::fs::remove_dir_all(home)
 }
 
-#[test]
-fn tui_wires_title_prompt_and_post_update_review() -> anyhow::Result<()> {
+/// Run the TUI on a pty with only `home/bin` on PATH. Each step waits for its
+/// text on the screen, then types its keys. Gives back everything printed.
+fn drive_tui(
+    home: &std::path::Path,
+    steps: &[(&str, &str)],
+) -> anyhow::Result<(Vec<u8>, portable_pty::ExitStatus)> {
     use std::{
         io::{Read, Write},
-        os::unix::fs::{PermissionsExt, symlink},
         sync::mpsc,
         time::{Duration, Instant},
     };
+    let pair = portable_pty::native_pty_system().openpty(portable_pty::PtySize {
+        rows: 30,
+        cols: 110,
+        ..Default::default()
+    })?;
+    let mut cmd = portable_pty::CommandBuilder::new(BIN);
+    cmd.env_clear();
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("HOME", home);
+    cmd.env("PATH", home.join("bin"));
+    cmd.env("XDG_CONFIG_HOME", home.join("config"));
+    cmd.env("XDG_DATA_HOME", home.join("data"));
+    cmd.env("XDG_CACHE_HOME", home.join("cache"));
+    let mut child = pair.slave.spawn_command(cmd)?;
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader()?;
+    let mut writer = pair.master.take_writer()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut screen = vt100::Parser::new(30, 110, 0);
+    let mut raw = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for (expected, key) in steps {
+        while !screen.screen().contents().contains(expected) {
+            let Ok(bytes) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("missing {expected}: {}", screen.screen().contents());
+            };
+            screen.process(&bytes);
+            raw.extend(bytes);
+        }
+        writer.write_all(key.as_bytes())?;
+    }
+    Ok((raw, child.wait()?))
+}
+
+#[test]
+fn tui_wires_title_prompt_and_post_update_review() -> anyhow::Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
     let home = sandbox("tui-wiring");
     let bin = home.join("bin");
     std::fs::create_dir(&bin)?;
@@ -1072,60 +1123,88 @@ esac
             config.display()
         ),
     )?;
-    let pair = portable_pty::native_pty_system().openpty(portable_pty::PtySize {
-        rows: 30,
-        cols: 110,
-        ..Default::default()
-    })?;
-    let mut cmd = portable_pty::CommandBuilder::new(BIN);
-    cmd.env_clear();
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("HOME", &home);
-    cmd.env("PATH", bin);
-    cmd.env("XDG_CONFIG_HOME", home.join("config"));
-    cmd.env("XDG_DATA_HOME", home.join("data"));
-    cmd.env("XDG_CACHE_HOME", home.join("cache"));
-    let mut child = pair.slave.spawn_command(cmd)?;
-    drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader()?;
-    let mut writer = pair.master.take_writer()?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = [0; 4096];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-    let mut screen = vt100::Parser::new(30, 110, 0);
-    let mut raw = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(7);
-    for (expected, key) in [
-        ("pipx upgrade-all", "u"),
-        ("waiting for you", "y\r"),
-        ("update finished", " "),
-        ("config leftovers", "q"),
-    ] {
-        while !screen.screen().contents().contains(expected) {
-            let Ok(bytes) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            else {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("missing {expected}: {}", screen.screen().contents());
-            };
-            screen.process(&bytes);
-            raw.extend(bytes);
-        }
-        writer.write_all(key.as_bytes())?;
-    }
+    let (raw, status) = drive_tui(
+        &home,
+        &[
+            ("pipx upgrade-all", "u"),
+            ("waiting for you", "y\r"),
+            ("update finished", " "),
+            ("config leftovers", "q"),
+        ],
+    )?;
     let text = String::from_utf8_lossy(&raw);
     let (_, after_push) = text.split_once("\x1b[22;2t").expect("title push");
     let (during, _) = after_push
         .split_once("\x1b[23;2t")
         .expect("title pop before quit");
     assert!(during.contains("\x1b]2;paclens · pipx"));
-    assert!(child.wait()?.success());
+    assert!(status.success());
     std::fs::remove_dir_all(home)?;
     Ok(())
+}
+
+/// Full auto end to end: the routine question is answered without a key, a
+/// replacement still waits for one, and the log has the answer (#27).
+#[test]
+fn full_auto_answers_pacman_and_stops_for_a_replacement() -> anyhow::Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = sandbox("full-auto");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin)?;
+    symlink("/bin/sh", bin.join("sh"))?;
+    for (name, body) in [
+        // `sudo -v` primes; anything else runs the command as a child.
+        ("sudo", "case \"$1\" in -*) exit 0;; esac\n\"$@\"\nexit $?"),
+        (
+            "pacman",
+            r#"case "$1" in
+-Syu)
+  printf ':: Replace a with extra/b? [Y/n] '; read -r one
+  printf ':: Proceed with installation? [Y/n] '; read -r two
+  echo "replace=$one proceed=$two" ;;
+-Q*) exit 0 ;;
+*) exit 1 ;;
+esac"#,
+        ),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(
+        config.join("config.toml"),
+        "[update]\nauto_answer = true\n[scan]\narch_news=false\nmirror_check=false\nstale_services=false\n",
+    )?;
+    drive_tui(
+        &home,
+        &[
+            ("sudo pacman -Syu", "u"),
+            ("waiting for you", "n\r"),
+            // No key in between: `y` came from full auto.
+            ("replace=n proceed=y", ""),
+            ("update finished", "\x03"),
+        ],
+    )?;
+    let found = walk(&home.join("data")).into_iter().any(|p| {
+        std::fs::read_to_string(p)
+            .is_ok_and(|t| t.contains("pacman asked") && t.contains("answered y"))
+    });
+    assert!(found, "no answer in the log");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
 }

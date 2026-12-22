@@ -60,6 +60,10 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
         draw_help(frame, area, app);
         return None;
     }
+    if app.auto_ask() {
+        draw_auto_warning(frame, area, app);
+        return None;
+    }
     displayed
 }
 
@@ -82,6 +86,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("u", "run or reopen update"),
             ("esc / F2", "hide run / dismiss held"),
             ("space", "toggle a source"),
+            ("a", "full auto on / off"),
             ("h/l", "switch pane"),
             ("r", "refresh"),
             ("o", "overlaps"),
@@ -160,6 +165,39 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+/// What full auto gives up, shown every time it is turned on (#27, design §4).
+fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = &app.theme;
+    let mut text = vec![
+        Line::from(
+            "Updates will run without you: \"Proceed with installation?\" from pacman and paru is answered yes.",
+        ),
+        Line::from("You give up the last look at what gets installed."),
+    ];
+    if app.privilege_tool() == Some("sudo") {
+        text.push(Line::from(
+            "sudo stays unlocked until the run ends, for anything running as you.",
+        ));
+    }
+    text.extend([
+        Line::default(),
+        Line::from("It still stops for you when a package is replaced or removed, for keys, providers, PKGBUILD review and passwords."),
+        Line::default(),
+        Line::styled("On until you quit paclens. To keep it on: auto_answer = true under [update].", theme.dim),
+        Line::default(),
+        keys_line(theme, &[("y", "turn on"), ("any other key", "leave it off")]),
+    ]);
+    let rect = centered(area, 66.min(area.width), 16.min(area.height));
+    let block = panel(theme, " turn on full auto? ");
+    let inner = block.inner(rect);
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    frame.render_widget(block, rect);
+    frame.render_widget(
+        Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
+        inner,
+    );
+}
+
 /// The pty size the console gets for a `width` × `height` terminal — mirrors
 /// `draw_exec`'s layout: borders (2) + footer (1) vertically, borders (2) +
 /// horizontal padding (2) across.
@@ -179,7 +217,8 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
     let title = if let Some(reason) = view.waiting {
         format!(" waiting for you: {reason} ")
     } else if running {
-        format!(" paclens · updating {} ", app.spinner())
+        let auto = if app.auto() { " · full auto" } else { "" };
+        format!(" paclens · updating{auto} {} ", app.spinner())
     } else {
         " paclens · update finished ".to_string()
     };
@@ -354,7 +393,11 @@ fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::Lo
 /// comfortable size it falls back to the flat single-table layout.
 fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model::ActionPlan> {
     let theme = &app.theme;
-    let block = panel(theme, " paclens ");
+    let mut block = panel(theme, " paclens ");
+    if app.auto() {
+        // On screen for as long as it is on, not only when it was turned on.
+        block = block.title(Span::styled(" full auto on · a off ", theme.error));
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -626,13 +669,14 @@ fn fit_hints<'a>(
 /// tool is for. `q quit` is next safest to keep, since a user who cannot find
 /// the exit is stuck. `L log` goes first: it is the least urgent thing on the
 /// screen and the log is reachable again from anywhere.
-fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>); 13] {
+fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>); 14] {
     [
         (5, (updown, "move")),
         (7, (leftright, "pane")),
         (4, ("enter", "packages")),
         (3, ("space", "toggle")),
         (0, ("u", "update")),
+        (11, ("a", "full auto")),
         (6, ("r", "refresh")),
         (8, ("o", "overlaps")),
         (9, ("c", "cleanup")),
@@ -3447,7 +3491,7 @@ mod tests {
         row.iter().map(|&h| hint_width(h)).sum::<usize>() + HINT_SEP * row.len().saturating_sub(1)
     }
 
-    fn ranked() -> [(u8, KeyHint<'static>); 13] {
+    fn ranked() -> [(u8, KeyHint<'static>); 14] {
         dashboard_hints("^/v", "</>")
     }
 
@@ -4165,6 +4209,24 @@ mod tests {
             assert_eq!(text.contains("AUR off"), notice.is_some());
             assert!(notice.is_none_or(|n| text.contains(n)), "{text}");
         }
+    }
+
+    /// The warning fits the smallest supported screen, and the marker stays.
+    #[test]
+    fn full_auto_warns_first_and_stays_visible() {
+        let mut app = App::new(scan_with(vec![]), Theme::none(), AppOptions::test());
+        assert!(!render(&app, 80, 24).contains("full auto on"));
+        app.toggle_auto();
+        let text = render(&app, 80, 24);
+        for part in ["turn on full auto?", "sudo stays unlocked", "y turn on"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        app.answer_auto_warning(true);
+        for (w, h) in [(80, 24), (140, 40)] {
+            assert!(render(&app, w, h).contains("full auto on"));
+        }
+        app.start_exec(20, 76, crate::tui::app::ExecKind::Update);
+        assert!(render(&app, 80, 24).contains("updating · full auto"));
     }
 
     #[test]

@@ -241,6 +241,7 @@ fn run_loop(
                             let _ = title.set(&mut std::io::stdout(), &label);
                         }
                     }
+                    Ok(exec::ExecEvent::Unanswered) => app.leave_prompt(),
                     Ok(exec::ExecEvent::Bytes(bytes)) => app.exec_feed(&bytes),
                     Ok(exec::ExecEvent::Done(report)) => {
                         app.exec_feed(b"\r\n\x1b[2mdone\x1b[0m\r\n");
@@ -278,7 +279,22 @@ fn run_loop(
             title.restore(&mut std::io::stdout());
         }
 
-        app.check_prompt(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        if let Some(asker) = app.check_prompt(now)
+            && let Some(session) = &exec_session
+        {
+            session.say_yes(asker);
+        }
+        if app.should_notify(now) {
+            // Best effort, and off this thread: the console says it too.
+            std::thread::spawn(|| {
+                let _ = std::process::Command::new("notify-send")
+                    .args(["paclens", "The update is waiting for your answer"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            });
+        }
 
         // Wait for a key with a timeout so the spinner keeps animating.
         let tick = TICK;
@@ -457,13 +473,16 @@ fn run_loop(
                     app.set_flash(why);
                 } else {
                     let (rows, cols) = draw::exec_pty_size(area.width, area.height);
+                    let mut update = config.update.clone();
+                    // A second password prompt would strand a hands-free run.
+                    update.sudo_loop |= app.auto();
                     app.start_exec(rows, cols, app::ExecKind::Update);
                     exec_session = Some(exec::start(
                         plan,
                         tool.map(String::from),
                         (rows, cols),
                         None,
-                        config.update.clone(),
+                        update,
                     ));
                 }
             }
@@ -545,6 +564,8 @@ fn run_loop(
             Action::HideExec => app.hide_exec(),
             Action::CloseLog => app.close_log(),
             Action::ToggleHelp => app.toggle_help(),
+            Action::ToggleAuto => app.toggle_auto(),
+            Action::AutoWarning(yes) => app.answer_auto_warning(yes),
             Action::OpenLog => match UpdateLog::latest_path() {
                 Some(path) => match std::fs::read_to_string(&path) {
                     Ok(text) => app.open_log(text),
@@ -581,6 +602,7 @@ fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<A
     match event::read().context("failed to read a terminal event")? {
         Event::Key(key) if key.kind == KeyEventKind::Press => Ok(match mode {
             InputMode::Help => Action::ToggleHelp,
+            InputMode::AutoWarning => input::map_auto_key(key),
             InputMode::Dashboard
             | InputMode::Packages
             | InputMode::Overlaps

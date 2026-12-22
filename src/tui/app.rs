@@ -150,6 +150,7 @@ pub enum PkgRow<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     Dashboard,
+    AutoWarning,
     Packages,
     Why,
     PackageFilter,
@@ -174,6 +175,7 @@ pub struct LogView {
 /// (exact passthrough); `done` set when the session finished.
 pub struct ExecView {
     pub waiting: Option<&'static str>,
+    notified: bool,
     quiet_since: std::time::Instant,
     typed: bool,
     pub parser: vt100::Parser,
@@ -260,6 +262,10 @@ pub struct App {
     log_view: Option<LogView>,
     /// The `?` key reference is open (any screen).
     help: bool,
+    /// Full auto (#27): routine prompts are answered. `auto_ask` is its
+    /// warning, open until the user takes or leaves it.
+    auto: bool,
+    auto_ask: bool,
     /// The console is running behind the dashboard (Esc).
     exec_hidden: bool,
     /// The last update's outcome line, and whether it failed (#21).
@@ -414,6 +420,7 @@ impl App {
             Some(0)
         };
         let enabled = default_toggles(&scan);
+        let auto = opts.update.auto_answer;
         let graph = DepGraph::build(&scan);
         let orphans = graph.orphans_ignoring(&scan, &opts.orphan_ignore);
         let overlaps = derive_overlaps(&scan, &opts);
@@ -442,6 +449,8 @@ impl App {
             started: std::time::Instant::now(),
             log_view: None,
             help: false,
+            auto,
+            auto_ask: false,
             exec_hidden: false,
             last_run: None,
             retry: Vec::new(),
@@ -664,6 +673,9 @@ impl App {
         }
         if self.help {
             return InputMode::Help;
+        }
+        if self.auto_ask {
+            return InputMode::AutoWarning;
         }
         match self.screen {
             Screen::Dashboard => InputMode::Dashboard,
@@ -1386,6 +1398,29 @@ impl App {
         self.help = !self.help;
     }
 
+    // --- full auto (#27) ---
+    pub fn auto(&self) -> bool {
+        self.auto
+    }
+    pub fn auto_ask(&self) -> bool {
+        self.auto_ask
+    }
+    /// Off at once. On only through the warning, and not under a run that
+    /// started without it.
+    pub fn toggle_auto(&mut self) {
+        if self.auto {
+            self.auto = false;
+        } else if self.exec.is_some() {
+            self.set_flash("full auto can be turned on after this run");
+        } else {
+            self.auto_ask = true;
+        }
+    }
+    pub fn answer_auto_warning(&mut self, yes: bool) {
+        self.auto = yes;
+        self.auto_ask = false;
+    }
+
     // --- inline log viewer ---
     pub fn log_view(&self) -> Option<&LogView> {
         self.log_view.as_ref()
@@ -1419,6 +1454,7 @@ impl App {
         self.exec_kind = kind;
         self.exec = Some(ExecView {
             waiting: None,
+            notified: false,
             quiet_since: std::time::Instant::now(),
             typed: false,
             parser: vt100::Parser::new(rows.max(2), cols.max(20), 0),
@@ -1437,6 +1473,7 @@ impl App {
             if view.parser.screen().cursor_position().0 != row || bytes.contains(&b'\n') {
                 view.typed = false;
                 view.waiting = None;
+                view.notified = false;
             }
         }
     }
@@ -1447,16 +1484,18 @@ impl App {
         }
     }
 
-    /// A screen can suggest that input is needed. It cannot authenticate
-    /// the reader of a shared PTY. Never send a response from here.
-    pub fn check_prompt(&mut self, now: std::time::Instant) {
-        let Some(v) = &mut self.exec else { return };
+    /// A quiet screen suggests that input is needed: say so. With full auto
+    /// on, a routine question gives back the program to answer instead; the
+    /// session still checks that it is the one waiting (#27).
+    pub fn check_prompt(&mut self, now: std::time::Instant) -> Option<&'static str> {
+        let auto = self.auto && self.exec_kind == ExecKind::Update;
+        let v = self.exec.as_mut()?;
         if v.done.is_some()
             || v.typed
             || v.waiting.is_some()
             || now.saturating_duration_since(v.quiet_since) < std::time::Duration::from_millis(600)
         {
-            return;
+            return None;
         }
         let screen = v.parser.screen();
         let row = screen.cursor_position().0;
@@ -1465,6 +1504,13 @@ impl App {
             .nth(usize::from(row))
             .unwrap_or_default();
         let line = line.trim_end();
+        if auto
+            && !screen.alternate_screen()
+            && let Some(asker) = super::exec::routine_asker(line)
+        {
+            v.typed = true; // once; the echoed answer moves the cursor on
+            return Some(asker);
+        }
         v.waiting = if screen.alternate_screen() || line.ends_with("(END)") {
             Some("review or pager")
         } else if line.ends_with("[Y/n]") || line.ends_with("[y/N]") {
@@ -1474,6 +1520,27 @@ impl App {
         } else {
             None
         };
+        None
+    }
+    /// The session could not tell who asked: the question is the user's.
+    pub fn leave_prompt(&mut self) {
+        if let Some(v) = &mut self.exec {
+            v.waiting = Some("confirm manually");
+        }
+    }
+    /// Full auto stopped at a question ten seconds ago and nobody came: true
+    /// once per question, for the desktop notification.
+    pub fn should_notify(&mut self, now: std::time::Instant) -> bool {
+        let auto = self.auto;
+        self.exec.as_mut().is_some_and(|v| {
+            let due = auto
+                && v.waiting.is_some()
+                && !v.notified
+                && now.saturating_duration_since(v.quiet_since)
+                    >= std::time::Duration::from_secs(10);
+            v.notified |= due;
+            due
+        })
     }
 
     pub fn exec_finish(&mut self, report: ExecutionReport) {
@@ -2336,6 +2403,76 @@ mod tests {
             app.check_prompt(later);
             assert!(app.exec().unwrap().waiting.is_none());
         }
+    }
+
+    /// Full auto answers one question, once, and hands every other one back
+    /// (#27, design §3).
+    #[test]
+    fn full_auto_answers_only_the_routine_question() {
+        let mut app = app();
+        let ask = |app: &mut App, text: &str| {
+            app.start_exec(24, 80, app.exec_kind);
+            app.exec_feed(text.as_bytes());
+            let later = app.exec().unwrap().quiet_since + std::time::Duration::from_secs(1);
+            (app.check_prompt(later), app.check_prompt(later))
+        };
+        let pacman = "Packages (1) a-2\r\n\r\n:: Proceed with installation? [Y/n] ";
+        assert_eq!(ask(&mut app, pacman), (None, None), "off by default");
+        assert!(app.exec().unwrap().waiting.is_some());
+
+        app.auto = true;
+        assert_eq!(ask(&mut app, pacman), (Some("pacman"), None));
+        let paru = ":: Proceed with installation? [Y/n]: ";
+        assert_eq!(ask(&mut app, paru), (Some("paru"), None));
+        for text in [
+            ":: Replace a with extra/b? [Y/n] ",
+            ":: a-1 and b-1 are in conflict. Remove b? [y/N] ",
+            ":: Import PGP key 0123, \"A\"? [Y/n] ",
+            ":: File a.pkg.tar.zst is corrupted. Do you want to delete it? [Y/n] ",
+            ":: Proceed to review? [Y/n]: ",
+            "Enter a number (default=1): ",
+            "x :: Proceed with installation? [Y/n] ",
+            "\x1b[?1049h:: Proceed with installation? [Y/n] ",
+            "[sudo] password for a: ",
+        ] {
+            assert_eq!(ask(&mut app, text), (None, None), "{text}");
+            assert!(app.exec().unwrap().waiting.is_some(), "{text}");
+        }
+        app.exec_kind = ExecKind::Removal;
+        assert_eq!(ask(&mut app, pacman), (None, None), "updates only");
+    }
+
+    #[test]
+    fn a_stopped_full_auto_run_notifies_once_per_question() {
+        let mut app = app();
+        app.auto = true;
+        app.start_exec(24, 80, ExecKind::Update);
+        app.exec_feed(b":: Replace a with extra/b? [Y/n] ");
+        let at = |app: &App, s| app.exec().unwrap().quiet_since + std::time::Duration::from_secs(s);
+        app.check_prompt(at(&app, 1));
+        assert!(!app.should_notify(at(&app, 5)), "still likely watching");
+        assert!(app.should_notify(at(&app, 11)));
+        assert!(!app.should_notify(at(&app, 30)));
+        app.exec_feed(b"y\r\n:: Replace c with extra/d? [Y/n] ");
+        app.check_prompt(at(&app, 1));
+        assert!(app.should_notify(at(&app, 11)), "a new question");
+    }
+
+    #[test]
+    fn full_auto_turns_on_only_through_its_warning() {
+        let mut app = app();
+        app.toggle_auto();
+        assert!(!app.auto() && app.input_mode() == InputMode::AutoWarning);
+        app.answer_auto_warning(false);
+        assert!(!app.auto() && app.input_mode() == InputMode::Dashboard);
+        app.toggle_auto();
+        app.answer_auto_warning(true);
+        assert!(app.auto());
+        app.toggle_auto();
+        assert!(!app.auto(), "off needs no warning");
+        app.start_exec(24, 80, ExecKind::Update);
+        app.toggle_auto();
+        assert!(!app.auto_ask(), "not under a run that started without it");
     }
 
     #[test]

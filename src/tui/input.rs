@@ -72,6 +72,10 @@ pub enum Action {
     FilterCancel,
     /// `?` on any screen → open or close the full key reference.
     ToggleHelp,
+    /// Dashboard → full auto off, or its warning (#27).
+    ToggleAuto,
+    /// The full auto warning → turn it on, or leave it off.
+    AutoWarning(bool),
     /// Running console → hide it; the run carries on behind the dashboard.
     HideExec,
     Ignore,
@@ -116,6 +120,7 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Right | KeyCode::Char('l') => Action::FocusRight,
         KeyCode::Char(' ') => Action::Toggle,
         KeyCode::Char('r') => Action::Refresh,
+        KeyCode::Char('a') => Action::ToggleAuto,
         KeyCode::Char('u') | KeyCode::Char('U') => Action::Execute,
         KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I') => Action::OpenPackages,
         KeyCode::Char('o') | KeyCode::Char('O') => Action::OpenOverlaps,
@@ -216,6 +221,17 @@ pub fn map_why_key(key: KeyEvent) -> Action {
         Action::Quit => Action::Quit,
         _ => Action::Ignore,
     }
+}
+
+/// The full auto warning: only `y` accepts, any other key leaves it off.
+pub fn map_auto_key(key: KeyEvent) -> Action {
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return match key.code {
+            KeyCode::Char('c') => Action::Quit,
+            _ => Action::Ignore,
+        };
+    }
+    Action::AutoWarning(key.code == KeyCode::Char('y'))
 }
 
 /// Filter input key map: printable chars type into the query (`q` included —
@@ -376,6 +392,17 @@ mod tests {
 
     #[test]
     fn dashboard_specific_keys() {
+        assert_eq!(
+            map_dashboard_key(plain(KeyCode::Char('a'))),
+            Action::ToggleAuto
+        );
+        for (code, yes) in [
+            (KeyCode::Char('y'), true),
+            (KeyCode::Char('a'), false),
+            (KeyCode::Enter, false),
+        ] {
+            assert_eq!(map_auto_key(plain(code)), Action::AutoWarning(yes));
+        }
         assert_eq!(
             map_dashboard_key(plain(KeyCode::Char('r'))),
             Action::Refresh

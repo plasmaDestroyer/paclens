@@ -183,6 +183,13 @@ diff_prog = ""
 # pre_commands = ["sudo snapper -c root create -d 'pre-paclens'"]
 pre_commands = []
 post_commands = []
+# Full auto (#27): answer yes to "Proceed with installation?" from pacman and
+# paru, so an update runs without you. Anything else still stops and waits:
+# replacing or removing a package, keys, choosing a provider, PKGBUILD review.
+# While it is on, a run also keeps sudo alive, as `sudo_loop` does.
+# `a` on the dashboard turns it on for one session, after a warning; `true`
+# here turns it on every time, without one.
+auto_answer = false
 # Require F2 to dismiss finished output. Ctrl-C still quits after completion.
 hold_console = false
 
