@@ -369,7 +369,13 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
         .and_then(|v| v.waiting)
         .map(|why| format!("waiting for you: {why} / u console"));
     let border = match waiting.as_deref().or(app.flash()).or_else(|| {
-        (app.review_later && lock_note.is_none()).then_some("Update findings ready - c cleanup")
+        if lock_note.is_some() {
+            return None;
+        }
+        app.aur_notice.as_deref().or_else(|| {
+            app.review_later
+                .then_some("Update findings ready - c cleanup")
+        })
     }) {
         Some(flash) => Some((flash, theme.accent)),
         None => lock_note.as_deref().map(|n| (n, theme.error)),
@@ -4099,7 +4105,40 @@ mod tests {
         assert!(interrupted.aur_holds.is_empty());
         scan.aur_only.clear();
         app.replace_scan(scan);
+        assert!(!app.is_enabled(&SourceId::aur()));
+        app.clear_flash();
+        assert!(render(&app, 80, 24).contains("hold no longer verified: b-bin"));
+        select_aur(&mut app);
+        app.toggle_selected();
+        assert!(app.aur_notice.is_none());
         assert_eq!(app.update_plan().steps[0].command, ["paru", "-Syu"]);
+    }
+
+    #[test]
+    fn reclassified_holds_disable_aur_until_explicit_toggle() {
+        for gone in [true, false] {
+            let mut scan = scan_with(vec![]);
+            scan.sources[2].available = true;
+            let mut p = pkg("held-bin", SourceId::aur());
+            p.foreign = true;
+            scan.packages.push(p);
+            scan.aur_only.insert("held-bin".into());
+            let mut app = App::new(scan.clone(), Theme::none(), AppOptions::test());
+            select_aur(&mut app);
+            app.open_packages();
+            app.toggle_hold();
+            app.back_packages();
+            if gone {
+                scan.packages.pop();
+            } else {
+                scan.packages.last_mut().unwrap().source_id = SourceId::pacman();
+            }
+            app.replace_scan(scan.clone());
+            app.clear_flash();
+            app.replace_scan(scan);
+            assert_eq!(app.is_enabled(&SourceId::aur()), gone);
+            assert_eq!(render(&app, 80, 24).contains("AUR off"), !gone);
+        }
     }
 
     #[test]

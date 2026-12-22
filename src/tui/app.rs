@@ -287,6 +287,7 @@ pub struct App {
     pub(super) finding: usize,
     pub(super) review_later: bool,
     review_pending: bool,
+    pub(super) aur_notice: Option<String>,
     pub(super) aur_holds: std::collections::BTreeSet<String>,
     moved_on: bool,
     /// History screen: cursor over the runs (see `analyzer::history::runs`).
@@ -457,6 +458,7 @@ impl App {
             finding: 0,
             review_later: false,
             review_pending: false,
+            aur_notice: None,
             aur_holds: Default::default(),
             moved_on: false,
             history_cursor: 0,
@@ -571,11 +573,18 @@ impl App {
     }
 
     pub fn replace_scan(&mut self, scan: ScanResult) {
-        let before = self.aur_holds.len();
-        self.aur_holds.retain(|name| Self::can_hold(&scan, name));
-        if self.aur_holds.len() < before {
-            self.set_flash("AUR holds changed after scan - review the plan");
-        }
+        self.aur_holds.retain(|name| {
+            if Self::can_hold(&scan, name) {
+                return true;
+            }
+            if scan.packages.iter().any(|p| {
+                p.name == *name
+                    && (p.source_id == SourceId::pacman() || p.source_id == SourceId::aur())
+            }) {
+                self.aur_notice = Some(format!("AUR off - hold no longer verified: {name}"));
+            }
+            false
+        });
         self.apply_scan(scan);
     }
 
@@ -607,7 +616,8 @@ impl App {
         self.enabled = default_toggles(&self.scan)
             .into_iter()
             .map(|(id, on)| {
-                let on = old.get(&id).copied().unwrap_or(on);
+                let on = old.get(&id).copied().unwrap_or(on)
+                    && !(id == SourceId::aur() && self.aur_notice.is_some());
                 (id, on)
             })
             .collect();
@@ -672,6 +682,7 @@ impl App {
         // the full AUR upgrade after losing the evidence for a hold.
         if !self.aur_holds.is_empty() {
             self.enabled.insert(SourceId::aur(), false);
+            self.aur_notice = Some("AUR off - scan failed, holds cleared".into());
             self.aur_holds.clear();
         }
         self.review_pending = false;
@@ -1326,6 +1337,9 @@ impl App {
             self.set_flash(format!("{id} has no update path"));
             return;
         }
+        if id == SourceId::aur() {
+            self.aur_notice = None;
+        }
         let now = !self.is_enabled(&id);
         self.enabled.insert(id, now);
     }
@@ -1542,7 +1556,8 @@ impl App {
             }
             // Only the failed sources stay on; a clean run turns every one on.
             for s in &self.scan.sources {
-                let on = self.retry.is_empty() || self.retry.contains(&s.id);
+                let on = (self.retry.is_empty() || self.retry.contains(&s.id))
+                    && !(s.id == SourceId::aur() && self.aur_notice.is_some());
                 self.enabled.insert(s.id.clone(), on);
             }
         }
