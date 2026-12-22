@@ -18,6 +18,7 @@ use crate::tui::theme::Theme;
 
 /// Startup knobs the `App` keeps for the whole session.
 pub struct AppOptions {
+    pub after_update: bool,
     pub hold_console: bool,
     /// `config.why.max_depth`.
     pub why_depth: u32,
@@ -41,6 +42,7 @@ pub struct AppOptions {
 impl AppOptions {
     pub fn from_config(config: &Config, privilege_tool: Option<&'static str>) -> Self {
         AppOptions {
+            after_update: config.cleanup.after_update,
             hold_console: config.update.hold_console,
             update: config.update.clone(),
             why_depth: config.why.max_depth,
@@ -57,6 +59,7 @@ impl AppOptions {
     #[cfg(test)]
     pub fn test() -> Self {
         AppOptions {
+            after_update: true,
             hold_console: false,
             update: Default::default(),
             why_depth: 20,
@@ -281,6 +284,10 @@ pub struct App {
     orphans: Vec<String>,
     /// Cleanup screen: cursor over `orphans`.
     cleanup_cursor: usize,
+    pub(super) finding: usize,
+    pub(super) review_later: bool,
+    review_pending: bool,
+    moved_on: bool,
     /// History screen: cursor over the runs (see `analyzer::history::runs`).
     history_cursor: usize,
     /// History screen: which pane j/k moves.
@@ -446,6 +453,10 @@ impl App {
             storage_cursor: 0,
             storage_detail: false,
             cleanup_cursor: 0,
+            finding: 0,
+            review_later: false,
+            review_pending: false,
+            moved_on: false,
             history_cursor: 0,
             history_focus: HistoryPane::Transactions,
             history_scroll: 0,
@@ -646,6 +657,7 @@ impl App {
     /// numbers and stay marked as such — a failed scan must not leave old
     /// counts wearing a green "ok" (design §3).
     pub fn fail_scan(&mut self) {
+        self.review_pending = false;
         self.scanning = false;
         self.scan_started = None;
     }
@@ -983,7 +995,72 @@ impl App {
         }
     }
     // --- cleanup screen ---
+    pub fn findings(&self) -> Vec<String> {
+        let mut items = Vec::new();
+        if self.reboot_status().is_required() {
+            items.push("Reboot required after kernel upgrade".into());
+        }
+        for unit in self.stale_units() {
+            let name = crate::format::display_command(&[unit.unit]);
+            items.push(format!("Review stale service (inferred): {name}"));
+        }
+        for f in self.pacfiles() {
+            items.push(format!(
+                "Review {}: {}",
+                f.kind.label(),
+                crate::format::display_command(&[f.base().to_owned()])
+            ));
+        }
+        if !self.orphans.is_empty() {
+            items.push(format!(
+                "Review {} orphan candidates with Enter",
+                self.orphans.len()
+            ));
+        }
+        if self.unused_runtime_summary().0 > 0 {
+            items.push("Review unused Flatpak runtimes".into());
+        }
+        if let Some(n) = self.scan.cache_sizes.pacman_cache_reclaimable_bytes
+            && n > 0
+        {
+            items.push(format!(
+                "Cache: {} reclaimable with paccache -rk3",
+                crate::format::human_bytes(n)
+            ));
+        }
+        items
+    }
+
+    pub fn next_finding(&mut self) {
+        if self.screen == Screen::Cleanup {
+            self.cleanup_why = false;
+            self.finding = (self.finding + 1) % self.findings().len().max(1);
+        }
+    }
+
+    pub fn note_activity(&mut self) {
+        if self.review_pending || self.exec_hidden() {
+            self.moved_on = true;
+        }
+    }
+
+    pub fn review_after_scan(&mut self) {
+        if !self.scan_settled() || !std::mem::take(&mut self.review_pending) {
+            return;
+        }
+        if self.findings().is_empty() {
+            return;
+        }
+        if self.moved_on || self.input_mode() != InputMode::Dashboard || self.exec.is_some() {
+            self.review_later = true;
+        } else {
+            self.open_cleanup();
+        }
+    }
+
     pub fn open_cleanup(&mut self) {
+        self.review_later = false;
+        self.finding = 0;
         self.cleanup_cursor = self
             .cleanup_cursor
             .min(self.orphans.len().saturating_sub(1));
@@ -1274,6 +1351,9 @@ impl App {
     }
     /// Open the console with a vt100 screen matching the pty size.
     pub fn start_exec(&mut self, rows: u16, cols: u16, kind: ExecKind) {
+        self.review_pending = false;
+        self.review_later = false;
+        self.moved_on = false;
         self.exec_hidden = false;
         self.exec_kind = kind;
         self.exec = Some(ExecView {
@@ -1361,7 +1441,13 @@ impl App {
         report: &ExecutionReport,
         update: &crate::config::schema::Update,
     ) {
-        self.screen = Screen::Dashboard;
+        if !self.exec_hidden {
+            self.screen = Screen::Dashboard;
+        }
+        self.review_pending = self.opts.after_update
+            && report.executed() > 0
+            && report.failed() == 0
+            && report.skipped() == 0;
         let failed: Vec<String> = report
             .steps
             .iter()
@@ -2087,6 +2173,8 @@ mod tests {
             cached_archives: None,
             pacman_estimate: None,
             npm_prefix: None,
+            services_checked: false,
+            pacfiles_checked: false,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),
@@ -2346,6 +2434,91 @@ mod tests {
         // Unlike a flash, a key press does not clear it.
         app.clear_flash();
         assert!(app.last_run().is_some());
+    }
+
+    #[test]
+    fn review_waits_for_the_final_scan_and_respects_navigation() {
+        for moved in [false, true] {
+            let mut a = app();
+            a.finish_update(&sample_report(), &Default::default());
+            a.set_scanning(true);
+            a.review_after_scan();
+            assert_eq!(a.screen(), Screen::Dashboard);
+            if moved {
+                a.note_activity();
+                a.open_packages();
+            }
+            a.replace_scan(cleanup_scan());
+            a.review_after_scan();
+            assert_eq!(a.review_later, moved);
+            assert_eq!(
+                a.screen(),
+                if moved {
+                    Screen::Packages
+                } else {
+                    Screen::Cleanup
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_completion_preserves_a_package_filter() {
+        let mut a = app();
+        a.start_exec(24, 80, ExecKind::Update);
+        a.hide_exec();
+        a.note_activity();
+        a.open_packages();
+        a.start_filter();
+        a.filter_push('x');
+        a.exec_finish(sample_report());
+        let report = a.take_exec_report().unwrap();
+        a.finish_update(&report, &Default::default());
+        a.replace_scan(cleanup_scan());
+        a.review_after_scan();
+        assert!(a.review_later);
+        assert_eq!(a.input_mode(), InputMode::PackageFilter);
+        assert_eq!(a.pkg_filter(), "x");
+    }
+
+    #[test]
+    fn empty_failed_or_cancelled_runs_do_not_open_cleanup() {
+        let mut a = app();
+        a.finish_update(&sample_report(), &Default::default());
+        a.replace_scan(ScanResult::empty());
+        a.review_after_scan();
+        assert_eq!(a.screen(), Screen::Dashboard);
+        for status in [
+            crate::executor::StepStatus::Failed {
+                detail: "exit 1".into(),
+            },
+            crate::executor::StepStatus::Skipped {
+                reason: "cancelled".into(),
+            },
+        ] {
+            let mut report = sample_report();
+            report.steps[0].status = status;
+            a.finish_update(&report, &Default::default());
+            a.replace_scan(cleanup_scan());
+            a.review_after_scan();
+            assert_eq!(a.screen(), Screen::Dashboard);
+        }
+    }
+
+    #[test]
+    fn disabled_review_and_a_new_run_cancel_automatic_navigation() {
+        for disabled in [false, true] {
+            let mut a = app();
+            a.opts.after_update = !disabled;
+            a.finish_update(&sample_report(), &Default::default());
+            if !disabled {
+                a.start_exec(24, 80, ExecKind::Update);
+            }
+            a.replace_scan(cleanup_scan());
+            a.review_after_scan();
+            assert_eq!(a.screen(), Screen::Dashboard);
+            assert!(!a.review_later);
+        }
     }
 
     #[test]

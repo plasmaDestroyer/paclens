@@ -38,6 +38,7 @@ pub enum Action {
     OpenOverlaps,
     /// Dashboard → open the cleanup screen.
     OpenCleanup,
+    NextFinding,
     OpenStorage,
     /// Dashboard → open the pacman history screen (#8).
     OpenHistory,
@@ -157,6 +158,7 @@ pub fn map_cleanup_key(key: KeyEvent) -> Action {
     match key.code {
         KeyCode::Down | KeyCode::Char('j') => Action::Next,
         KeyCode::Up | KeyCode::Char('k') => Action::Prev,
+        KeyCode::Char('n') => Action::NextFinding,
         KeyCode::Enter | KeyCode::Char('w') | KeyCode::Char('W') => Action::ToggleWhy,
         KeyCode::Esc => Action::Back,
         _ => Action::Ignore,
@@ -555,6 +557,10 @@ mod tests {
 
     #[test]
     fn cleanup_screen_keys() {
+        assert_eq!(
+            map_cleanup_key(plain(KeyCode::Char('n'))),
+            Action::NextFinding
+        );
         assert_eq!(map_cleanup_key(plain(KeyCode::Char('j'))), Action::Next);
         assert_eq!(map_cleanup_key(plain(KeyCode::Enter)), Action::ToggleWhy);
         assert_eq!(

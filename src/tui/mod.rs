@@ -181,6 +181,7 @@ fn run_loop(
                     match *result {
                         Ok(scan) => {
                             app.replace_scan(scan); // clears the scanning flag
+                            app.review_after_scan();
                             // After a run, too: a cancelled pacman can leave
                             // the lock behind (#5).
                             app.set_db_lock(scanner::probe_db_lock());
@@ -197,7 +198,7 @@ fn run_loop(
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    app.set_scanning(false);
+                    app.fail_scan();
                     app.set_flash("scan worker vanished — press r to retry");
                     job = None;
                 }
@@ -261,6 +262,12 @@ fn run_loop(
         let action = read_action(app.input_mode(), app.exec_is_done(), app.hold_console())?;
         // A key press dismisses any flash; handlers set fresh ones below.
         app.clear_flash();
+        if !matches!(
+            action,
+            Action::Ignore | Action::ExecKey(_) | Action::ExecDismiss | Action::HideExec
+        ) {
+            app.note_activity();
+        }
 
         match action {
             // Quitting would kill a run going on in the background.
@@ -285,7 +292,7 @@ fn run_loop(
             Action::Refresh => {
                 // Background re-scan; the dashboard shows the spinner while
                 // the current data stays interactive.
-                if job.is_none() {
+                if job.is_none() && !app.exec_hidden() {
                     app.set_scanning(true);
                     job = Some(spawn_scan(config.clone()));
                 }
@@ -315,6 +322,7 @@ fn run_loop(
                     app.set_flash("still scanning - storage needs the full inventory");
                 }
             }
+            Action::NextFinding => app.next_finding(),
             Action::OpenCleanup => {
                 if app.scan_settled() {
                     app.open_cleanup()

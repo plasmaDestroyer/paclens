@@ -2639,6 +2639,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | npm 12.2.3 Arborist uses * for global registry packages. Major
            | changes are possible. Latest is a candidate, never a promise.
 
+2026-12-22 | Cleanup after successful upgrades (#7)
+           | Default on. Only a complete successful run and a settled scan
+           | with an actionable finding open cleanup. Navigation defers to
+           | a dashboard reminder. Failed or cancelled runs retain their
+           | outcome. n moves through advisory items, urgent first. A missing
+           | service check or incomplete config walk cannot claim a clean tree.
+
 ```
 
 ---

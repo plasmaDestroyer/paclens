@@ -136,6 +136,10 @@ pub struct ScanResult {
     /// analyzer's.
     #[serde(default)]
     pub pacfiles: Vec<crate::analyzer::pacfiles::PacFile>,
+    #[serde(default)]
+    pub services_checked: bool,
+    #[serde(default)]
+    pub pacfiles_checked: bool,
     /// Processes holding files an upgrade replaced (#4). Only the ones this
     /// user can see: reading another user's `/proc/<pid>/maps` needs
     /// privilege, and paclens does not take any to look.
@@ -360,6 +364,8 @@ impl ScanResult {
             cached_archives: None,
             pacman_estimate: None,
             npm_prefix: None,
+            services_checked: false,
+            pacfiles_checked: false,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

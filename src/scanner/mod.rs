@@ -39,12 +39,13 @@ const OSRELEASE: &str = "/proc/sys/kernel/osrelease";
 ///
 /// ponytail: reads each `maps` file whole and stops at the first mapping that
 /// matters — one finding per process is all the report uses.
-fn find_stale_processes() -> Vec<crate::analyzer::services::StaleProcess> {
+fn find_stale_processes() -> (Vec<crate::analyzer::services::StaleProcess>, bool) {
     use crate::analyzer::services::{StaleProcess, mapping_matters, unit_from_cgroup};
 
     let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
+    let mut checked = false;
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -56,6 +57,7 @@ fn find_stale_processes() -> Vec<crate::analyzer::services::StaleProcess> {
         let Ok(maps) = std::fs::read_to_string(dir.join("maps")) else {
             continue;
         };
+        checked = true;
         // The first mapping that matters is all the report uses: one file
         // names the reason, and the rest of a process's maps say the same
         // thing.
@@ -83,7 +85,7 @@ fn find_stale_processes() -> Vec<crate::analyzer::services::StaleProcess> {
             file,
         });
     }
-    out
+    (out, checked)
 }
 
 /// Commands installed by more than one source, and which copy `PATH` runs
@@ -253,24 +255,31 @@ fn search_dirs(path: &std::ffi::OsStr) -> Vec<PathBuf> {
 /// ponytail: std::fs recursion, no walkdir dependency and no `find`
 /// subprocess. Symlinked directories are not followed, which is what keeps
 /// this from looping.
-fn find_pacfiles(dirs: &[String]) -> Vec<crate::analyzer::pacfiles::PacFile> {
+fn find_pacfiles(dirs: &[String]) -> (Vec<crate::analyzer::pacfiles::PacFile>, bool) {
     use crate::analyzer::pacfiles::{PacFile, PacFileKind};
     const MAX_DEPTH: usize = 8;
 
-    fn walk(dir: &Path, depth: usize, out: &mut Vec<PacFile>) {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PacFile>, complete: &mut bool) {
         if depth > MAX_DEPTH {
+            *complete = false;
             return;
         }
         let Ok(entries) = std::fs::read_dir(dir) else {
-            return; // unreadable: root-only, or gone since the listing
+            *complete = false;
+            return;
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                *complete = false;
+                continue;
+            };
             let Ok(kind) = entry.file_type() else {
+                *complete = false;
                 continue;
             };
             let path = entry.path();
             if kind.is_dir() {
-                walk(&path, depth + 1, out);
+                walk(&path, depth + 1, out, complete);
                 continue;
             }
             if !kind.is_file() {
@@ -300,10 +309,11 @@ fn find_pacfiles(dirs: &[String]) -> Vec<crate::analyzer::pacfiles::PacFile> {
     }
 
     let mut out = Vec::new();
+    let mut complete = !dirs.is_empty();
     for dir in dirs {
-        walk(Path::new(dir), 0, &mut out);
+        walk(Path::new(dir), 0, &mut out, &mut complete);
     }
-    out
+    (out, complete)
 }
 
 /// The running kernel, as two facts read from the system. Whether they add up
@@ -1062,7 +1072,7 @@ fn assemble(
     // The rest of the scan is local and quick, and none of it belongs to a
     // source row, so it lands with the finished result rather than partway.
     scan.kernel = read_running_kernel();
-    scan.pacfiles = find_pacfiles(&config.cleanup.config_dirs);
+    (scan.pacfiles, scan.pacfiles_checked) = find_pacfiles(&config.cleanup.config_dirs);
     // Network round trips, so they run after the lanes rather than holding a
     // row: nothing on the source table waits for them.
     (scan.news, scan.mirror) = network(runner, config, lanes.pacman);
@@ -1080,11 +1090,9 @@ fn assemble(
         lanes.pacman,
         &mut scan.overlap_failures,
     );
-    scan.stale_processes = if config.scan.stale_services {
-        find_stale_processes()
-    } else {
-        Vec::new()
-    };
+    if config.scan.stale_services {
+        (scan.stale_processes, scan.services_checked) = find_stale_processes();
+    }
 
     // Migration-advisory probe. Which paths matter is pure analyzer
     // logic (overlap candidates → their profile-dir pairs); the scanner only
@@ -1348,6 +1356,8 @@ fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         cached_archives: None,
         pacman_estimate: None,
         npm_prefix: None,
+        services_checked: false,
+        pacfiles_checked: false,
         cache_sizes: parts.sizes.clone().unwrap_or_default(),
         flatpak_profile_sizes,
         profile_dir_sizes: Default::default(),
@@ -1533,6 +1543,12 @@ fn reconcile_flatpak_updates(updates: &mut [PendingUpdate], installed: &[Package
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn absent_config_roots_are_unknown() {
+        assert!(!super::find_pacfiles(&[]).1);
+        assert!(!super::find_pacfiles(&["/proc/self/missing-paclens-config".into()]).1);
+    }
+
     #[test]
     fn archive_names_follow_only_regular_file_links() -> std::io::Result<()> {
         use std::{fs, os::unix::fs::symlink};

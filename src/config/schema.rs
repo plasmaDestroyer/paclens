@@ -187,6 +187,7 @@ pub struct ExtraMapping {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Cleanup {
+    pub after_update: bool,
     pub orphan_ignore: Vec<String>,
     /// Where to look for `.pacnew` / `.pacsave` leftovers (#2). `/etc` covers
     /// what pacman actually backs up; a machine that keeps configs elsewhere
@@ -200,6 +201,7 @@ pub struct Cleanup {
 impl Default for Cleanup {
     fn default() -> Self {
         Self {
+            after_update: true,
             orphan_ignore: Vec::new(),
             config_dirs: vec!["/etc".to_string()],
             diff_prog: String::new(),

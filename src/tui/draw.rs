@@ -110,7 +110,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("storage", &[("enter", "show or hide details")]),
-    ("cleanup", &[("enter", "inspect orphan")]),
+    (
+        "cleanup",
+        &[("enter", "inspect orphan"), ("n", "next finding")],
+    ),
     ("history", &[("h/l", "switch pane")]),
 ];
 
@@ -364,7 +367,9 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
         .exec()
         .and_then(|v| v.waiting)
         .map(|why| format!("waiting for you: {why} / u console"));
-    let border = match waiting.as_deref().or(app.flash()) {
+    let border = match waiting.as_deref().or(app.flash()).or_else(|| {
+        (app.review_later && lock_note.is_none()).then_some("Update findings ready - c cleanup")
+    }) {
         Some(flash) => Some((flash, theme.accent)),
         None => lock_note.as_deref().map(|n| (n, theme.error)),
     };
@@ -2060,6 +2065,19 @@ fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let findings = app.findings();
+    let inner = if let Some(item) = findings.get(app.finding) {
+        let [head, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(4)]).areas(inner);
+        frame.render_widget(
+            Paragraph::new(format!("{}/{}  {item}", app.finding + 1, findings.len()))
+                .style(theme.accent),
+            head,
+        );
+        body
+    } else {
+        inner
+    };
     let chunks = Layout::vertical([Constraint::Min(4), Constraint::Length(1)]).split(inner);
     let panes = Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
         .split(chunks[0]);
@@ -2077,15 +2095,25 @@ fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
         theme,
         &[
             (&updown, "select"),
+            ("n", "next"),
             ("enter", "why"),
             ("esc", "back"),
-            ("q", "quit"),
         ],
     );
     footer
         .spans
         .push(Span::styled("   advisory only", theme.dim));
     frame.render_widget(Paragraph::new(footer), chunks[1]);
+}
+
+fn inventory_checked(app: &App, id: crate::model::SourceId) -> bool {
+    app.scan_settled()
+        && app.source_counted(&id)
+        && app
+            .scan()
+            .sources
+            .iter()
+            .any(|s| s.id == id && s.available && s.scan_error.is_none())
 }
 
 /// Orphan candidates: dependency-installed, nothing requires them. Enter
@@ -2099,9 +2127,15 @@ fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
     let orphans = app.cleanup_orphans();
     if orphans.is_empty() {
         frame.render_widget(
-            Paragraph::new("no orphan candidates — every dependency has a user")
-                .style(theme.success)
-                .alignment(Alignment::Center),
+            Paragraph::new(
+                if inventory_checked(app, crate::model::SourceId::pacman()) {
+                    "no orphan candidates"
+                } else {
+                    "no orphan candidates verified (unknown)"
+                },
+            )
+            .style(theme.dim)
+            .alignment(Alignment::Center),
             centered(inner, inner.width, 1),
         );
         return;
@@ -2170,12 +2204,22 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
                 theme.primary,
             ),
         ],
-        (Some(b), None) => vec![Span::styled(crate::format::human_bytes(b), theme.accent)],
-        (None, _) => vec![Span::styled("—".to_string(), theme.dim)],
+        (Some(b), None) => vec![
+            Span::styled(crate::format::human_bytes(b), theme.accent),
+            Span::styled(" (reclaim unknown)", theme.dim),
+        ],
+        (None, _) => vec![Span::styled("unknown".to_string(), theme.dim)],
     };
     let (unused_count, unused_bytes) = app.unused_runtime_summary();
     let unused = if unused_count == 0 {
-        Span::styled("none".to_string(), theme.dim)
+        Span::styled(
+            if inventory_checked(app, crate::model::SourceId::flatpak()) {
+                "none"
+            } else {
+                "unknown"
+            },
+            theme.dim,
+        )
     } else {
         Span::styled(
             format!(
@@ -2193,7 +2237,14 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
 
     let stale = app.stale_units();
     let unowned = app.unowned_packages();
-    let mut lines = vec![kv("pacman cache", pacman_cache)];
+    let mut lines = Vec::new();
+    if matches!(
+        app.reboot_status(),
+        crate::analyzer::RebootStatus::Unknown { .. } | crate::analyzer::RebootStatus::NotRecorded
+    ) {
+        lines.push(kv("reboot", vec![Span::styled("unknown", theme.dim)]));
+    }
+    lines.push(kv("pacman cache", pacman_cache));
     // Named for the helper actually in use — "paru build cache" on a machine
     // with only yay is a figure attributed to the wrong tool.
     let aur_helper = app.scan().aur_helper.helper();
@@ -2208,7 +2259,14 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
         kv(
             "no repository",
             vec![if unowned.is_empty() {
-                Span::styled("none".to_string(), theme.dim)
+                Span::styled(
+                    if inventory_checked(app, crate::model::SourceId::pacman()) {
+                        "none"
+                    } else {
+                        "unknown"
+                    },
+                    theme.dim,
+                )
             } else {
                 Span::styled(format!("{}", unowned.len()), theme.accent)
             }],
@@ -2216,7 +2274,14 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
         kv(
             "stale services",
             vec![if stale.is_empty() {
-                Span::styled("none".to_string(), theme.dim)
+                Span::styled(
+                    if app.scan().services_checked {
+                        "none seen (user)"
+                    } else {
+                        "unknown"
+                    },
+                    theme.dim,
+                )
             } else {
                 Span::styled(format!("{} [inferred]", stale.len()), theme.accent)
             }],
@@ -2224,9 +2289,14 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
         kv(
             "config leftovers",
             vec![if app.pacfiles().is_empty() {
-                // A clean row, not an absent section: "none" is the answer
-                // the question has on most machines, and it is worth saying.
-                Span::styled("none".to_string(), theme.dim)
+                Span::styled(
+                    if app.scan().pacfiles_checked {
+                        "none"
+                    } else {
+                        "unknown"
+                    },
+                    theme.dim,
+                )
             } else {
                 Span::styled(format!("{}", app.pacfiles().len()), theme.accent)
             }],
@@ -2234,7 +2304,14 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
         kv(
             "orphans",
             vec![if app.cleanup_orphans().is_empty() {
-                Span::styled("none".to_string(), theme.dim)
+                Span::styled(
+                    if inventory_checked(app, crate::model::SourceId::pacman()) {
+                        "none"
+                    } else {
+                        "unknown"
+                    },
+                    theme.dim,
+                )
             } else {
                 Span::styled(
                     format!(
@@ -3251,6 +3328,8 @@ mod tests {
             cached_archives: None,
             pacman_estimate: None,
             npm_prefix: None,
+            services_checked: false,
+            pacfiles_checked: false,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),
@@ -3458,6 +3537,7 @@ mod tests {
             "R         remove source",
             "show or hide details",
             "inspect orphan",
+            "n         next finding",
             "switch pane",
             "o         overlaps",
             "c         cleanup",
@@ -4350,6 +4430,7 @@ mod tests {
                     ..AppOptions::test()
                 };
                 let mut app = App::new(scan_with(Vec::new()), Theme::none(), opts);
+                app.review_later = true;
                 let sentence = lock.explain(Some(tool)).unwrap_or_default();
                 app.set_db_lock(lock);
                 let text = render(&app, 80, 24);
@@ -5411,6 +5492,79 @@ mod tests {
             !text.contains("paccache"),
             "cache pane still visible:\n{text}"
         );
+    }
+
+    #[test]
+    fn checklist_orders_urgent_findings_before_housekeeping() {
+        use crate::analyzer::{
+            kernel::RunningKernel,
+            pacfiles::{PacFile, PacFileKind},
+            services::{StaleProcess, UnitScope},
+        };
+        let mut scan = scan_with(Vec::new());
+        let mut kernel = pkg("linux-cachyos", SourceId::pacman());
+        kernel.version = "7.2.3-1".into();
+        scan.packages = vec![
+            kernel,
+            rich_pkg("leaf", InstallReason::Dependency, Some(1), &[]),
+        ];
+        scan.kernel = Some(RunningKernel {
+            release: "7.2.2-1-cachyos".into(),
+            modules_present: false,
+        });
+        scan.stale_processes.push(StaleProcess {
+            pid: 2,
+            comm: "demo".into(),
+            unit: Some("demo.service".into()),
+            scope: Some(UnitScope::User),
+            file: "/usr/lib/example".into(),
+        });
+        scan.pacfiles.push(PacFile {
+            path: "/etc/demo.pacnew".into(),
+            kind: PacFileKind::Pacnew,
+            modified_secs: None,
+        });
+        scan.cache_sizes.pacman_cache_reclaimable_bytes = Some(4096);
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        app.open_cleanup();
+        for word in [
+            "Reboot required",
+            "demo.service",
+            "/etc/demo",
+            "orphan candidates",
+            "reclaimable",
+        ] {
+            let text = render(&app, 80, 24);
+            assert!(
+                text.lines().nth(1).unwrap().contains(word),
+                "{word}: {text}"
+            );
+            app.next_finding();
+        }
+        app.back_cleanup();
+        assert_eq!(app.screen(), Screen::Dashboard);
+    }
+
+    #[test]
+    fn cleanup_does_not_claim_absent_checks_are_clean() {
+        let mut app = App::new(ScanResult::empty(), Theme::none(), AppOptions::test());
+        app.open_cleanup();
+        let text = render(&app, 80, 24);
+        for name in [
+            "stale services",
+            "config leftovers",
+            "unused runtimes",
+            "pacman cache",
+            "reboot",
+            "no repository",
+            "orphans",
+        ] {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(name) && line.contains("unknown")),
+                "{name}: {text}"
+            );
+        }
     }
 
     #[test]

@@ -156,6 +156,9 @@ min_confidence = "Inferred"
 
 
 [cleanup]
+# Open advisory cleanup after a successful update and rescan, only when
+# findings need review and you have not started something else.
+after_update = true
 
 # Package names to exclude from the orphan report.
 # Useful for packages you keep intentionally despite having no dependents.

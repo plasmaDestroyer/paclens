@@ -230,6 +230,8 @@ mod tests {
             cached_archives: None,
             pacman_estimate: None,
             npm_prefix: None,
+            services_checked: false,
+            pacfiles_checked: false,
             cache_sizes: CacheSizes {
                 pacman_cache_bytes: Some(5_986_725_560),
                 ..CacheSizes::default()
