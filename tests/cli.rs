@@ -168,6 +168,31 @@ fn update_dry_run_prints_a_plan_and_succeeds() {
 }
 
 #[test]
+fn filtered_updates_never_probe_npm() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox("filtered-npm");
+    for name in ["npm", "flatpak"] {
+        let path = home.join(name);
+        std::fs::write(&path, "#!/bin/sh\necho called >> \"$MARK\"\n")?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let marker = home.join("called");
+    for args in [["--only", "flatpak"], ["--disable", "npm"]] {
+        let out = Command::new(BIN)
+            .args(["update", "--dry-run"])
+            .args(args)
+            .env("PATH", &home)
+            .env("MARK", &marker)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("XDG_DATA_HOME", home.join("data"))
+            .output()?;
+        assert!(out.status.success() && !marker.exists(), "{out:?}");
+    }
+    std::fs::remove_dir_all(home)
+}
+
+#[test]
 fn npm_dry_run_checks_the_real_module_directory() -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let home = sandbox("npm-prefix");

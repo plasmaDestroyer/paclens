@@ -35,15 +35,15 @@ pub fn run(
     // three network round trips — to produce a list the tools recompute a
     // second later anyway (user decision 2026-09-17). Detection is PATH
     // probes only.
-    let scan = scanner::detect_sources(&runner, config);
-
-    if filter.allows(&crate::model::SourceId::npm())
-        && let Some(note) = scan.npm_note()
-    {
-        eprintln!("{note}");
-    }
+    let mut scan = scanner::detect_sources(&runner, config);
     let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
     filter.check(&known)?;
+    if filter.allows(&crate::model::SourceId::npm()) {
+        scanner::check_npm(&mut scan, &runner);
+        if let Some(note) = scan.npm_note() {
+            eprintln!("{note}");
+        }
+    }
     let tool = executor::sudo::detect();
     let plan = planner::with_hooks(
         planner::plan_full_upgrade(&scan, |id| filter.allows(id)),

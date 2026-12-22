@@ -588,7 +588,7 @@ pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult
             && crate::providers::binary_on_path(crate::providers::cargo::CARGO_BIN),
         simple: simple_mask(|s| (s.enabled)(config) && binary_on_path(s.bin)),
     };
-    let mut scan = compose(
+    compose(
         &Parts::default(),
         &ComposeInput {
             now,
@@ -601,12 +601,10 @@ pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult
             simple_available: lanes.simple,
             aur_helper: &aur_helper,
         },
-    );
-    check_npm(&mut scan, runner);
-    scan
+    )
 }
 
-fn check_npm(scan: &mut ScanResult, runner: &dyn CommandRunner) {
+pub(crate) fn check_npm(scan: &mut ScanResult, runner: &dyn CommandRunner) {
     if scan
         .sources
         .iter()
