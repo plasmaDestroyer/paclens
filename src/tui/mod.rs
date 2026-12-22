@@ -354,6 +354,7 @@ fn run_loop(
             }
             Action::StartFilter => app.start_filter(),
             Action::CycleSort => app.cycle_sort(),
+            Action::ToggleHold => app.toggle_hold(),
             Action::ToggleWhy => app.toggle_why(),
             Action::ScrollWhy(delta) => {
                 let (_, limit) = draw::expanded_why(app, area);

@@ -298,9 +298,10 @@ pub fn parse_sync_list(stdout: &str) -> Vec<RepoOffer> {
         .collect()
 }
 
-/// Everything the configured repos offer. `Ok(vec![])` when pacman is absent:
-/// a missing binary is not a scan failure (design §6).
-pub fn sync_list(runner: &dyn CommandRunner) -> Result<Vec<RepoOffer>, ProviderError> {
+/// Partial results can show a known offer but cannot prove a name absent.
+pub(crate) fn sync_inventory(
+    runner: &dyn CommandRunner,
+) -> Result<(Vec<RepoOffer>, bool), ProviderError> {
     let out = runner
         .run(PACMAN_BIN, &["-Sl"])
         .map_err(|source| ProviderError::Exec {
@@ -315,7 +316,13 @@ pub fn sync_list(runner: &dyn CommandRunner) -> Result<Vec<RepoOffer>, ProviderE
             stderr: out.stderr,
         });
     }
-    Ok(parse_sync_list(&out.stdout))
+    let offers = parse_sync_list(&out.stdout);
+    let complete = out.exit_code == 0
+        && out.stderr.trim().is_empty()
+        && !offers.is_empty()
+        && offers.len() == out.stdout.lines().count()
+        && !out.stdout.contains('�');
+    Ok((offers, complete))
 }
 
 /// Which architectures pacman accepts (`pacman-conf Architecture`), and the

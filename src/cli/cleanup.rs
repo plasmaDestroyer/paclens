@@ -599,6 +599,7 @@ mod tests {
             cached_archives: None,
             pacman_estimate: None,
             npm_prefix: None,
+            aur_only: Default::default(),
             services_checked: false,
             pacfiles_checked: false,
             cache_sizes: sizes,

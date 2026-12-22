@@ -717,7 +717,7 @@ enum LaneResult {
     Error(SourceId, String),
     Pacman(Vec<Package>, Vec<PendingUpdate>),
     /// What every configured repo offers — `pacman -Sl`, local and cheap.
-    RepoOffers(Vec<pacman::RepoOffer>),
+    RepoOffers(Vec<pacman::RepoOffer>, bool),
     Cargo(Vec<Package>, Vec<PendingUpdate>),
     /// A row of the simple-source table has reported.
     Simple(usize, Vec<Package>, Vec<PendingUpdate>),
@@ -742,6 +742,7 @@ struct Parts {
     /// Simple sources that have reported, by table row.
     simple: std::collections::HashMap<usize, (Vec<Package>, Vec<PendingUpdate>)>,
     offers: Option<Vec<pacman::RepoOffer>>,
+    offers_complete: bool,
     sizes: Option<CacheSizes>,
     foreign: Option<std::collections::HashSet<String>>,
     aur_updates: Option<Vec<PendingUpdate>>,
@@ -892,15 +893,15 @@ fn assemble(
             // The sync databases are already on disk: no network, no
             // privilege, 0.16s for 15,000 lines. What the repos offer is what
             // decides whether an installed package can still move (#78).
-            let offers = match pacman::sync_list(runner) {
+            let (offers, complete) = match pacman::sync_inventory(runner) {
                 Ok(offers) => offers,
                 Err(err) => {
                     tracing::error!(error = %err, "pacman -Sl failed; no repo versions");
                     let _ = offers_tx.send(LaneResult::Error(SourceId::pacman(), err.to_string()));
-                    Vec::new()
+                    (Vec::new(), false)
                 }
             };
-            let _ = offers_tx.send(LaneResult::RepoOffers(offers));
+            let _ = offers_tx.send(LaneResult::RepoOffers(offers, complete));
         });
 
         let cargo_tx = tx.clone();
@@ -1031,7 +1032,10 @@ fn assemble(
                 LaneResult::Simple(i, pkgs, ups) => {
                     parts.simple.insert(i, (pkgs, ups));
                 }
-                LaneResult::RepoOffers(offers) => parts.offers = Some(offers),
+                LaneResult::RepoOffers(offers, complete) => {
+                    parts.offers = Some(offers);
+                    parts.offers_complete = complete;
+                }
                 LaneResult::Sizes(sizes) => parts.sizes = Some(sizes),
                 LaneResult::AurForeign(names) => parts.foreign = Some(names),
                 LaneResult::AurUpdates(ups) => parts.aur_updates = Some(ups),
@@ -1080,6 +1084,17 @@ fn assemble(
         && let Some(offers) = &parts.offers
     {
         scan.repo_arch = pacman::repo_arch(runner, offers);
+        if parts.offers_complete {
+            // repo_version only records *different* versions. Even an equal
+            // version must block a hold because paru forwards it to pacman.
+            let names: std::collections::HashSet<_> =
+                offers.iter().map(|o| o.name.as_str()).collect();
+            for p in &scan.packages {
+                if p.source_id == SourceId::aur() && p.foreign && !names.contains(p.name.as_str()) {
+                    scan.aur_only.insert(p.name.clone());
+                }
+            }
+        }
     }
     scan.shadows = find_shadows(
         runner,
@@ -1354,6 +1369,7 @@ fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         cached_archives: None,
         pacman_estimate: None,
         npm_prefix: None,
+        aur_only: Default::default(),
         services_checked: false,
         pacfiles_checked: false,
         cache_sizes: parts.sizes.clone().unwrap_or_default(),
@@ -1969,6 +1985,38 @@ mod tests {
     /// package a repository shipped (#77).
     const QI_LOCAL: &str = include_str!("../../tests/fixtures/pacman/qi_local_build.txt");
     const QUA_FIXTURE: &str = include_str!("../../tests/fixtures/aur/qua.txt");
+
+    #[test]
+    fn holds_require_complete_repo_absence_even_for_equal_versions() {
+        for (list, exit, allowed) in [
+            ("core bash 5", 0, true),
+            ("core antigravity 2.11.0-1", 0, false),
+            ("core bash 5", 1, false),
+            ("core bash 5\nbroken", 0, false),
+            ("", 0, false),
+        ] {
+            let runner = full_runner()
+                .with("pacman -Qi", QI_LOCAL, 0)
+                .with("pacman -Qm", "antigravity 2.11.0-1\n", 0)
+                .with("pacman -Sl", list, exit)
+                .with("paru -Qua", "", 1);
+            let scan = assemble(
+                &runner,
+                &Config::default(),
+                Availability {
+                    pacman: true,
+                    flatpak: false,
+                    checkupdates: true,
+                    cargo: false,
+                    simple: 0,
+                },
+                HC::Detected(aur::AurHelper::Paru),
+                None,
+                &|_| {},
+            );
+            assert_eq!(scan.aur_only.contains("antigravity"), allowed, "{list}");
+        }
+    }
 
     #[test]
     fn foreign_packages_move_to_the_aur_source_with_updates() {

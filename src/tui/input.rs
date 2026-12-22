@@ -51,6 +51,7 @@ pub enum Action {
     CycleSort,
     /// Package list → expand why. Other detail panes toggle.
     ToggleWhy,
+    ToggleHold,
     ScrollWhy(i16),
     /// Package list → move the divider: `]` right (a wider table, `+`), `[`
     /// left (a wider pane, `-`). The sign is the pane's, so it reads inverted
@@ -194,6 +195,7 @@ pub fn map_packages_key(key: KeyEvent) -> Action {
         KeyCode::PageDown => Action::NextPage,
         KeyCode::PageUp => Action::PrevPage,
         KeyCode::Enter => Action::ToggleWhy,
+        KeyCode::Char(' ') => Action::ToggleHold,
         KeyCode::Char('/') => Action::StartFilter,
         KeyCode::Char('s') | KeyCode::Char('S') => Action::CycleSort,
         KeyCode::Char(']') | KeyCode::Char('>') => Action::ResizePane(-2),
@@ -429,6 +431,10 @@ mod tests {
 
     #[test]
     fn package_list_keys() {
+        assert_eq!(
+            map_packages_key(plain(KeyCode::Char(' '))),
+            Action::ToggleHold
+        );
         assert_eq!(map_packages_key(plain(KeyCode::Char('j'))), Action::Next);
         assert_eq!(map_packages_key(plain(KeyCode::PageDown)), Action::NextPage);
         assert_eq!(map_packages_key(plain(KeyCode::PageUp)), Action::PrevPage);

@@ -94,6 +94,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "packages",
         &[
             ("enter", "expand why"),
+            ("space", "hold AUR package (paru)"),
             ("/", "filter"),
             ("s", "sort"),
             ("[ ]", "move the divider"),
@@ -1122,6 +1123,13 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
     }
     .style(theme.header);
 
+    let source_name = |id: &str| {
+        if id == "aur" && !app.aur_holds.is_empty() {
+            format!("aur {} held", app.aur_holds.len())
+        } else {
+            id.to_owned()
+        }
+    };
     let body: Vec<Row> = rows
         .iter()
         .enumerate()
@@ -1292,14 +1300,17 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
                     theme.glyphs.unavailable.to_string()
                 };
                 Row::new(vec![
-                    Cell::from(mark(Span::styled(format!("{marker} {}", r.id), name_style))),
+                    Cell::from(mark(Span::styled(
+                        format!("{marker} {}", source_name(&r.id)),
+                        name_style,
+                    ))),
                     Cell::from(Line::from(mark(installed)).alignment(Alignment::Right)),
                     Cell::from(Line::from(mark(updates)).alignment(Alignment::Right)),
                 ])
             } else {
                 Row::new(vec![
                     Cell::from(mark(toggle)),
-                    Cell::from(mark(Span::styled(r.id.clone(), name_style))),
+                    Cell::from(mark(Span::styled(source_name(&r.id), name_style))),
                     Cell::from(Line::from(mark(installed)).alignment(Alignment::Right)),
                     Cell::from(Line::from(mark(updates)).alignment(Alignment::Right)),
                     Cell::from(status),
@@ -1315,7 +1326,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
     let widths = if compact {
         let name_w = rows
             .iter()
-            .map(|r| r.id.chars().count() + 4)
+            .map(|r| source_name(&r.id).chars().count() + 4)
             .max()
             .unwrap_or(8)
             .max(8) as u16;
@@ -2537,9 +2548,20 @@ fn exclusion_note(app: &App) -> Option<String> {
             .aur_helper
             .helper()
             .map_or("no helper", |h| h.bin());
-        Some(format!(
-            "{name}: holds unverified. Library upgrades can break held AUR packages."
-        ))
+        if name == "paru" {
+            let action = if app.hold_candidate().is_some() {
+                "Space: toggle session hold"
+            } else {
+                "No hold: repo match or unverified"
+            };
+            Some(format!(
+                "{action} | split package siblings unknown\nHeld packages can break as libraries change. paru may ask for dependencies."
+            ))
+        } else {
+            Some(format!(
+                "{name}: holds unavailable. paclens has not verified this helper."
+            ))
+        }
     } else if id == &SourceId::flatpak() {
         Some("No holds: masks persist and a scanned ref list can miss updates".into())
     } else {
@@ -2567,11 +2589,18 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(block, area);
 
     let show_filter = app.is_filter_active() || !app.pkg_filter().is_empty();
+    let note = exclusion_note(app);
+    let aur = app.pkg_source() == Some(&crate::model::SourceId::aur());
+    let note_rows = if aur {
+        note.as_ref().map_or(0, |n| n.lines().count() as u16) + u16::from(show_filter)
+    } else {
+        1
+    };
     let chunks = Layout::vertical([
-        Constraint::Length(1), // source summary
-        Constraint::Min(3),    // table (+ optional why pane)
-        Constraint::Length(1), // filter line (may be blank)
-        Constraint::Length(1), // footer
+        Constraint::Length(1),         // source summary
+        Constraint::Min(3),            // table (+ optional why pane)
+        Constraint::Length(note_rows), // filter and package hold guidance
+        Constraint::Length(1),         // footer
     ])
     .split(inner);
 
@@ -2622,8 +2651,16 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
 
     if show_filter {
         render_filter_line(frame, chunks[2], app);
-    } else if let Some(note) = exclusion_note(app) {
-        frame.render_widget(Paragraph::new(note).style(theme.accent), chunks[2]);
+    }
+    if let Some(note) = note
+        && (aur || !show_filter)
+    {
+        let mut slot = chunks[2];
+        if show_filter {
+            slot.y += 1;
+            slot.height = slot.height.saturating_sub(1);
+        }
+        frame.render_widget(Paragraph::new(note).style(theme.accent), slot);
     }
 
     let g = theme.glyphs;
@@ -2780,7 +2817,11 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
                 }
                 crate::tui::app::PkgRow::Pkg(p) => p,
             };
-            let name = if accent_pending && app.pkg_pending(&p.name) {
+            let name = if p.source_id == crate::model::SourceId::aur()
+                && app.aur_holds.contains(&p.name)
+            {
+                Span::styled(format!("[held] {}", p.name), theme.accent)
+            } else if accent_pending && app.pkg_pending(&p.name) {
                 Span::styled(p.name.clone(), theme.accent)
             } else {
                 Span::styled(p.name.clone(), theme.primary)
@@ -3331,6 +3372,7 @@ mod tests {
             cached_archives: None,
             pacman_estimate: None,
             npm_prefix: None,
+            aur_only: Default::default(),
             services_checked: false,
             pacfiles_checked: false,
             cache_sizes: CacheSizes::default(),
@@ -3972,6 +4014,147 @@ mod tests {
         let (shown, text) = snapshot(80, 23);
         assert!(shown.is_none() && text.contains("u blocked"), "{text}");
     }
+    #[test]
+    fn paru_holds_survive_retry_and_only_settled_scans_prune_them() {
+        use crate::executor::{ExecutionReport, StepReport, StepStatus};
+        let mut scan = scan_with(vec![]);
+        scan.sources[2].available = true;
+        scan.sources[2].last_scanned = Some(Utc::now());
+        for name in ["a-bin", "b-bin"] {
+            let mut p = pkg(name, SourceId::aur());
+            p.foreign = true;
+            scan.packages.push(p);
+            scan.aur_only.insert(name.into());
+        }
+        let mut app = App::new(scan.clone(), Theme::none(), AppOptions::test());
+        select_aur(&mut app);
+        let original = app.update_plan();
+        app.open_packages();
+        app.toggle_hold();
+        let text = render(&app, 80, 24);
+        for phrase in [
+            "[held]",
+            "Space: toggle",
+            "siblings unknown",
+            "paru may ask",
+        ] {
+            assert!(text.contains(phrase), "{text}");
+        }
+        app.toggle_hold();
+        assert_eq!(app.update_plan(), original);
+        app.toggle_hold();
+        app.on_next();
+        app.toggle_hold();
+        app.back_packages();
+        let text = render(&app, 80, 24);
+        assert!(
+            text.contains("aur 2 held") && text.contains("paru -Syu --ignore a-bin,b-bin"),
+            "{text}"
+        );
+        assert_eq!(app.update_plan().steps[0], original.steps[0]);
+        app.toggle_selected();
+        assert!(
+            !app.update_plan()
+                .steps
+                .iter()
+                .any(|s| s.source_id == SourceId::aur())
+        );
+        app.toggle_selected();
+        app.finish_update(
+            &ExecutionReport {
+                steps: vec![StepReport {
+                    label: "aur".into(),
+                    source_id: SourceId::aur(),
+                    targets: 1,
+                    status: StepStatus::Failed {
+                        detail: "exit 1".into(),
+                    },
+                }],
+                log_path: Default::default(),
+            },
+            &Default::default(),
+        );
+        let mut partial = scan.clone();
+        partial.packages.clear();
+        partial.aur_only.clear();
+        partial.sources[2].last_scanned = None;
+        app.replace_scan_partial(partial);
+        app.replace_scan(scan.clone());
+        assert_eq!(
+            app.update_plan().steps[0].command,
+            ["paru", "-Syu", "--ignore", "a-bin,b-bin"]
+        );
+        scan.packages.retain(|p| p.name != "a-bin");
+        app.replace_scan(scan.clone());
+        assert_eq!(
+            app.update_plan().steps[0].command,
+            ["paru", "-Syu", "--ignore", "b-bin"]
+        );
+        let mut interrupted = App::new(scan.clone(), Theme::none(), AppOptions::test());
+        select_aur(&mut interrupted);
+        interrupted.open_packages();
+        interrupted.toggle_hold();
+        interrupted.fail_scan();
+        assert!(!interrupted.is_enabled(&SourceId::aur()));
+        assert!(interrupted.aur_holds.is_empty());
+        scan.aur_only.clear();
+        app.replace_scan(scan);
+        assert_eq!(app.update_plan().steps[0].command, ["paru", "-Syu"]);
+    }
+
+    #[test]
+    fn long_paru_hold_list_blocks_an_incomplete_preview() {
+        let mut scan = scan_with(vec![]);
+        scan.sources[2].available = true;
+        for i in 0..30 {
+            let name = format!("demo-{i}-{}", "x".repeat(55));
+            let mut p = pkg(&name, SourceId::aur());
+            p.foreign = true;
+            scan.packages.push(p);
+            scan.aur_only.insert(name);
+        }
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        select_aur(&mut app);
+        app.open_packages();
+        for _ in 0..30 {
+            app.toggle_hold();
+            app.on_next();
+        }
+        app.back_packages();
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut shown = None;
+        term.draw(|frame| shown = draw(frame, &app)).unwrap();
+        assert!(shown.is_none() && flatten(term.backend().buffer()).contains("u blocked"));
+    }
+
+    #[test]
+    fn holds_require_paru_and_literal_foreign_names() {
+        use crate::providers::aur::{AurHelper, HelperChoice};
+        for (helper, name) in [
+            (AurHelper::Yay, "demo"),
+            (AurHelper::Pikaur, "demo"),
+            (AurHelper::Paru, "a,b"),
+            (AurHelper::Paru, "*"),
+            (AurHelper::Paru, "--all"),
+        ] {
+            let mut scan = scan_with(vec![]);
+            scan.sources[2].available = true;
+            scan.aur_helper = HelperChoice::Detected(helper);
+            let mut p = pkg(name, SourceId::aur());
+            p.foreign = true;
+            scan.packages.push(p);
+            scan.aur_only.insert(name.into());
+            let mut app = App::new(scan, Theme::none(), AppOptions::test());
+            select_aur(&mut app);
+            app.open_packages();
+            app.toggle_hold();
+            assert!(app.aur_holds.is_empty());
+            if helper != AurHelper::Paru {
+                assert!(render(&app, 80, 24).contains("not verified"));
+            }
+        }
+    }
+
     #[test]
     fn package_hold_advice_keeps_full_upgrades() {
         let mut app = App::new(scan_with(vec![]), Theme::none(), AppOptions::test());

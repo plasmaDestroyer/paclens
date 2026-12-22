@@ -287,6 +287,7 @@ pub struct App {
     pub(super) finding: usize,
     pub(super) review_later: bool,
     review_pending: bool,
+    pub(super) aur_holds: std::collections::BTreeSet<String>,
     moved_on: bool,
     /// History screen: cursor over the runs (see `analyzer::history::runs`).
     history_cursor: usize,
@@ -456,6 +457,7 @@ impl App {
             finding: 0,
             review_later: false,
             review_pending: false,
+            aur_holds: Default::default(),
             moved_on: false,
             history_cursor: 0,
             history_focus: HistoryPane::Transactions,
@@ -520,7 +522,7 @@ impl App {
         let previous_kernel = self.scan.kernel.clone();
         let previous_pacfiles = std::mem::take(&mut self.scan.pacfiles);
         let previous_stale = std::mem::take(&mut self.scan.stale_processes);
-        self.replace_scan(scan);
+        self.apply_scan(scan);
         // The attention findings land with the finished scan, not partway.
         // Carrying the previous run's keeps them from blinking out of the
         // system pane and back during a refresh.
@@ -569,6 +571,15 @@ impl App {
     }
 
     pub fn replace_scan(&mut self, scan: ScanResult) {
+        let before = self.aur_holds.len();
+        self.aur_holds.retain(|name| Self::can_hold(&scan, name));
+        if self.aur_holds.len() < before {
+            self.set_flash("AUR holds changed after scan - review the plan");
+        }
+        self.apply_scan(scan);
+    }
+
+    fn apply_scan(&mut self, scan: ScanResult) {
         self.why_scroll = None;
         self.history.take();
         self.graph = DepGraph::build(&scan);
@@ -657,6 +668,12 @@ impl App {
     /// numbers and stay marked as such — a failed scan must not leave old
     /// counts wearing a green "ok" (design §3).
     pub fn fail_scan(&mut self) {
+        // A partial scan cannot authorize --ignore. Avoid silently running
+        // the full AUR upgrade after losing the evidence for a hold.
+        if !self.aur_holds.is_empty() {
+            self.enabled.insert(SourceId::aur(), false);
+            self.aur_holds.clear();
+        }
         self.review_pending = false;
         self.scanning = false;
         self.scan_started = None;
@@ -1189,11 +1206,24 @@ impl App {
     /// The plan for the currently enabled sources — the same full upgrade
     /// `paclens update` runs (P5).
     pub fn update_plan(&self) -> ActionPlan {
-        planner::with_hooks(
-            planner::plan_full_upgrade(&self.scan, |id| self.is_enabled(id)),
-            &self.opts.update,
-            self.privilege_tool(),
-        )
+        let mut plan = planner::plan_full_upgrade(&self.scan, |id| self.is_enabled(id));
+        if !self.aur_holds.is_empty()
+            && self
+                .aur_holds
+                .iter()
+                .all(|name| Self::can_hold(&self.scan, name))
+            && let Some(step) = plan
+                .steps
+                .iter_mut()
+                .find(|s| s.source_id == SourceId::aur())
+        {
+            step.command.extend([
+                "--ignore".into(),
+                self.aur_holds.iter().cloned().collect::<Vec<_>>().join(","),
+            ]);
+            step.targets.retain(|n| !self.aur_holds.contains(n));
+        }
+        planner::with_hooks(plan, &self.opts.update, self.privilege_tool())
     }
 
     pub fn sudo_interval(&self) -> Option<std::time::Duration> {
@@ -1922,6 +1952,38 @@ impl App {
         (explicit, deps, runtimes, bytes)
     }
 
+    fn can_hold(scan: &ScanResult, name: &str) -> bool {
+        // IgnorePkg accepts patterns and paru splits commas. Accept literal names only.
+        scan.aur_helper.helper() == Some(crate::providers::aur::AurHelper::Paru)
+            && scan.aur_only.contains(name)
+            && !name.is_empty()
+            && !name.starts_with(['-', '.'])
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"@_+.-".contains(&c))
+            && scan
+                .packages
+                .iter()
+                .any(|p| p.source_id == SourceId::aur() && p.foreign && p.name == name)
+    }
+
+    pub fn hold_candidate(&self) -> Option<&str> {
+        let p = self.selected_package()?;
+        (self.scan_settled()
+            && p.source_id == SourceId::aur()
+            && Self::can_hold(&self.scan, &p.name))
+        .then_some(p.name.as_str())
+    }
+
+    pub fn toggle_hold(&mut self) {
+        let Some(name) = self.hold_candidate().map(str::to_owned) else {
+            return;
+        };
+        if !self.aur_holds.remove(&name) {
+            self.aur_holds.insert(name);
+        }
+    }
+
     pub fn selected_package(&self) -> Option<&Package> {
         self.visible_packages().get(self.pkg_cursor).copied()
     }
@@ -2177,6 +2239,7 @@ mod tests {
             cached_archives: None,
             pacman_estimate: None,
             npm_prefix: None,
+            aur_only: Default::default(),
             services_checked: false,
             pacfiles_checked: false,
             cache_sizes: CacheSizes::default(),

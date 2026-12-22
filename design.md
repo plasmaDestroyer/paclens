@@ -2625,7 +2625,7 @@ YYYY-MM-DD | no --noconfirm for pacman
            | Supersedes Esc for a finished run. A hide key already queued
            | when the run ends must not dismiss output held for reading.
 
-2026-12-22 | Explain unavailable per-package exclusions (#26)
+2026-12-22 | Explain unavailable per-package exclusions (#26, paru superseded 2026-12-23)
            | Repo holds can cause a partial upgrade. Flatpak ref lists age
            | and masks persist. Paru 2.2.1 passed --ignore through to pacman
            | -Q, which rejected the read-only probe. No AUR upgrade behavior
@@ -2645,6 +2645,17 @@ YYYY-MM-DD | no --noconfirm for pacman
            | a dashboard reminder. Failed or cancelled runs retain their
            | outcome. n moves through advisory items, urgent first. A missing
            | service check or incomplete config walk cannot claim a clean tree.
+
+2026-12-23 | Session holds for paru only (#26)
+           | Supersedes the paru decision of 2026-12-22. Query mode did
+           | not establish sync behavior. In paru v2.2.1, --ignore feeds
+           | libalpm and the AUR resolver and is forwarded to pacman.
+           | Require a literal foreign AUR name absent from a complete
+           | local -Sl inventory, even at equal versions. Space toggles it.
+           | Holds survive retries and source toggles. Revalidate on final
+           | scans. No pkgbase in this scan, so split siblings are unknown.
+           | Libraries can move ahead and dependencies may still prompt.
+           | No changes to pacman, Flatpak, other helpers or CLI commands.
 
 ```
 

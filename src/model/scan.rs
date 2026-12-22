@@ -104,6 +104,9 @@ pub struct ScanResult {
     /// Scan-time evidence only. Recheck before dispatching a cached plan.
     #[serde(default)]
     pub npm_prefix: Option<Result<String, String>>,
+    /// Local AUR names absent from a complete sync inventory. Never user holds.
+    #[serde(default)]
+    pub aur_only: std::collections::BTreeSet<String>,
     pub cache_sizes: CacheSizes,
     /// `~/.var/app/<id>` size per Flatpak app that has one — user data the
     /// overlap tradeoff weighs (design §9 heuristic 2). Apps without a
@@ -364,6 +367,7 @@ impl ScanResult {
             cached_archives: None,
             pacman_estimate: None,
             npm_prefix: None,
+            aur_only: Default::default(),
             services_checked: false,
             pacfiles_checked: false,
             cache_sizes: CacheSizes::default(),
