@@ -2659,7 +2659,7 @@ YYYY-MM-DD | no --noconfirm for pacman
            | A failed package list does not prove removal: AUR goes off until
            | the user turns it on. A held name that moves to a repo is
            | pacman's, and -Syu may upgrade it. Holding it there would be a
-           | partial upgrade (§3), so the notice says so and nothing blocks.
+           | partial upgrade (§3), so the notice names the repo, nothing blocks.
 
 ```
 

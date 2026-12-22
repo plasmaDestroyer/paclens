@@ -4116,11 +4116,21 @@ mod tests {
 
     #[test]
     fn reclassified_holds_disable_aur_until_explicit_toggle() {
-        for (gone, unread, notice) in [
-            (true, false, None),
-            (true, true, Some("hold no longer verified: held-bin")),
-            (false, true, Some("hold no longer verified: held-bin")),
-            (false, false, Some("-Syu can upgrade it: held-bin")),
+        let unverified = Some("hold no longer verified: held-bin");
+        // (package gone, inventory failed, only -Qo failed, repo version, notice)
+        for (gone, unread, unowned, repo, notice) in [
+            (true, false, false, None, None),
+            (true, false, true, None, None),
+            (true, true, false, None, unverified),
+            (false, true, false, Some("2"), unverified),
+            (false, false, false, None, unverified),
+            (
+                false,
+                false,
+                false,
+                Some("2"),
+                Some("now in extra, pacman manages it: held-bin"),
+            ),
         ] {
             let mut scan = scan_with(vec![]);
             scan.sources[2].available = true;
@@ -4136,10 +4146,16 @@ mod tests {
             if gone {
                 scan.packages.pop();
             } else {
-                scan.packages.last_mut().unwrap().source_id = SourceId::pacman();
+                let p = scan.packages.last_mut().unwrap();
+                p.source_id = SourceId::pacman();
+                p.repo_version = repo.map(|v| ("extra".into(), v.to_owned()));
+            }
+            if unread || unowned {
+                scan.overlap_failures.insert(SourceId::pacman());
             }
             if unread {
-                scan.overlap_failures.insert(SourceId::pacman());
+                let pacman = scan.sources.iter_mut().find(|s| s.id == SourceId::pacman());
+                pacman.unwrap().scan_error = Some("pacman -Qi failed".into());
             }
             app.replace_scan(scan.clone());
             app.clear_flash();

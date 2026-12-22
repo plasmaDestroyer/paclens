@@ -577,24 +577,27 @@ impl App {
             if Self::can_hold(&scan, name) {
                 return true;
             }
-            // Missing from a failed inventory is not the same as removed.
-            let unread = [SourceId::pacman(), SourceId::aur()]
-                .iter()
-                .any(|id| scan.overlap_failures.contains(id));
-            let owner = scan
-                .packages
-                .iter()
-                .map(|p| (&p.name, &p.source_id))
-                .find(|(n, id)| {
-                    *n == name && (**id == SourceId::pacman() || **id == SourceId::aur())
-                })
-                .map(|(_, id)| id);
-            if !unread && owner == Some(&SourceId::pacman()) {
-                // Holding a repo package would be a partial upgrade (design §3).
+            // Missing from a failed inventory is not the same as removed. A
+            // failed `-Qo` marks the source too, but sets no scan error.
+            let unread = scan.sources.iter().any(|s| {
+                (s.id == SourceId::pacman() || s.id == SourceId::aur())
+                    && s.scan_error.is_some()
+                    && scan.overlap_failures.contains(&s.id)
+            });
+            let still = scan.packages.iter().find(|p| {
+                p.name == *name
+                    && (p.source_id == SourceId::pacman() || p.source_id == SourceId::aur())
+            });
+            // Only a version read from a repo proves that pacman can take it
+            // over. Holding it there would be a partial upgrade (design §3).
+            let repo = still
+                .filter(|p| !unread && p.source_id == SourceId::pacman())
+                .and_then(|p| p.repo_version.as_ref());
+            if let Some((repo, _)) = repo {
                 self.aur_notice = Some(format!(
-                    "AUR off - now pacman's, -Syu can upgrade it: {name}"
+                    "AUR off - now in {repo}, pacman manages it: {name}"
                 ));
-            } else if unread || owner.is_some() {
+            } else if unread || still.is_some() {
                 self.aur_notice = Some(format!("AUR off - hold no longer verified: {name}"));
             }
             false
