@@ -60,6 +60,8 @@ pub struct ActionStep {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKind {
+    PreHook,
+    PostHook,
     Update,
     /// Migration copy step: backup or `cp -aT` of user-owned profile
     /// dirs. Never privileged, regardless of source.
@@ -83,7 +85,12 @@ impl ActionPlan {
     /// plan that said "2 sources" for one tool would be counting commands and
     /// calling them sources.
     pub fn source_count(&self) -> usize {
-        let mut ids: Vec<&SourceId> = self.steps.iter().map(|s| &s.source_id).collect();
+        let mut ids: Vec<&SourceId> = self
+            .steps
+            .iter()
+            .filter(|s| s.kind == ActionKind::Update)
+            .map(|s| &s.source_id)
+            .collect();
         ids.sort_by_key(|id| id.as_str());
         ids.dedup();
         ids.len()

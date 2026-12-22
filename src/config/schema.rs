@@ -81,6 +81,8 @@ pub struct Scan {
 #[serde(default)]
 pub struct Update {
     pub hold_console: bool,
+    pub pre_commands: Vec<String>,
+    pub post_commands: Vec<String>,
     /// Authenticate once at the start of a privileged run and keep the sudo
     /// timestamp warm until it ends, so a long AUR build does not strand the
     /// run on a second prompt. Off by default: while it runs, anything
@@ -114,7 +116,11 @@ impl Update {
     /// installed packages, and a run that exits 0 over that hides it (design
     /// §13, 2026-11-21).
     pub fn ignores(&self, source: &SourceId) -> bool {
-        source.0 != "pacman" && self.ignore_failures.contains(&source.0)
+        match source.as_str() {
+            "pacman" | "pre-hook" => false,
+            "post-hook" => true,
+            _ => self.ignore_failures.contains(&source.0),
+        }
     }
 
     /// The settings a removal session runs with: the sudo loop, never the
@@ -138,6 +144,8 @@ impl Default for Update {
     fn default() -> Self {
         Self {
             hold_console: false,
+            pre_commands: Vec::new(),
+            post_commands: Vec::new(),
             sudo_loop: false,
             sudo_loop_interval: 240,
             layout: "lands".to_string(),

@@ -39,7 +39,12 @@ pub fn run(
 
     let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
     filter.check(&known)?;
-    let plan = planner::plan_full_upgrade(&scan, |id| filter.allows(id));
+    let tool = executor::sudo::detect();
+    let plan = planner::with_hooks(
+        planner::plan_full_upgrade(&scan, |id| filter.allows(id)),
+        &config.update,
+        tool,
+    );
 
     if plan
         .steps
@@ -59,7 +64,6 @@ pub fn run(
     // themselves (design §13, 2026-10-06). `--dry-run` still shows it all.
     // Checked live, before anything asks for a password: pacman would only
     // say "unable to lock database" after the sudo prompt (#5).
-    let tool = executor::sudo::detect();
     let lock = scanner::probe_db_lock();
     let blocked = lock.blocks(&plan).then(|| lock.explain(tool)).flatten();
     if dry_run || plan.is_empty() {
@@ -208,7 +212,8 @@ fn render_plan(
         let line = match executor::skip_reason(step, tool) {
             Some(reason) => s.dim(&format!("skipped — {reason}")),
             None => {
-                let mut cmd = executor::effective_command(step, tool).join(" ");
+                let mut cmd =
+                    crate::format::display_command(&executor::effective_command(step, tool));
                 if parallel && executor::runs_in_background(step, tool) {
                     cmd.push_str(" &");
                 }

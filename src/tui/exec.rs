@@ -150,11 +150,13 @@ fn run_session(
     let script = notes
         + &session_script(
             &runnable,
+            plan.steps
+                .partition_point(|s| s.kind == crate::model::ActionKind::PreHook),
             executor::sudo::worth_priming(&plan, tool),
             update.loop_interval(),
             &status_file,
         );
-    tracing::info!(script = %script, "executing update session (pty)");
+    tracing::info!(steps = runnable.len(), "executing update session (pty)");
     let _ = run_step(
         &["sh".to_string(), "-c".to_string(), script],
         size,
@@ -255,6 +257,7 @@ pub(super) const REFRESH: &str = "sudo -n -v";
 /// prints why and records `<index> held` (#85, design §3).
 fn session_script(
     steps: &[(usize, Vec<String>, bool)],
+    pre_count: usize,
     prime: bool,
     keepalive: Option<std::time::Duration>,
     status_file: &std::path::Path,
@@ -292,6 +295,9 @@ fn session_script(
             ));
         } else {
             script.push_str(&run);
+            if *i < pre_count {
+                script.push_str("[ \"$rc\" = 0 ] || exit \"$rc\"\n");
+            }
         }
     }
     script
@@ -486,6 +492,7 @@ mod tests {
         assert_eq!(shown, r"printf %s 'it'\''s two words' '' '$HOME'");
         let script = session_script(
             &[(0, args.to_vec(), false)],
+            0,
             false,
             None,
             std::path::Path::new("/tmp/s"),
@@ -523,6 +530,7 @@ mod tests {
                 (0, vec!["sudo".into(), "pacman".into(), "-Syu".into()], true),
                 (2, vec!["paru".into(), "-Syu".into()], true),
             ],
+            0,
             true,
             None,
             std::path::Path::new("/tmp/s"),
@@ -541,6 +549,7 @@ mod tests {
     fn the_keepalive_leaves_ctrl_c_stopping_the_run() {
         let script = session_script(
             &[(0, vec!["true".into()], false)],
+            0,
             true,
             Some(std::time::Duration::from_secs(60)),
             std::path::Path::new("/tmp/s"),
@@ -665,6 +674,23 @@ mod tests {
             "{log}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pre_hook_failure_stops_the_pty_script() {
+        let dir = std::env::temp_dir().join(format!("paclens-pty-hooks-{}", std::process::id()));
+        let update = crate::config::schema::Update {
+            pre_commands: vec!["exit 7".into()],
+            post_commands: vec!["echo POST".into()],
+            ..Default::default()
+        };
+        let plan = crate::planner::with_hooks(plan_for("echo WORK"), &update, None);
+        let session = start(plan, None, (24, 80), Some(dir.clone()), update);
+        let (text, report) = drain(&session, None);
+        assert_eq!(report.executed(), 1);
+        assert_eq!(report.failed(), 1);
+        assert!(!text.contains("WORK") && !text.contains("POST"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

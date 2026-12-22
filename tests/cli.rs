@@ -168,6 +168,37 @@ fn update_dry_run_prints_a_plan_and_succeeds() {
 }
 
 #[test]
+fn dry_run_wraps_a_selected_stub_in_hooks() -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let home = sandbox("hook-preview");
+    symlink("/bin/true", home.join("flatpak"))?;
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(
+        config.join("config.toml"),
+        r#"[update]
+pre_commands=["echo PRE"]
+post_commands=["echo POST"]
+"#,
+    )?;
+    let out = Command::new(BIN)
+        .args(["update", "--dry-run", "--only", "flatpak", "--parallel"])
+        .env("PATH", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    let (before, after) = text.split_once("flatpak update").expect("flatpak preview");
+    assert!(
+        before.contains("/bin/sh -c 'echo PRE'") && after.contains("/bin/sh -c 'echo POST'"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(home)
+}
+
+#[test]
 fn bare_update_refuses_to_execute_without_a_terminal() {
     // A bare `update` executes after a y/N prompt, which needs a real stdin.
     // With stdin captured (no TTY) it must refuse up front — before scanning,

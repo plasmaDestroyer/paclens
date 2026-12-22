@@ -2606,6 +2606,14 @@ YYYY-MM-DD | no --noconfirm for pacman
            | Dependencies and changes since the scan are outside the estimate.
            | Never wait on this in update. Other sources remain unknown.
 
+2026-12-22 | Hooks surround every runnable upgrade plan (#20)
+           | Filters and retries change the middle only. No executable
+           | update means no hooks. Only package steps determine sudo priming.
+           | Run /bin/sh -c as the user. A failed pre aborts even parallel
+           | work. Join all workers before post. Ordinary update failures
+           | still get post. A session interrupt stops the shell immediately.
+           | Report post errors without changing the upgrade exit status.
+
 ```
 
 ---

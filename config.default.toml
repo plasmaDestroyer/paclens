@@ -172,6 +172,12 @@ diff_prog = ""
 
 
 [update]
+# Trusted shell commands, run as you, including on retries and filtered runs.
+# Pre failure stops the run. Post runs after ordinary update failures too,
+# but never after a failed pre-command. Post errors do not change the exit code.
+# pre_commands = ["sudo snapper -c root create -d 'pre-paclens'"]
+pre_commands = []
+post_commands = []
 # Require Esc to dismiss finished output. Ctrl-C still quits after completion.
 hold_console = false
 

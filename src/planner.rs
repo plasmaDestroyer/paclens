@@ -25,6 +25,43 @@ struct Built {
     label: String,
 }
 
+/// Wrap only runnable updates. A filter or retry cannot leave hooks alone.
+pub fn with_hooks(
+    mut plan: ActionPlan,
+    update: &crate::config::schema::Update,
+    tool: Option<&str>,
+) -> ActionPlan {
+    if crate::executor::executable_steps(&plan, tool) == 0 {
+        return plan;
+    }
+    let hooks = |commands: &[String], kind, name: &str| {
+        commands
+            .iter()
+            .enumerate()
+            .map(|(i, cmd)| ActionStep {
+                kind,
+                source_id: SourceId(name.into()),
+                label: format!("{name} {}", i + 1),
+                command: vec!["/bin/sh".into(), "-c".into(), cmd.clone()],
+                targets: Vec::new(),
+                privileged: false,
+                interactive: true,
+                pacman_db: false,
+            })
+            .collect::<Vec<_>>()
+    };
+    plan.steps.splice(
+        ..0,
+        hooks(&update.pre_commands, ActionKind::PreHook, "pre-hook"),
+    );
+    plan.steps.extend(hooks(
+        &update.post_commands,
+        ActionKind::PostHook,
+        "post-hook",
+    ));
+    plan
+}
+
 /// Build a plan that runs every available, enabled source's update command
 /// **without having checked what is pending** (user decision 2026-09-17).
 ///

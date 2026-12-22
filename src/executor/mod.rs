@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 
-use crate::model::{ActionPlan, ActionStep, SourceId};
+use crate::model::{ActionKind, ActionPlan, ActionStep, SourceId};
 
 pub use log::UpdateLog;
 
@@ -249,9 +249,9 @@ fn run_step(
     runner: &impl StepRunner,
     capture: bool,
 ) -> StepOutcome {
-    let cmd = argv.join(" ");
+    let cmd = crate::format::display_command(argv);
     let doing = match step.kind {
-        crate::model::ActionKind::Update => format!("running {cmd}"),
+        ActionKind::Update | ActionKind::PreHook | ActionKind::PostHook => format!("running {cmd}"),
         crate::model::ActionKind::Migrate => format!("copying {}", step.targets.join(", ")),
         crate::model::ActionKind::Remove => format!("removing {}", step.targets.join(", ")),
     };
@@ -323,8 +323,10 @@ fn foreground_step(step: &ActionStep, runner: &impl StepRunner, tool: Option<&st
             let argv = effective_command(step, tool);
             // The TUI is suspended (or we are in plain CLI mode): give the raw
             // terminal a header so the user knows whose output follows (P1).
-            if runner.announces(&argv) {
-                println!(":: {}", argv.join(" "));
+            if matches!(step.kind, ActionKind::PreHook | ActionKind::PostHook)
+                || runner.announces(&argv)
+            {
+                println!(":: {}", crate::format::display_command(&argv));
             }
             run_step(step, &argv, runner, false)
         }
@@ -339,12 +341,16 @@ fn foreground_steps<'a>(
     tool: Option<&str>,
 ) -> Vec<(usize, StepOutcome)> {
     let mut done: Vec<(usize, &ActionStep, StepOutcome)> = Vec::new();
+    let mut aborted = false;
     for (i, step) in steps {
-        let outcome = if held_back(step, done.iter().map(|(_, s, o)| (*s, &o.status))) {
+        let outcome = if aborted {
+            skipped_step(step, "pre-hook failed")
+        } else if held_back(step, done.iter().map(|(_, s, o)| (*s, &o.status))) {
             skipped_step(step, DB_NOT_FINISHED)
         } else {
             foreground_step(step, runner, tool)
         };
+        aborted |= step.kind == ActionKind::PreHook && outcome.status != StepStatus::Succeeded;
         done.push((i, step, outcome));
     }
     done.into_iter().map(|(i, _, o)| (i, o)).collect()
@@ -443,6 +449,24 @@ pub fn execute_concurrent(
 ) -> ExecutionReport {
     open_session(plan, log, tool);
 
+    let pre = plan
+        .steps
+        .partition_point(|s| s.kind == ActionKind::PreHook);
+    let post = plan
+        .steps
+        .partition_point(|s| s.kind != ActionKind::PostHook);
+    let mut outcomes: Vec<_> = foreground_steps(plan.steps[..pre].iter().enumerate(), runner, tool)
+        .into_iter()
+        .map(|(_, o)| o)
+        .collect();
+    if outcomes.iter().any(|o| o.status != StepStatus::Succeeded) {
+        outcomes.extend(
+            plan.steps[pre..]
+                .iter()
+                .map(|s| skipped_step(s, "pre-hook failed")),
+        );
+        return close_session(plan, outcomes, log);
+    }
     let in_background: Vec<bool> = plan
         .steps
         .iter()
@@ -469,7 +493,7 @@ pub fn execute_concurrent(
             plan.steps
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| !in_background[*i]),
+                .filter(|(i, _)| (pre..post).contains(i) && !in_background[*i]),
             runner,
             tool,
         );
@@ -488,7 +512,7 @@ pub fn execute_concurrent(
     });
 
     indexed.sort_by_key(|(i, _)| *i);
-    let outcomes: Vec<StepOutcome> = indexed.into_iter().map(|(_, o)| o).collect();
+    outcomes.extend(indexed.into_iter().map(|(_, o)| o));
 
     // Replay what ran behind the foreground, labelled, in plan order. Held
     // back until now rather than printed on arrival: two steps writing to one
@@ -500,6 +524,11 @@ pub fn execute_concurrent(
         }
     }
 
+    outcomes.extend(
+        foreground_steps(plan.steps[post..].iter().enumerate(), runner, tool)
+            .into_iter()
+            .map(|(_, o)| o),
+    );
     close_session(plan, outcomes, log)
 }
 
@@ -514,7 +543,11 @@ pub fn ignored_line(
     let names: Vec<&str> = report
         .steps
         .iter()
-        .filter(|s| matches!(s.status, StepStatus::Failed { .. }) && ignores(&s.source_id))
+        .filter(|s| {
+            s.source_id.as_str() != "post-hook"
+                && matches!(s.status, StepStatus::Failed { .. })
+                && ignores(&s.source_id)
+        })
         .map(|s| s.label.as_str())
         .collect();
     (!names.is_empty()).then(|| {
@@ -961,6 +994,43 @@ mod tests {
         st.label = program.to_string();
         st.interactive = false;
         st
+    }
+
+    #[test]
+    fn hook_barriers_apply_to_both_executors() {
+        let dir = sandbox("hooks");
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        let update = crate::config::schema::Update {
+            pre_commands: vec!["before".into()],
+            post_commands: vec!["after".into()],
+            ignore_failures: vec!["pre-hook".into()],
+            ..Default::default()
+        };
+        assert!(crate::planner::with_hooks(plan(vec![]), &update, None).is_empty());
+        let p = crate::planner::with_hooks(plan(vec![background_step("work")]), &update, None);
+        assert_eq!(p.source_count(), 1);
+        for concurrent in [false, true] {
+            for (fail, count, fatal) in [("before", 1, 1), ("work", 3, 1), ("after", 3, 0)] {
+                let runner = ParallelRunner::new(Duration::ZERO, fail);
+                let report = if concurrent {
+                    execute_concurrent(&p, &runner, &mut log, None)
+                } else {
+                    execute(&p, &runner, &mut log, None)
+                };
+                assert_eq!(report.fatal(|id| update.ignores(id)), fatal);
+                assert_eq!(report.failed(), 1);
+                let calls = runner.calls.lock().unwrap();
+                assert_eq!(calls.len(), count);
+                assert_eq!(calls[0].0, "terminal");
+                assert_eq!(calls[0].1[2], "before");
+                if count == 3 {
+                    assert_eq!(calls[1].1[0], "work");
+                    assert_eq!(calls[2].0, "terminal");
+                    assert_eq!(calls[2].1[2], "after");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

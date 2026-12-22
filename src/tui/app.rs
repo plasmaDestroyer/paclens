@@ -21,7 +21,7 @@ pub struct AppOptions {
     pub hold_console: bool,
     /// `config.why.max_depth`.
     pub why_depth: u32,
-    pub sudo_interval: Option<std::time::Duration>,
+    pub update: crate::config::schema::Update,
     /// The privilege tool detected at startup (design §11), if any.
     pub privilege_tool: Option<&'static str>,
     /// `config.overlap.ignore`, for the dashboard's overlap count.
@@ -42,7 +42,7 @@ impl AppOptions {
     pub fn from_config(config: &Config, privilege_tool: Option<&'static str>) -> Self {
         AppOptions {
             hold_console: config.update.hold_console,
-            sudo_interval: config.update.loop_interval(),
+            update: config.update.clone(),
             why_depth: config.why.max_depth,
             privilege_tool,
             overlap_ignore: config.overlap.ignore.clone(),
@@ -58,7 +58,7 @@ impl AppOptions {
     pub fn test() -> Self {
         AppOptions {
             hold_console: false,
-            sudo_interval: None,
+            update: Default::default(),
             why_depth: 20,
             privilege_tool: Some("sudo"),
             overlap_ignore: Vec::new(),
@@ -1105,11 +1105,15 @@ impl App {
     /// The plan for the currently enabled sources — the same full upgrade
     /// `paclens update` runs (P5).
     pub fn update_plan(&self) -> ActionPlan {
-        planner::plan_full_upgrade(&self.scan, |id| self.is_enabled(id))
+        planner::with_hooks(
+            planner::plan_full_upgrade(&self.scan, |id| self.is_enabled(id)),
+            &self.opts.update,
+            self.privilege_tool(),
+        )
     }
 
     pub fn sudo_interval(&self) -> Option<std::time::Duration> {
-        self.opts.sudo_interval
+        self.opts.update.loop_interval()
     }
 
     pub fn privilege_tool(&self) -> Option<&'static str> {
@@ -1321,7 +1325,12 @@ impl App {
         let executed = report.executed();
         // A cancelled run changed nothing, so the plan stays as it was: a
         // cancelled retry must not turn pacman back on.
-        if executed > 0 {
+        if executed > 0
+            && !report.steps.iter().any(|s| {
+                s.source_id.as_str() == "pre-hook"
+                    && s.status != crate::executor::StepStatus::Succeeded
+            })
+        {
             self.retry.clear();
             for s in &report.steps {
                 // A step held back behind a failed pacman (#85) is retried with
@@ -1379,6 +1388,7 @@ impl App {
             .update_plan()
             .steps
             .into_iter()
+            .filter(|s| s.kind == crate::model::ActionKind::Update)
             .map(|s| s.source_id)
             .collect();
         // While a run is behind the dashboard, `u` shows it instead.
