@@ -1,0 +1,2 @@
+Filesystem            Avail
+/dev/nvme0n1p7 172967358464

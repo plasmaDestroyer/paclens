@@ -511,6 +511,18 @@ pub fn scan_and_store_with(
     Ok(scan)
 }
 
+// Btrfs subvolumes can have distinct st_dev values on one backing device.
+fn volume_space(runner: &dyn CommandRunner, path: &str) -> Option<(u64, String)> {
+    let df = runner
+        .run("df", &["-B1", "--output=source,avail", "--", path])
+        .ok()?;
+    let mut lines = df.stdout.lines();
+    lines.next()?;
+    let (source, avail) = lines.next()?.trim().rsplit_once(char::is_whitespace)?;
+    (df.exit_code == 0 && lines.next().is_none())
+        .then_some((avail.parse().ok()?, source.trim_end().to_owned()))
+}
+
 fn pacman_estimate(
     runner: &dyn CommandRunner,
     scan: &ScanResult,
@@ -526,26 +538,34 @@ fn pacman_estimate(
         });
     let (download_upper_bytes, net_bytes) =
         pacman::upgrade_sizes(runner, db.to_str()?, &scan.updates, &scan.packages)?;
-    let free = |key| -> Option<u64> {
-        let path = runner.run("pacman-conf", &[key]).ok()?;
-        let path = (path.exit_code == 0).then_some(path.stdout.lines().next()?)?;
-        if !Path::new(path).is_absolute() {
-            return None;
-        }
-        let df = runner
-            .run("df", &["-B1", "--output=avail", "--", path])
-            .ok()?;
-        (df.exit_code == 0)
-            .then_some(df.stdout.lines().nth(1)?)?
-            .trim()
-            .parse()
-            .ok()
+    let paths = |key| {
+        let out = runner.run("pacman-conf", &[key]).ok()?;
+        let mut lines = out.stdout.lines();
+        let first = lines.next()?;
+        (out.exit_code == 0 && Path::new(first).is_absolute())
+            .then(|| (first.to_owned(), lines.next().is_some()))
     };
+    let cache = paths("CacheDir");
+    let root = paths("RootDir");
+    let (cache_free_bytes, cache_source) = cache
+        .as_ref()
+        .and_then(|(p, _)| volume_space(runner, p))
+        .unzip();
+    let (root_free_bytes, root_source) = root
+        .as_ref()
+        .and_then(|(p, _)| volume_space(runner, p))
+        .unzip();
+    let shared_filesystem = cache_source.zip(root_source).and_then(|(a, b)| {
+        (a.starts_with('/') && b.starts_with('/') && !a.contains('�') && !b.contains('�'))
+            .then_some(a == b)
+    });
     Some(crate::model::UpgradeEstimate {
         download_upper_bytes,
         net_bytes,
-        cache_free_bytes: free("CacheDir"),
-        root_free_bytes: free("RootDir"),
+        cache_free_bytes,
+        root_free_bytes,
+        shared_filesystem,
+        measured_cache_dir: cache.and_then(|(p, multiple)| multiple.then_some(p)),
     })
 }
 
@@ -1985,6 +2005,22 @@ mod tests {
     /// package a repository shipped (#77).
     const QI_LOCAL: &str = include_str!("../../tests/fixtures/pacman/qi_local_build.txt");
     const QUA_FIXTURE: &str = include_str!("../../tests/fixtures/aur/qua.txt");
+
+    #[test]
+    fn df_reports_backing_device_and_available_bytes() {
+        let raw = include_str!("../../tests/fixtures/pacman/df_source.txt");
+        let runner = MockRunner::new().with("df -B1 --output=source,avail -- /cache", raw, 0);
+        let (bytes, source) = super::volume_space(&runner, "/cache").unwrap();
+        assert_eq!(source, "/dev/nvme0n1p7");
+        assert_eq!(
+            bytes,
+            raw.split_whitespace()
+                .last()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        );
+    }
 
     #[test]
     fn holds_require_complete_repo_absence_even_for_equal_versions() {

@@ -49,6 +49,11 @@ pub struct UpgradeEstimate {
     pub net_bytes: i64,
     pub cache_free_bytes: Option<u64>,
     pub root_free_bytes: Option<u64>,
+    #[serde(default)]
+    pub shared_filesystem: Option<bool>,
+    /// First configured cache directory when more than one is listed.
+    #[serde(default)]
+    pub measured_cache_dir: Option<String>,
 }
 
 impl UpgradeEstimate {
@@ -60,6 +65,12 @@ impl UpgradeEstimate {
             if self.net_bytes < 0 { "-" } else { "+" },
             human_bytes(self.net_bytes.unsigned_abs())
         );
+        if let Some(path) = &self.measured_cache_dir {
+            line.push_str(&format!(
+                " / cache {}",
+                crate::format::display_command(std::slice::from_ref(path))
+            ));
+        }
         for (name, free, need) in [
             ("cache", self.cache_free_bytes, self.download_upper_bytes),
             ("root", self.root_free_bytes, self.net_bytes.max(0) as u64),
@@ -70,8 +81,43 @@ impl UpgradeEstimate {
                 _ => {}
             }
         }
+        match (
+            self.shared_filesystem,
+            self.cache_free_bytes,
+            self.root_free_bytes,
+        ) {
+            (Some(false), _, _) => {}
+            (Some(true), Some(cache), Some(root)) => {
+                let combined =
+                    u128::from(self.download_upper_bytes) + self.net_bytes.max(0) as u128;
+                if u128::from(cache.min(root)) < combined {
+                    line.push_str(" / low combined space");
+                }
+            }
+            _ => line.push_str(" / combined space unknown"),
+        }
         line
     }
+}
+
+#[test]
+fn shared_space_counts_download_and_positive_growth() {
+    let mut e = UpgradeEstimate {
+        download_upper_bytes: 80,
+        net_bytes: 30,
+        cache_free_bytes: Some(100),
+        root_free_bytes: Some(105),
+        shared_filesystem: Some(true),
+        measured_cache_dir: Some("/cache/one".into()),
+    };
+    assert!(e.summary().contains("low combined space") && e.summary().contains("/cache/one"));
+    e.shared_filesystem = Some(false);
+    assert!(!e.summary().contains("combined"));
+    e.shared_filesystem = None;
+    assert!(e.summary().contains("combined space unknown"));
+    e.shared_filesystem = Some(true);
+    e.net_bytes = -10;
+    assert!(!e.summary().contains("low"));
 }
 
 #[test]
@@ -81,6 +127,8 @@ fn space_warnings_distinguish_missing_from_low() {
         net_bytes: -10,
         cache_free_bytes: None,
         root_free_bytes: Some(0),
+        shared_filesystem: None,
+        measured_cache_dir: None,
     };
     assert!(e.summary().contains("cache free unknown"));
     assert!(!e.summary().contains("low root"));
