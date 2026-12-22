@@ -34,6 +34,18 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
         render_too_small(frame, area, &app.theme);
         return None;
     }
+    let displayed = draw_screen(frame, area, app);
+    if app.auto() {
+        // On every screen while it is on, not only when it was turned on.
+        let mark = " full auto on ";
+        let w = mark.len() as u16;
+        let rect = Rect::new(area.right() - w - 2, area.y, w, 1);
+        frame.render_widget(Span::styled(mark, app.theme.error), rect);
+    }
+    displayed
+}
+
+fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model::ActionPlan> {
     // No cold-start splash: the scan reports its detected sources before it
     // counts anything, so the first frame is a dashboard with rows in it
     // (design §13, 2026-09-09).
@@ -174,6 +186,11 @@ fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
         ),
         Line::from("You give up the last look at what gets installed."),
     ];
+    if app.scan().aur_helper.helper() == Some(crate::providers::aur::AurHelper::Paru) {
+        text.push(Line::from(
+            "If paru is set to skip review, new AUR build scripts run unseen.",
+        ));
+    }
     if app.privilege_tool() == Some("sudo") {
         text.push(Line::from(
             "sudo stays unlocked until the run ends, for anything running as you.",
@@ -187,7 +204,7 @@ fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
         Line::default(),
         keys_line(theme, &[("y", "turn on"), ("any other key", "leave it off")]),
     ]);
-    let rect = centered(area, 66.min(area.width), 16.min(area.height));
+    let rect = centered(area, 70.min(area.width), 17.min(area.height));
     let block = panel(theme, " turn on full auto? ");
     let inner = block.inner(rect);
     frame.render_widget(ratatui::widgets::Clear, rect);
@@ -217,8 +234,7 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
     let title = if let Some(reason) = view.waiting {
         format!(" waiting for you: {reason} ")
     } else if running {
-        let auto = if app.auto() { " · full auto" } else { "" };
-        format!(" paclens · updating{auto} {} ", app.spinner())
+        format!(" paclens · updating {} ", app.spinner())
     } else {
         " paclens · update finished ".to_string()
     };
@@ -393,11 +409,7 @@ fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::Lo
 /// comfortable size it falls back to the flat single-table layout.
 fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model::ActionPlan> {
     let theme = &app.theme;
-    let mut block = panel(theme, " paclens ");
-    if app.auto() {
-        // On screen for as long as it is on, not only when it was turned on.
-        block = block.title(Span::styled(" full auto on · a off ", theme.error));
-    }
+    let block = panel(theme, " paclens ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -4225,8 +4237,23 @@ mod tests {
         for (w, h) in [(80, 24), (140, 40)] {
             assert!(render(&app, w, h).contains("full auto on"));
         }
-        app.start_exec(20, 76, crate::tui::app::ExecKind::Update);
-        assert!(render(&app, 80, 24).contains("updating · full auto"));
+        type Open = fn(&mut App);
+        let screens: [(&str, Open); 7] = [
+            ("packages", App::open_packages),
+            ("overlaps", App::open_overlaps),
+            ("storage", App::open_storage),
+            ("cleanup", App::open_cleanup),
+            ("history", App::open_history),
+            ("log", |a| a.open_log("x".into())),
+            ("console", |a| {
+                a.start_exec(20, 76, crate::tui::app::ExecKind::Update)
+            }),
+        ];
+        for (name, open) in screens {
+            open(&mut app);
+            let text = render(&app, 80, 24);
+            assert!(text.contains("full auto on"), "{name}: {text}");
+        }
     }
 
     #[test]

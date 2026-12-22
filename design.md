@@ -2626,6 +2626,9 @@ YYYY-MM-DD | no --noconfirm for pacman
            | is a child, so it is gone or the answer is not sent. Who reads
            | it: pacman waits there until answered. Left open: something
            | kills pacman between the check and the key, a few microseconds.
+           | paru asks for itself only when its config skips PKGBUILD review,
+           | which the warning names. With `NewsOnUpgrade` it asks the same
+           | words after Arch news, so there paru's question stays manual.
            | It implies the sudo loop, and the warning says so. TUI only:
            | `paclens update` gives the helper the real terminal, with no
            | pty to answer on.

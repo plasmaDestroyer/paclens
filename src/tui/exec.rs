@@ -47,6 +47,28 @@ pub fn routine_asker(line: &str) -> Option<&'static str> {
     }
 }
 
+/// With `NewsOnUpgrade`, paru asks the same words after printing Arch news,
+/// and nothing on the screen tells the two apart (#27).
+fn paru_may_ask_about_news() -> bool {
+    let user = directories::BaseDirs::new().map(|d| d.config_dir().join("paru/paru.conf"));
+    [
+        std::env::var_os("PARU_CONF").map(Into::into),
+        user,
+        Some("/etc/paru.conf".into()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|path: std::path::PathBuf| std::fs::read_to_string(path).ok())
+    .any(|conf| sets_news(&conf))
+}
+
+/// An `Include` may set it too, and is not followed: that counts as set.
+fn sets_news(conf: &str) -> bool {
+    conf.lines()
+        .filter_map(|l| l.split(['=', '#']).next())
+        .any(|key| matches!(key.trim(), "NewsOnUpgrade" | "Include"))
+}
+
 /// Handles to a running session: events out, forwarded key bytes in.
 pub struct ExecSession {
     pub events: mpsc::Receiver<ExecEvent>,
@@ -410,7 +432,9 @@ fn run_step(
                     Input::Keys(bytes) => bytes,
                     Input::Yes(asker) => {
                         let pid = pty.child.process_id();
-                        if !pid.is_some_and(|pid| pty::waits_alone(pid, asker)) {
+                        if !pid.is_some_and(|pid| pty::waits_alone(pid, asker))
+                            || (asker == "paru" && paru_may_ask_about_news())
+                        {
                             let _ = events.send(ExecEvent::Unanswered);
                             continue;
                         }
@@ -768,6 +792,13 @@ mod tests {
             "{log}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paru_news_is_the_users_to_read() {
+        assert!(sets_news("[options]\nPgpFetch\n NewsOnUpgrade\n"));
+        assert!(sets_news("Include = /etc/other.conf"));
+        assert!(!sets_news("[options]\n#NewsOnUpgrade\nSkipReview\n"));
     }
 
     /// The question on the screen is not enough: `sh` is not pacman.
