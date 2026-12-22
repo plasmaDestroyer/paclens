@@ -206,7 +206,13 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
             ],
         )
     } else {
-        keys_line(theme, &[("any key", "back to the dashboard")])
+        keys_line(
+            theme,
+            &[(
+                if app.hold_console() { "esc" } else { "any key" },
+                "back to the dashboard",
+            )],
+        )
     };
     frame.render_widget(Paragraph::new(footer), chunks[1]);
 }

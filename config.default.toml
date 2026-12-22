@@ -172,6 +172,8 @@ diff_prog = ""
 
 
 [update]
+# Require Esc to dismiss finished output. Ctrl-C still quits after completion.
+hold_console = false
 
 # Authenticate once at the start of a privileged run and keep the sudo
 # timestamp warm until it ends. Without this, a long AUR build can outlast

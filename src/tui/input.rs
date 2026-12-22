@@ -249,10 +249,13 @@ pub fn map_log_key(key: KeyEvent) -> Action {
 /// through to the pty — Ctrl-C included (it interrupts the child, exactly
 /// like a terminal; quitting the TUI mid-update is not on offer). When
 /// `done`, any key returns to the dashboard; Ctrl-C quits again.
-pub fn map_exec_key(key: KeyEvent, done: bool) -> Action {
+pub fn map_exec_key(key: KeyEvent, done: bool, hold: bool) -> Action {
     if done {
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             return Action::Quit;
+        }
+        if hold && key.code != KeyCode::Esc {
+            return Action::Ignore;
         }
         return Action::ExecDismiss;
     }
@@ -316,14 +319,30 @@ mod tests {
     fn esc_hides_a_running_console() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let key = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
-        assert_eq!(map_exec_key(key, false), Action::HideExec);
+        assert_eq!(map_exec_key(key, false, false), Action::HideExec);
         // A finished console has nothing to hide behind: any key dismisses.
-        assert_eq!(map_exec_key(key, true), Action::ExecDismiss);
+        assert_eq!(map_exec_key(key, true, false), Action::ExecDismiss);
     }
     use super::*;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn held_console_requires_escape() {
+        assert_eq!(
+            map_exec_key(plain(KeyCode::Enter), true, true),
+            Action::Ignore
+        );
+        assert_eq!(
+            map_exec_key(plain(KeyCode::Esc), true, true),
+            Action::ExecDismiss
+        );
+        assert_eq!(
+            map_exec_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), true, true),
+            Action::Quit
+        );
     }
 
     fn plain(code: KeyCode) -> KeyEvent {
@@ -554,7 +573,7 @@ mod tests {
             Action::Quit
         );
         assert_eq!(
-            map_exec_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), true),
+            map_exec_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), true, false),
             Action::Quit
         );
     }
@@ -575,20 +594,20 @@ mod tests {
             KeyCode::Enter,
         ] {
             assert_eq!(
-                map_exec_key(plain(code), false),
+                map_exec_key(plain(code), false, false),
                 Action::ExecKey(plain(code))
             );
         }
         // Ctrl-C too: it must interrupt the CHILD, not the TUI.
         let ctrl_c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(map_exec_key(ctrl_c, false), Action::ExecKey(ctrl_c));
+        assert_eq!(map_exec_key(ctrl_c, false, false), Action::ExecKey(ctrl_c));
         // Done: any key returns to the dashboard.
         assert_eq!(
-            map_exec_key(plain(KeyCode::Char('x')), true),
+            map_exec_key(plain(KeyCode::Char('x')), true, false),
             Action::ExecDismiss
         );
         assert_eq!(
-            map_exec_key(plain(KeyCode::Enter), true),
+            map_exec_key(plain(KeyCode::Enter), true, false),
             Action::ExecDismiss
         );
     }

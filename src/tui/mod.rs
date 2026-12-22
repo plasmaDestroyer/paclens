@@ -12,6 +12,7 @@ mod exec;
 pub(crate) mod input;
 mod theme;
 
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -103,12 +104,57 @@ pub fn run(
     result
 }
 
+#[derive(Default)]
+struct RunTitle(bool);
+
+impl RunTitle {
+    fn set(&mut self, out: &mut impl Write, label: &str) -> std::io::Result<()> {
+        if !self.0 {
+            self.0 = true;
+            write!(out, "\x1b[22;2t")?;
+        }
+        let safe = crate::format::display_command(&[label.to_owned()]);
+        write!(out, "\x1b]2;paclens · {safe}\x07")?;
+        out.flush()
+    }
+
+    fn restore(&mut self, out: &mut impl Write) {
+        if std::mem::take(&mut self.0) {
+            let _ = out.write_all(b"\x1b[23;2t");
+            let _ = out.flush();
+        }
+    }
+}
+
+impl Drop for RunTitle {
+    fn drop(&mut self) {
+        self.restore(&mut std::io::stdout());
+    }
+}
+
+#[test]
+fn title_stack_balances_and_escapes_steps() -> std::io::Result<()> {
+    let mut title = RunTitle::default();
+    let mut out = Vec::new();
+    title.set(&mut out, "first")?;
+    title.set(&mut out, "second\x07\x1b")?;
+    title.restore(&mut out);
+    title.restore(&mut out);
+    let text = String::from_utf8_lossy(&out);
+    assert_eq!(text.matches("\x1b[22;2t").count(), 1);
+    assert_eq!(text.matches("\x1b[23;2t").count(), 1);
+    assert_eq!(text.matches('\x07').count(), 2);
+    Ok(())
+}
+
 fn run_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
     mut job: Option<ScanJob>,
     config: &Config,
 ) -> anyhow::Result<()> {
+    let decorate = app.theme.glyphs == crate::glyphs::UNICODE && std::io::stdout().is_terminal();
+    let mut title = RunTitle::default();
     let mut exec_session: Option<exec::ExecSession> = None;
     loop {
         // The scrolloff math needs the package table's viewport; only the
@@ -162,9 +208,14 @@ fn run_loop(
         if let Some(session) = &exec_session {
             loop {
                 match session.events.try_recv() {
+                    Ok(exec::ExecEvent::Step(label)) => {
+                        if decorate {
+                            let _ = title.set(&mut std::io::stdout(), &label);
+                        }
+                    }
                     Ok(exec::ExecEvent::Bytes(bytes)) => app.exec_feed(&bytes),
                     Ok(exec::ExecEvent::Done(report)) => {
-                        app.exec_feed(b"\r\n\x1b[2mdone - press any key to continue\x1b[0m\r\n");
+                        app.exec_feed(b"\r\n\x1b[2mdone\x1b[0m\r\n");
                         app.exec_finish(report);
                         exec_session = None;
                         // Hidden: nobody is looking at the console to
@@ -195,13 +246,17 @@ fn run_loop(
             }
         }
 
+        if exec_session.is_none() {
+            title.restore(&mut std::io::stdout());
+        }
+
         // Wait for a key with a timeout so the spinner keeps animating.
         let tick = TICK;
         if !event::poll(tick).context("failed to poll for terminal events")? {
             app.tick();
             continue;
         }
-        let action = read_action(app.input_mode(), app.exec_is_done())?;
+        let action = read_action(app.input_mode(), app.exec_is_done(), app.hold_console())?;
         // A key press dismisses any flash; handlers set fresh ones below.
         app.clear_flash();
 
@@ -467,7 +522,7 @@ fn finish_exec(app: &mut App, job: &mut Option<ScanJob>, config: &Config) {
 }
 
 /// Read the pending key press and map it with the active mode's key map.
-fn read_action(mode: InputMode, exec_done: bool) -> anyhow::Result<Action> {
+fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<Action> {
     match event::read().context("failed to read a terminal event")? {
         Event::Key(key) if key.kind == KeyEventKind::Press => Ok(match mode {
             InputMode::Help => Action::ToggleHelp,
@@ -488,7 +543,7 @@ fn read_action(mode: InputMode, exec_done: bool) -> anyhow::Result<Action> {
             InputMode::History => map_history_key(key),
             InputMode::PackageFilter => map_filter_key(key),
             InputMode::LogView => map_log_key(key),
-            InputMode::Exec => map_exec_key(key, exec_done),
+            InputMode::Exec => map_exec_key(key, exec_done, hold),
         }),
         _ => Ok(Action::Ignore),
     }

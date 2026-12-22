@@ -2593,6 +2593,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | at grapheme boundaries and count those rows for scrolling. No
            | unstable rendered-line-info feature required.
 
+2026-12-22 | Hold finished console output with update.hold_console (#25)
+           | Esc already leaves a running console. Reuse it after completion.
+           | Push the title once per run and pop on exit. Read step indices
+           | from the shell status file, never from child terminal output.
+           | Very short steps can finish between samples. No inferred counts.
+
 ```
 
 ---

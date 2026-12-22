@@ -18,6 +18,7 @@ use crate::tui::theme::Theme;
 
 /// Startup knobs the `App` keeps for the whole session.
 pub struct AppOptions {
+    pub hold_console: bool,
     /// `config.why.max_depth`.
     pub why_depth: u32,
     pub sudo_interval: Option<std::time::Duration>,
@@ -40,6 +41,7 @@ pub struct AppOptions {
 impl AppOptions {
     pub fn from_config(config: &Config, privilege_tool: Option<&'static str>) -> Self {
         AppOptions {
+            hold_console: config.update.hold_console,
             sudo_interval: config.update.loop_interval(),
             why_depth: config.why.max_depth,
             privilege_tool,
@@ -55,6 +57,7 @@ impl AppOptions {
     #[cfg(test)]
     pub fn test() -> Self {
         AppOptions {
+            hold_console: false,
             sudo_interval: None,
             why_depth: 20,
             privilege_tool: Some("sudo"),
@@ -1205,6 +1208,10 @@ impl App {
 
     // --- console in the background ---
     /// Is a run going on behind the screens?
+    pub fn hold_console(&self) -> bool {
+        self.opts.hold_console
+    }
+
     pub fn exec_hidden(&self) -> bool {
         self.exec.is_some() && self.exec_hidden
     }

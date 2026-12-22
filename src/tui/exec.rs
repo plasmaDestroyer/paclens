@@ -19,6 +19,7 @@ use crate::model::ActionPlan;
 
 /// What the worker streams back to the event loop.
 pub enum ExecEvent {
+    Step(String),
     /// A chunk of raw pty output (escape codes included — vt100 renders it).
     Bytes(Vec<u8>),
     /// The whole session finished; the report is final.
@@ -159,6 +160,16 @@ fn run_session(
         size,
         &events,
         &input,
+        || {
+            let status = std::fs::read_to_string(&status_file).ok()?;
+            let index = status
+                .lines()
+                .last()?
+                .strip_suffix(" running")?
+                .parse::<usize>()
+                .ok()?;
+            plan.steps.get(index).map(|step| step.label.clone())
+        },
     );
 
     let recorded = std::fs::read_to_string(&status_file).unwrap_or_default();
@@ -271,7 +282,7 @@ fn session_script(
         let cmd: Vec<String> = argv.iter().map(|a| sh_quote(a)).collect();
         let shown = sh_quote(&display_command(argv));
         let run = format!(
-            "printf '\\033[1m:: %s\\033[0m\\n' {shown}\ncur={i}\n{}\nrc=$?\necho \"{i} $rc\" >> {file}\ncur=\n",
+            "printf '\\033[1m:: %s\\033[0m\\n' {shown}\ncur={i}\necho \"{i} running\" >> {file}\n{}\nrc=$?\necho \"{i} $rc\" >> {file}\ncur=\n",
             cmd.join(" ")
         );
         if *pacman_db {
@@ -310,6 +321,7 @@ fn run_step(
     (rows, cols): (u16, u16),
     events: &mpsc::Sender<ExecEvent>,
     input: &mpsc::Receiver<Vec<u8>>,
+    current: impl Fn() -> Option<String>,
 ) -> StepStatus {
     let mut pty = match pty::spawn(argv, rows, cols) {
         Ok(pty) => pty,
@@ -323,7 +335,14 @@ fn run_step(
     let pump = spawn_pump(reader, events.clone());
 
     // Drain forwarded keys into the pty while the child runs.
+    let mut previous = None;
     let status = loop {
+        if let Some(label) = current()
+            && previous.as_ref() != Some(&label)
+        {
+            let _ = events.send(ExecEvent::Step(label.clone()));
+            previous = Some(label);
+        }
         match pty.child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) => {}
@@ -410,6 +429,7 @@ mod tests {
                 .events
                 .recv_timeout(std::time::Duration::from_secs(10))
             {
+                Ok(ExecEvent::Step(_)) => continue,
                 Ok(ExecEvent::Bytes(bytes)) => {
                     text.push_str(&String::from_utf8_lossy(&bytes));
                     if let Some((trigger, reply)) = answer
@@ -491,7 +511,7 @@ mod tests {
     #[test]
     fn statuses_parse_and_garbage_is_skipped() {
         assert_eq!(
-            parse_statuses("0 0\n1 2\nnope\n2 held\n3 x\n"),
+            parse_statuses("0 running\n0 0\n1 2\nnope\n2 held\n3 x\n"),
             vec![(0, Some(0)), (1, Some(2)), (2, None)]
         );
     }

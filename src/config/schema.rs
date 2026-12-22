@@ -80,6 +80,7 @@ pub struct Scan {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Update {
+    pub hold_console: bool,
     /// Authenticate once at the start of a privileged run and keep the sudo
     /// timestamp warm until it ends, so a long AUR build does not strand the
     /// run on a second prompt. Off by default: while it runs, anything
@@ -136,6 +137,7 @@ impl Update {
 impl Default for Update {
     fn default() -> Self {
         Self {
+            hold_console: false,
             sudo_loop: false,
             sudo_loop_interval: 240,
             layout: "lands".to_string(),
