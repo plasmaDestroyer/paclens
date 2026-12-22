@@ -4116,7 +4116,12 @@ mod tests {
 
     #[test]
     fn reclassified_holds_disable_aur_until_explicit_toggle() {
-        for gone in [true, false] {
+        for (gone, unread, notice) in [
+            (true, false, None),
+            (true, true, Some("hold no longer verified: held-bin")),
+            (false, true, Some("hold no longer verified: held-bin")),
+            (false, false, Some("-Syu can upgrade it: held-bin")),
+        ] {
             let mut scan = scan_with(vec![]);
             scan.sources[2].available = true;
             let mut p = pkg("held-bin", SourceId::aur());
@@ -4133,11 +4138,16 @@ mod tests {
             } else {
                 scan.packages.last_mut().unwrap().source_id = SourceId::pacman();
             }
+            if unread {
+                scan.overlap_failures.insert(SourceId::pacman());
+            }
             app.replace_scan(scan.clone());
             app.clear_flash();
             app.replace_scan(scan);
-            assert_eq!(app.is_enabled(&SourceId::aur()), gone);
-            assert_eq!(render(&app, 80, 24).contains("AUR off"), !gone);
+            assert_eq!(app.is_enabled(&SourceId::aur()), notice.is_none());
+            let text = render(&app, 80, 24);
+            assert_eq!(text.contains("AUR off"), notice.is_some());
+            assert!(notice.is_none_or(|n| text.contains(n)), "{text}");
         }
     }
 

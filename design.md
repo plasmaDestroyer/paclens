@@ -2656,6 +2656,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | scans. No pkgbase in this scan, so split siblings are unknown.
            | Libraries can move ahead and dependencies may still prompt.
            | No changes to pacman, Flatpak, other helpers or CLI commands.
+           | A failed package list does not prove removal: AUR goes off until
+           | the user turns it on. A held name that moves to a repo is
+           | pacman's, and -Syu may upgrade it. Holding it there would be a
+           | partial upgrade (§3), so the notice says so and nothing blocks.
 
 ```
 

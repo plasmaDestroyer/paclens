@@ -577,10 +577,24 @@ impl App {
             if Self::can_hold(&scan, name) {
                 return true;
             }
-            if scan.packages.iter().any(|p| {
-                p.name == *name
-                    && (p.source_id == SourceId::pacman() || p.source_id == SourceId::aur())
-            }) {
+            // Missing from a failed inventory is not the same as removed.
+            let unread = [SourceId::pacman(), SourceId::aur()]
+                .iter()
+                .any(|id| scan.overlap_failures.contains(id));
+            let owner = scan
+                .packages
+                .iter()
+                .map(|p| (&p.name, &p.source_id))
+                .find(|(n, id)| {
+                    *n == name && (**id == SourceId::pacman() || **id == SourceId::aur())
+                })
+                .map(|(_, id)| id);
+            if !unread && owner == Some(&SourceId::pacman()) {
+                // Holding a repo package would be a partial upgrade (design §3).
+                self.aur_notice = Some(format!(
+                    "AUR off - now pacman's, -Syu can upgrade it: {name}"
+                ));
+            } else if unread || owner.is_some() {
                 self.aur_notice = Some(format!("AUR off - hold no longer verified: {name}"));
             }
             false
