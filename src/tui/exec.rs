@@ -133,11 +133,6 @@ fn run_session(
             }
             None => {
                 let argv = executor::effective_command(step, tool);
-                log.line(&format!(
-                    "{}: running {}",
-                    step.label,
-                    display_command(&argv)
-                ));
                 runnable.push((i, argv, step.pacman_db));
             }
         }
@@ -176,7 +171,23 @@ fn run_session(
 
     let recorded = std::fs::read_to_string(&status_file).unwrap_or_default();
     let _ = std::fs::remove_file(&status_file);
-    for (i, code) in parse_statuses(&recorded) {
+    let interrupted = recorded.lines().any(|line| line == "interrupted");
+    for line in recorded.lines() {
+        if let Some(i) = line
+            .strip_suffix(" running")
+            .and_then(|s| s.parse::<usize>().ok())
+            && let Some(step) = plan.steps.get(i)
+        {
+            log.line(&format!(
+                "{}: running {}",
+                step.label,
+                display_command(&executor::effective_command(step, tool))
+            ));
+            continue;
+        }
+        let Some((i, code)) = parse_status(line) else {
+            continue;
+        };
         let Some(step) = steps.get_mut(i) else {
             continue;
         };
@@ -202,10 +213,6 @@ fn run_session(
         };
     }
 
-    if let Err(err) = session {
-        report_session_error(&mut log, &events, &err);
-        return;
-    }
     let pre_failed = recorded.lines().any(|line| line == "pre-failed");
     // A run cut short (Ctrl-C) never reached the later steps; the ones on
     // pacman's db behind a step that did not succeed were held back (#85),
@@ -225,14 +232,25 @@ fn run_session(
             };
         } else if never_started && executor::held_back(&plan.steps[i], earlier) {
             log.line(&format!(
-                "{}: skipped — {}",
+                "{}: {} — {}",
                 steps[i].label,
+                if interrupted {
+                    "not run — cancelled"
+                } else {
+                    "skipped"
+                },
                 executor::DB_NOT_FINISHED
             ));
             steps[i].status = StepStatus::Skipped {
                 reason: executor::DB_NOT_FINISHED.to_string(),
             };
+        } else if never_started {
+            log.line(&format!("{}: not run — cancelled", steps[i].label));
         }
+    }
+    if let Err(err) = session {
+        report_session_error(&mut log, &events, &err);
+        return;
     }
 
     let report = ExecutionReport {
@@ -277,7 +295,7 @@ fn session_script(
     // it lands in is recorded as exit 130, so it reads as failed, not as
     // never started (#85).
     let mut script = format!(
-        "f={file}; cur=\ntrap '[ -n \"$cur\" ] && echo \"$cur 130\" >> \"$f\"; exit 130' INT\ndb=0\n"
+        "f={file}; cur=\ntrap 'echo interrupted >> \"$f\"; [ -n \"$cur\" ] && echo \"$cur 130\" >> \"$f\"; exit 130' INT\ndb=0\n"
     );
     if prime {
         // No password, no run: a cancelled or failed prompt ends it here.
@@ -316,17 +334,13 @@ fn session_script(
 
 /// `<index> <exit code>` lines, as `session_script` writes them; `held` is
 /// `None` (#85).
-fn parse_statuses(text: &str) -> Vec<(usize, Option<i32>)> {
-    text.lines()
-        .filter_map(|l| {
-            let (i, code) = l.split_once(' ')?;
-            let code = match code.trim() {
-                "held" => None,
-                code => Some(code.parse().ok()?),
-            };
-            Some((i.parse().ok()?, code))
-        })
-        .collect()
+fn parse_status(l: &str) -> Option<(usize, Option<i32>)> {
+    let (i, code) = l.split_once(' ')?;
+    let code = match code.trim() {
+        "held" => None,
+        code => Some(code.parse().ok()?),
+    };
+    Some((i.parse().ok()?, code))
 }
 
 fn report_session_error(log: &mut UpdateLog, events: &mpsc::Sender<ExecEvent>, error: &str) {
@@ -518,7 +532,10 @@ mod tests {
     #[test]
     fn statuses_parse_and_garbage_is_skipped() {
         assert_eq!(
-            parse_statuses("0 running\n0 0\n1 2\nnope\n2 held\n3 x\n"),
+            "0 running\n0 0\n1 2\nnope\n2 held\n3 x\n"
+                .lines()
+                .filter_map(parse_status)
+                .collect::<Vec<_>>(),
             vec![(0, Some(0)), (1, Some(2)), (2, None)]
         );
     }
@@ -566,6 +583,43 @@ mod tests {
     /// The bug this pins: each step got a fresh pty, and sudo caches a
     /// password per terminal session, so pacman and paru each asked again.
     /// Every step now shares one terminal.
+    #[test]
+    fn interrupt_logs_only_the_started_pre_hook_or_package() {
+        for pre in [true, false] {
+            let dir =
+                std::env::temp_dir().join(format!("paclens-cancel-{pre}-{}", std::process::id()));
+            let mut plan = plan_for("kill -INT $PPID");
+            let mut later = plan_for("echo NEVER").steps.remove(0);
+            later.label = "later".into();
+            later.pacman_db = true;
+            plan.steps.push(later);
+            if pre {
+                plan.steps[0].kind = ActionKind::PreHook;
+            } else {
+                plan.steps[0].pacman_db = true;
+            }
+            let session = start(plan, None, (24, 80), Some(dir.clone()), Default::default());
+            let (_, report) = drain(&session, None);
+            let log = std::fs::read_to_string(report.log_path).unwrap();
+            assert!(
+                log.contains("running sh -c")
+                    && !log.contains("later: running")
+                    && log.contains("later: not run — cancelled"),
+                "{log}"
+            );
+            // An interrupted database step still holds the next one for retry (#85).
+            let expected = if pre {
+                "cancelled"
+            } else {
+                executor::DB_NOT_FINISHED
+            };
+            assert!(
+                matches!(&report.steps[1].status,StepStatus::Skipped{reason} if reason==expected)
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     #[test]
     fn a_step_that_never_started_reads_as_cancelled() {
         let dir = std::env::temp_dir().join(format!("paclens-exec-cancel-{}", std::process::id()));
