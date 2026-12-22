@@ -503,10 +503,15 @@ fn archive_names(dir: &Path) -> std::io::Result<Vec<String>> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        if entry.file_type()?.is_file()
-            && let Ok(name) = entry.file_name().into_string()
+        if let Ok(name) = entry.file_name().into_string()
             && name.contains(".pkg.tar")
         {
+            match entry.path().metadata() {
+                Ok(meta) if meta.is_file() => {}
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
             files.push(name);
         }
     }
@@ -1474,6 +1479,23 @@ fn reconcile_flatpak_updates(updates: &mut [PendingUpdate], installed: &[Package
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn archive_names_follow_only_regular_file_links() -> std::io::Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        let dir = std::env::temp_dir().join(format!("paclens-links-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("target"), [])?;
+        symlink("target", dir.join("a.pkg.tar.zst"))?;
+        symlink("target", dir.join("a.pkg.tar.zst.sig"))?;
+        symlink(".", dir.join("dir.pkg.tar.zst"))?;
+        symlink("missing", dir.join("broken.pkg.tar.zst"))?;
+        assert_eq!(
+            super::archive_names(&dir)?,
+            ["a.pkg.tar.zst", "a.pkg.tar.zst.sig"]
+        );
+        fs::remove_dir_all(dir)
+    }
+
     #[test]
     fn the_mirror_check_runs_only_with_its_knob_and_pacman() {
         use crate::providers::test_support::MockRunner;

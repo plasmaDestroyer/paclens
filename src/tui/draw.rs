@@ -2400,6 +2400,9 @@ fn why_rows(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
             }
             rows.push(line);
             rest = next;
+            while rest.first().is_some_and(|g| g.symbol == " ") {
+                rest = &rest[1..];
+            }
         }
     }
     rows
@@ -4646,6 +4649,15 @@ mod tests {
         assert!(
             text.contains(&format!("full command: paclens why {name}")),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn why_rows_skip_overflowing_separator() {
+        let rows = why_rows(vec![Line::raw("abcd efgh")], 4);
+        assert_eq!(
+            rows.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["abcd", "efgh"]
         );
     }
 
