@@ -100,6 +100,7 @@ fn render_json(
         scanned_at: chrono::DateTime<chrono::Utc>,
         sources: Vec<SourceJson<'a>>,
         updates: &'a [crate::model::PendingUpdate],
+        pacman_estimate: Option<&'a crate::model::UpgradeEstimate>,
         cache_sizes: &'a crate::model::CacheSizes,
         db_lock: &'a DbLock,
         reboot: crate::analyzer::kernel::RebootStatus,
@@ -131,6 +132,7 @@ fn render_json(
             scanned_at: scan.scanned_at,
             sources,
             updates: &scan.updates,
+            pacman_estimate: scan.pacman_estimate.as_ref(),
             cache_sizes: &scan.cache_sizes,
             db_lock: lock,
             reboot: crate::analyzer::reboot_status(scan.kernel.as_ref(), &scan.packages),
@@ -382,6 +384,9 @@ fn render_status_since(
         });
         out.push('\n');
     }
+    if let Some(line) = scan.estimate_line(&crate::planner::plan_full_upgrade(scan, |_| true)) {
+        out.push_str(&format!("  {line}\n"));
+    }
     let mut meta = Vec::new();
     if let Some(bytes) = scan.cache_sizes.pacman_cache_bytes {
         meta.push(format!("cache {}", human_bytes(bytes)));
@@ -539,6 +544,7 @@ mod tests {
             packages,
             updates,
             cached_archives: None,
+            pacman_estimate: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

@@ -66,7 +66,7 @@ impl CommandRunner for SystemCommandRunner {
 
         let mut command = std::process::Command::new(program);
         // Ownership answers include a translated diagnostic on stderr.
-        if program == pacman::PACMAN_BIN && args.first() == Some(&"-Qo") {
+        if program == pacman::PACMAN_BIN && matches!(args.first(), Some(&"-Qo" | &"-Si")) {
             command.env("LC_ALL", "C");
         }
         let mut child = command

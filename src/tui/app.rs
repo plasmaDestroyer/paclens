@@ -2016,6 +2016,7 @@ mod tests {
             ],
             updates: vec![upd("a", SourceId::pacman())],
             cached_archives: None,
+            pacman_estimate: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

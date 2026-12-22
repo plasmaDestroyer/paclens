@@ -409,6 +409,74 @@ pub(crate) fn parse_updates_as(stdout: &str, source: SourceId) -> Vec<PendingUpd
         .collect()
 }
 
+/// Read sizes only for the exact versions reported by checkupdates.
+pub(crate) fn upgrade_sizes(
+    runner: &dyn CommandRunner,
+    db: &str,
+    updates: &[PendingUpdate],
+    packages: &[Package],
+) -> Option<(u64, i64)> {
+    let mut args = vec!["-Si", "--dbpath", db, "--"];
+    args.extend(
+        updates
+            .iter()
+            .filter(|u| u.source_id == SourceId::pacman())
+            .map(|u| u.package_name.as_str()),
+    );
+    if args.len() == 4 {
+        return None;
+    }
+    let out = runner.run(PACMAN_BIN, &args).ok()?;
+    if out.exit_code != 0 {
+        return None;
+    }
+    let mut sizes = HashMap::new();
+    for record in out.stdout.trim().split("\n\n") {
+        let fields: HashMap<_, _> = record
+            .lines()
+            .filter(|l| !l.starts_with(char::is_whitespace))
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim(), v.trim()))
+            .collect();
+        let key = (*fields.get("Name")?, *fields.get("Version")?);
+        let raw = fields.get("Download Size")?;
+        // pacman rounds to two decimal places. Round the high end up.
+        let padding = match raw.split_whitespace().nth(1)? {
+            "B" => 0,
+            "KiB" => 6,
+            "MiB" => 5243,
+            "GiB" => 536871,
+            _ => return None,
+        };
+        let pair = (
+            parse_size(raw)?.checked_add(padding)?,
+            parse_size(fields.get("Installed Size")?)?,
+        );
+        if sizes.insert(key, pair).is_some() {
+            return None;
+        }
+    }
+    let mut download = 0u64;
+    let mut net = 0i64;
+    for u in updates.iter().filter(|u| u.source_id == SourceId::pacman()) {
+        let (bytes, new) =
+            sizes.remove(&(u.package_name.as_str(), u.available_version.as_str()))?;
+        let old = packages
+            .iter()
+            .find(|p| {
+                p.name == u.package_name
+                    && p.source_id == u.source_id
+                    && p.version == u.current_version
+            })?
+            .size_bytes?;
+        download = download.checked_add(bytes)?;
+        net = net
+            .checked_add(i64::try_from(new).ok()?)?
+            .checked_sub(i64::try_from(old).ok()?)?;
+    }
+    Some((download, net))
+}
+
 fn parse_updates(stdout: &str) -> Vec<PendingUpdate> {
     parse_updates_as(stdout, SourceId::pacman())
 }
@@ -475,6 +543,27 @@ core binutils 2.47-4
     fn scan(fixture: &str) -> Vec<Package> {
         let runner = MockRunner::new().with("pacman -Qi", fixture, 0);
         PacmanProvider::new(&runner).scan_installed().unwrap()
+    }
+
+    #[test]
+    fn upgrade_sizes_require_matching_versions() {
+        let runner = MockRunner::new().with(
+            "pacman -Si --dbpath /private -- bash",
+            include_str!("../../tests/fixtures/pacman/si_bash.txt"),
+            0,
+        );
+        let pkgs = scan(include_str!(
+            "../../tests/fixtures/pacman/qi_dep_package.txt"
+        ));
+        let mut updates = super::parse_updates("bash 5.3.9-2 -> 5.3.20-1");
+        let (download, net) = super::upgrade_sizes(&runner, "/private", &updates, &pkgs).unwrap();
+        assert_eq!(download, super::parse_size("1954.93 KiB").unwrap() + 6);
+        assert_eq!(
+            net,
+            super::parse_size("9820.16 KiB").unwrap() as i64 - pkgs[0].size_bytes.unwrap() as i64
+        );
+        updates[0].available_version.push('x');
+        assert!(super::upgrade_sizes(&runner, "/private", &updates, &pkgs).is_none());
     }
 
     fn find<'a>(pkgs: &'a [Package], name: &str) -> &'a Package {

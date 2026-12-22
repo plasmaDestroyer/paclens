@@ -415,7 +415,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     complete.then_some(plan)
 }
 
-/// Reserve six rows for the source selector and key hints. Never let an
+/// Reserve five rows for the source selector and key hints. Never let an
 /// overflow, including wrapped shell commands, become a partial preview.
 fn draw_commands(
     frame: &mut Frame,
@@ -446,6 +446,9 @@ fn draw_commands(
         }
         lines.push(Line::styled(line, style));
     };
+    if let Some(line) = app.scan().estimate_line(plan) {
+        push("", app.theme.accent, &line);
+    }
     if crate::executor::sudo::worth_priming(plan, tool) {
         let mut auth = format!("{PRIME} (authenticate)");
         if let Some(interval) = app.sudo_interval() {
@@ -468,7 +471,7 @@ fn draw_commands(
     if lines.is_empty() {
         return (area, true);
     }
-    let complete = lines.len() <= usize::from(area.height.saturating_sub(6));
+    let complete = lines.len() <= usize::from(area.height.saturating_sub(5));
     if !complete {
         lines = vec![Line::styled(
             "u blocked: enlarge or deselect sources",
@@ -485,10 +488,10 @@ fn draw_commands(
 fn draw_dashboard_flat(frame: &mut Frame, inner: Rect, app: &App) {
     let theme = &app.theme;
     let chunks = Layout::vertical([
-        Constraint::Length(1), // summary
-        Constraint::Length(1), // spacer
-        Constraint::Min(3),    // table
-        Constraint::Length(1), // footer
+        Constraint::Length(1),                           // summary
+        Constraint::Length(u16::from(inner.height > 5)), // spacer
+        Constraint::Min(3),                              // table
+        Constraint::Length(1),                           // footer
     ])
     .split(inner);
 
@@ -3217,6 +3220,7 @@ mod tests {
             packages: vec![pkg("a", SourceId::pacman())],
             updates,
             cached_archives: None,
+            pacman_estimate: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

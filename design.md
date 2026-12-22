@@ -2599,6 +2599,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | from the shell status file, never from child terminal output.
            | Very short steps can finish between samples. No inferred counts.
 
+2026-12-22 | Estimate listed pacman upgrades at scan time (#19)
+           | Read exact name/version matches from checkupdates' private DB.
+           | Assume a cold cache. Size fields are rounded. Compare with free
+           | bytes on the first configured CacheDir and RootDir at scan time.
+           | Dependencies and changes since the scan are outside the estimate.
+           | Never wait on this in update. Other sources remain unknown.
+
 ```
 
 ---

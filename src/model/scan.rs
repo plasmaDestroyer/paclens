@@ -40,7 +40,54 @@ use super::{Package, PendingUpdate, Source};
 /// v22: rescan to recover distinct installed Flatpak refs.
 /// v23: preserve named Flatpak installations.
 /// v24: separate inventory and ownership failures from update failures.
-pub const SCHEMA_VERSION: u32 = 24;
+/// v25: size estimates and filesystem samples for listed pacman upgrades.
+pub const SCHEMA_VERSION: u32 = 25;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeEstimate {
+    pub download_upper_bytes: u64,
+    pub net_bytes: i64,
+    pub cache_free_bytes: Option<u64>,
+    pub root_free_bytes: Option<u64>,
+}
+
+impl UpgradeEstimate {
+    pub fn summary(&self) -> String {
+        use crate::format::human_bytes;
+        let mut line = format!(
+            "pacman download <= {} net {}{}",
+            human_bytes(self.download_upper_bytes),
+            if self.net_bytes < 0 { "-" } else { "+" },
+            human_bytes(self.net_bytes.unsigned_abs())
+        );
+        for (name, free, need) in [
+            ("cache", self.cache_free_bytes, self.download_upper_bytes),
+            ("root", self.root_free_bytes, self.net_bytes.max(0) as u64),
+        ] {
+            match free {
+                None => line.push_str(&format!(" / {name} free unknown")),
+                Some(n) if n < need => line.push_str(&format!(" / low {name} space")),
+                _ => {}
+            }
+        }
+        line
+    }
+}
+
+#[test]
+fn space_warnings_distinguish_missing_from_low() {
+    let mut e = UpgradeEstimate {
+        download_upper_bytes: 100,
+        net_bytes: -10,
+        cache_free_bytes: None,
+        root_free_bytes: Some(0),
+    };
+    assert!(e.summary().contains("cache free unknown"));
+    assert!(!e.summary().contains("low root"));
+    e.net_bytes = 1;
+    e.cache_free_bytes = Some(99);
+    assert!(e.summary().contains("low cache space / low root space"));
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanResult {
@@ -52,6 +99,8 @@ pub struct ScanResult {
     /// Regular archive filenames at scan time. None means unreadable or unchecked.
     #[serde(default)]
     pub cached_archives: Option<Vec<String>>,
+    #[serde(default)]
+    pub pacman_estimate: Option<UpgradeEstimate>,
     pub cache_sizes: CacheSizes,
     /// `~/.var/app/<id>` size per Flatpak app that has one — user data the
     /// overlap tradeoff weighs (design §9 heuristic 2). Apps without a
@@ -108,6 +157,37 @@ pub struct ScanResult {
 }
 
 impl ScanResult {
+    pub fn estimate_line(&self, plan: &super::ActionPlan) -> Option<String> {
+        let mut unknown = Vec::new();
+        let mut known = None;
+        for step in &plan.steps {
+            if step.kind != super::ActionKind::Update {
+                continue;
+            }
+            if step.source_id == super::SourceId::pacman()
+                && let Some(e) = &self.pacman_estimate
+            {
+                known = Some(e.summary());
+            } else if !unknown.contains(&step.source_id.as_str()) {
+                unknown.push(step.source_id.as_str());
+            }
+        }
+        if known.is_none() {
+            return (!unknown.is_empty()).then(|| format!("Size unknown: {}", unknown.join(",")));
+        }
+        let mut line = format!(
+            "Est. {}: {}",
+            crate::format::relative_time(self.scanned_at),
+            known.as_deref().unwrap_or_default()
+        );
+        if !unknown.is_empty() {
+            line.push_str(" + ");
+            line.push_str(&unknown.join(","));
+            line.push_str(" unknown");
+        }
+        Some(line)
+    }
+
     /// Why this source cannot be updated, when the reason is more specific
     /// than "not found".
     ///
@@ -250,6 +330,7 @@ impl ScanResult {
             packages: Vec::new(),
             updates: Vec::new(),
             cached_archives: None,
+            pacman_estimate: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

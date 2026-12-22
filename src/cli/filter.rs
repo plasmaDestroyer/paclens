@@ -58,6 +58,7 @@ impl SourceFilter {
         // pacman's repos: with pacman left out they say nothing about what
         // was asked for.
         if !self.allows(&SourceId::pacman()) {
+            scan.pacman_estimate = None;
             scan.repo_arch = Default::default();
             scan.mirror = None;
             for p in &mut scan.packages {

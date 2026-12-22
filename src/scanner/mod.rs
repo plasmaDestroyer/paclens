@@ -491,12 +491,51 @@ pub fn scan_and_store_with(
         .iter()
         .any(|p| scan.capabilities(&p.source_id).dependency_graph)
     {
+        scan.pacman_estimate = pacman_estimate(runner, &scan);
         scan.cached_archives = archive_names(Path::new(PACMAN_CACHE_DIR)).ok();
     }
     if let Err(err) = cache.write(&scan) {
         tracing::error!(error = %err, "failed to write scan cache; continuing in-memory");
     }
     Ok(scan)
+}
+
+fn pacman_estimate(
+    runner: &dyn CommandRunner,
+    scan: &ScanResult,
+) -> Option<crate::model::UpgradeEstimate> {
+    scan.sources
+        .iter()
+        .find(|s| s.id == SourceId::pacman() && s.accurate_updates && !s.updates_unknown())?;
+    let db = std::env::var_os("CHECKUPDATES_DB")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("checkup-db-{}", unsafe { libc::getuid() }))
+        });
+    let (download_upper_bytes, net_bytes) =
+        pacman::upgrade_sizes(runner, db.to_str()?, &scan.updates, &scan.packages)?;
+    let free = |key| -> Option<u64> {
+        let path = runner.run("pacman-conf", &[key]).ok()?;
+        let path = (path.exit_code == 0).then_some(path.stdout.lines().next()?)?;
+        if !Path::new(path).is_absolute() {
+            return None;
+        }
+        let df = runner
+            .run("df", &["-B1", "--output=avail", "--", path])
+            .ok()?;
+        (df.exit_code == 0)
+            .then_some(df.stdout.lines().nth(1)?)?
+            .trim()
+            .parse()
+            .ok()
+    };
+    Some(crate::model::UpgradeEstimate {
+        download_upper_bytes,
+        net_bytes,
+        cache_free_bytes: free("CacheDir"),
+        root_free_bytes: free("RootDir"),
+    })
 }
 
 fn archive_names(dir: &Path) -> std::io::Result<Vec<String>> {
@@ -1294,6 +1333,7 @@ fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         packages,
         updates,
         cached_archives: None,
+        pacman_estimate: None,
         cache_sizes: parts.sizes.clone().unwrap_or_default(),
         flatpak_profile_sizes,
         profile_dir_sizes: Default::default(),
