@@ -87,7 +87,7 @@ pub const SIMPLE: &[SimpleSource] = &[
         bin: super::npm::NPM_BIN,
         enabled: |c| c.sources.npm,
         scan: super::npm::scan,
-        update: None,
+        update: Some(|| vec!["npm".into(), "update".into(), "-g".into()]),
         refresh: None,
     },
     SimpleSource {

@@ -2,9 +2,7 @@
 //!
 //! On Arch the global prefix is `/usr`, shared with packages pacman owns
 //! (`npm` itself, `node-gyp`, …). Those are pacman's to update and are left
-//! out. What remains is report-only for now: updating needs root under
-//! `/usr`, and a blanket `npm update -g` would overwrite pacman's files, so
-//! the plan carries no npm step until privilege can be declared per machine.
+//! out. A global update requires a private prefix and complete ownership evidence.
 
 use crate::model::{InstallReason, Package, PendingUpdate, SourceId};
 use crate::providers::{CommandRunner, ProviderError};
@@ -170,5 +168,168 @@ mod tests {
                 .with("npm outdated -g --parseable", LS, code);
             assert!(scan(&runner).is_err());
         }
+    }
+}
+
+/// npm resolves global modules from its own configuration, independently
+/// of PATH. Refuse ambiguous paths, links, shared installs and partial -Qo.
+pub fn update_prefix(runner: &dyn CommandRunner) -> Result<String, String> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+    let query = |op| {
+        let out = runner.run("npm", &[op, "-g"]).ok()?;
+        let path = out.stdout.trim_end_matches('\n');
+        (out.exit_code == 0
+            && out.stderr.is_empty()
+            && Path::new(path).is_absolute()
+            && !path.chars().any(char::is_control)
+            && !path.contains('\u{fffd}'))
+        .then(|| path.to_owned())
+    };
+    let prefix = query("prefix").ok_or("prefix unknown")?;
+    let root = query("root").ok_or("module path unknown")?;
+    if Path::new(&root) != Path::new(&prefix).join("lib/node_modules") {
+        return Err("module path differs".into());
+    }
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let check = |path: &Path| -> Result<(), String> {
+        let meta = path.symlink_metadata().map_err(|_| "path unavailable")?;
+        if uid == 0 || meta.uid() != uid {
+            return Err("not user-owned".into());
+        }
+        if !meta.is_dir()
+            || meta.mode() & 0o022 != 0
+            || meta.mode() & 0o700 != 0o700
+            || path.canonicalize().ok().as_deref() != Some(path)
+        {
+            return Err("shared or unsafe path".into());
+        }
+        use std::os::unix::ffi::OsStrExt;
+        let name =
+            std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| "invalid path")?;
+        // SAFETY: name remains a live, NUL-terminated path.
+        if unsafe {
+            libc::faccessat(
+                libc::AT_FDCWD,
+                name.as_ptr(),
+                libc::R_OK | libc::W_OK | libc::X_OK,
+                libc::AT_EACCESS,
+            )
+        } != 0
+        {
+            return Err("not writable".into());
+        }
+        Ok(())
+    };
+    let base = Path::new(&prefix);
+    check(base)?;
+    check(&base.join("lib"))?;
+    check(&base.join("bin"))?;
+    check(Path::new(&root))?;
+    let mut paths = Vec::new();
+    let mut dirs = vec![std::path::PathBuf::from(&root)];
+    while let Some(dir) = dirs.pop() {
+        for entry in dir.read_dir().map_err(|_| "unreadable modules")? {
+            let path = entry.map_err(|_| "unreadable modules")?.path();
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or("invalid module")?;
+            if name == ".package-lock.json"
+                && path
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.uid() == uid)
+            {
+                continue;
+            }
+            check(&path)?;
+            if dir == Path::new(&root) && name.starts_with('@') {
+                dirs.push(path);
+                continue;
+            }
+            let manifest = path.join("package.json");
+            if !manifest
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.uid() == uid && m.mode() & 0o022 == 0)
+            {
+                return Err("unsafe module".into());
+            }
+            for file in [&path, &manifest] {
+                paths.push(file.to_str().ok_or("invalid module")?.to_owned());
+            }
+        }
+    }
+    if paths.is_empty() {
+        return Err("no global modules".into());
+    }
+    for chunk in paths.chunks(100) {
+        let mut args = vec!["-Qo", "--"];
+        args.extend(chunk.iter().map(String::as_str));
+        let out = runner
+            .run("pacman", &args)
+            .map_err(|_| "ownership unknown")?;
+        let (owners, complete) =
+            crate::analyzer::shadows::parse_owners(chunk, &out.stdout, &out.stderr, out.exit_code);
+        if !owners.is_empty() || !out.stdout.is_empty() {
+            return Err("pacman owns modules".into());
+        }
+        if !complete {
+            return Err("ownership unknown".into());
+        }
+    }
+    Ok(prefix)
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+    use crate::providers::CommandOutput;
+    struct Stub(String, bool);
+    impl CommandRunner for Stub {
+        fn run(&self, cmd: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
+            let mut out = CommandOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            };
+            match (cmd, args) {
+                ("npm", ["prefix", "-g"]) => out.stdout = self.0.clone(),
+                ("npm", ["root", "-g"]) => out.stdout = format!("{}/lib/node_modules", self.0),
+                ("pacman", ["-Qo", "--", paths @ ..]) if self.1 => {
+                    out.stdout = format!("{} is owned by test 1\n", paths[0])
+                }
+                ("pacman", ["-Qo", "--", paths @ ..]) => {
+                    out.exit_code = paths.len() as i32;
+                    for p in paths {
+                        out.stderr
+                            .push_str(&format!("error: No package owns {p}\n"));
+                    }
+                }
+                _ => panic!("{cmd} {args:?}"),
+            }
+            Ok(out)
+        }
+    }
+    #[test]
+    fn private_prefix_requires_unowned_modules_and_no_links() -> std::io::Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("paclens-prefix-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let prefix = dir.to_string_lossy().into_owned();
+        let module = dir.join("lib/node_modules/@scope/tool");
+        std::fs::create_dir_all(&module)?;
+        std::fs::create_dir(dir.join("bin"))?;
+        std::fs::write(module.join("package.json"), "{}")?;
+        let runner = Stub(prefix.clone(), false);
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(update_prefix(&runner), Ok(prefix.clone()));
+            assert!(update_prefix(&Stub(prefix, true)).is_err());
+        }
+        symlink(&module, dir.join("lib/node_modules/link"))?;
+        assert!(update_prefix(&runner).is_err());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o775))?;
+        assert!(update_prefix(&runner).is_err());
+        std::fs::remove_dir_all(dir)
     }
 }

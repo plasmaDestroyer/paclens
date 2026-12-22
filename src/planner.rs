@@ -195,7 +195,16 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
             // A row with no update command is report-only: no step.
             kind => match crate::providers::simple::for_kind(kind).and_then(|r| r.update) {
                 Some(update) => vec![Built {
-                    command: update(),
+                    command: {
+                        let mut command = update();
+                        if *kind == SourceKind::Npm {
+                            let Some(Ok(prefix)) = &scan.npm_prefix else {
+                                continue;
+                            };
+                            command.extend(["--prefix".into(), prefix.clone()]);
+                        }
+                        command
+                    },
                     privileged: false,
                     interactive: false,
                     pacman_db: false,
@@ -449,6 +458,27 @@ mod tests {
     }
 
     #[test]
+    fn npm_requires_a_verified_pinned_user_prefix() {
+        let mut s = scan();
+        s.sources = vec![source(SourceId::npm(), SourceKind::Npm, true)];
+        assert!(plan_full_upgrade(&s, |_| true).is_empty());
+        s.npm_prefix = Some(Err("not user-owned".into()));
+        assert!(plan_full_upgrade(&s, |_| true).is_empty());
+        assert!(
+            s.source_note(&SourceId::npm())
+                .unwrap()
+                .contains("not user-owned")
+        );
+        s.npm_prefix = Some(Ok("/home/me/node tools".into()));
+        let plan = plan_full_upgrade(&s, |_| true);
+        assert_eq!(
+            plan.steps[0].command,
+            ["npm", "update", "-g", "--prefix", "/home/me/node tools"]
+        );
+        assert!(!plan.requires_sudo());
+    }
+
+    #[test]
     fn cached_downgrades_never_change_the_update_plan() {
         let mut s = scan();
         let before = plan_full_upgrade(&s, |_| true);
@@ -520,6 +550,7 @@ mod tests {
             ],
             cached_archives: None,
             pacman_estimate: None,
+            npm_prefix: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),
@@ -798,6 +829,7 @@ mod tests {
             updates: Vec::new(),
             cached_archives: None,
             pacman_estimate: None,
+            npm_prefix: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

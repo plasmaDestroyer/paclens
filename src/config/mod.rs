@@ -245,10 +245,9 @@ mod tests {
         )
         .unwrap();
         let warnings = loaded.config.validation_warnings();
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings[0].contains("\"pacman\" is never ignored"));
         assert!(warnings[1].contains("\"flatpak-system\""));
-        assert!(warnings[2].contains("\"npm\""));
     }
 
     #[test]

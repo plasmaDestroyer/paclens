@@ -545,6 +545,7 @@ mod tests {
             updates,
             cached_archives: None,
             pacman_estimate: None,
+            npm_prefix: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

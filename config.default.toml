@@ -69,7 +69,9 @@ pipx    = true
 # each. Local (devel) builds are listed but never updated.
 gobin   = true
 
-# Global npm packages you installed — pacman's are left out. Report-only: updating the /usr prefix needs root, so the plan carries no npm step.
+# Global npm updates run as you only in a verified user-owned private prefix.
+# /usr stays report-only. npm may cross major versions and run install scripts.
+# Reported latest versions are candidates, not guaranteed transaction results.
 npm     = true
 
 # Firmware through fwupd: reported, never in the update plan. Run fwupdmgr update yourself.
@@ -207,6 +209,6 @@ motif = "subtle"
 # Sources whose failure should not fail the run (#23): the failed step still
 # shows, marked ignored, in the report, the dashboard and the log, but
 # `paclens update` exits 0 if nothing else failed. Ids: aur, flatpak, cargo,
-# rustup, brew, uv, pipx, gobin. Never pacman — a failed system upgrade always
+# rustup, brew, uv, pipx, gobin, npm. Never pacman — a failed system upgrade always
 # fails the run.
 ignore_failures = []

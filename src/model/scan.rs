@@ -101,6 +101,9 @@ pub struct ScanResult {
     pub cached_archives: Option<Vec<String>>,
     #[serde(default)]
     pub pacman_estimate: Option<UpgradeEstimate>,
+    /// Scan-time evidence only. Recheck before dispatching a cached plan.
+    #[serde(default)]
+    pub npm_prefix: Option<Result<String, String>>,
     pub cache_sizes: CacheSizes,
     /// `~/.var/app/<id>` size per Flatpak app that has one — user data the
     /// overlap tradeoff weighs (design §9 heuristic 2). Apps without a
@@ -220,6 +223,11 @@ impl ScanResult {
     /// source cannot update, in the width a table cell allows, and this says
     /// *why* and what fixes it.
     pub fn source_note(&self, id: &super::SourceId) -> Option<String> {
+        if id == &super::SourceId::npm()
+            && let Some(note) = self.npm_note()
+        {
+            return Some(note);
+        }
         if let Some(error) = self
             .sources
             .iter()
@@ -250,7 +258,27 @@ impl ScanResult {
     /// The same sentence, short enough for the dashboard's system pane — one
     /// row, 44 columns, the width the aur helper's own compact note is
     /// written to.
+    pub fn npm_note(&self) -> Option<String> {
+        if !self
+            .sources
+            .iter()
+            .any(|s| s.id == super::SourceId::npm() && s.available)
+        {
+            return None;
+        }
+        match &self.npm_prefix {
+            Some(Ok(_)) => None,
+            Some(Err(reason)) => Some(format!("npm: report-only - {}", reason.escape_default())),
+            None => Some("npm: report-only - unchecked".into()),
+        }
+    }
+
     pub fn source_note_compact(&self, id: &super::SourceId) -> Option<String> {
+        if id == &super::SourceId::npm()
+            && let Some(note) = self.npm_note()
+        {
+            return Some(note);
+        }
         if self
             .sources
             .iter()
@@ -294,7 +322,7 @@ impl ScanResult {
         id == &super::SourceId::aur() && self.aur_helper.differs_from_config()
     }
 
-    /// A simple-source row with no update command (npm's `/usr` prefix).
+    /// A simple-source row with no update command.
     fn report_only(id: &super::SourceId) -> bool {
         crate::providers::simple::SIMPLE
             .iter()
@@ -331,6 +359,7 @@ impl ScanResult {
             updates: Vec::new(),
             cached_archives: None,
             pacman_estimate: None,
+            npm_prefix: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

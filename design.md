@@ -1961,7 +1961,7 @@ YYYY-MM-DD | no --noconfirm for pacman
            | `status` line per post with its link, one attention row in the
            | TUI. Off with `scan.arch_news = false`; offline it shows nothing.
 
-2026-10-08 | npm and fwupd are report-only sources (#13, #15)
+2026-10-08 | npm and fwupd are report-only sources (#13, #15, npm superseded 2026-12-22)
            | Both show what is installed and pending; neither gets a plan
            | step. npm's global prefix is `/usr`, shared with modules pacman
            | owns (those are left out of the list); `npm update -g` there
@@ -2630,6 +2630,14 @@ YYYY-MM-DD | no --noconfirm for pacman
            | and masks persist. Paru 2.2.1 passed --ignore through to pacman
            | -Q, which rejected the read-only probe. No AUR upgrade behavior
            | proved for any helper. Keep full commands, including retries.
+
+2026-12-22 | npm only in a verified private prefix (#13)
+           | Supersedes 2026-10-08 for npm. npm prefix/root and pacman -Qo
+           | are safety probes during detection, never an outdated scan.
+           | Require user-owned writable directories and unowned modules,
+           | reject links and pin --prefix. Recheck at TUI dispatch.
+           | npm 12.2.3 Arborist uses * for global registry packages. Major
+           | changes are possible. Latest is a candidate, never a promise.
 
 ```
 

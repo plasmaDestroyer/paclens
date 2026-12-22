@@ -807,7 +807,11 @@ impl App {
                 // count to show, and "0" there reads as "none pending"
                 // (design §3). What it *has* installed is still known.
                 let updates = (known && s.available && !failed).then_some(summary.updates);
-                let enabled = (s.available && !failed && counted).then(|| self.is_enabled(&s.id));
+                let enabled = (s.available
+                    && !failed
+                    && counted
+                    && (s.id != SourceId::npm() || self.scan.npm_note().is_none()))
+                .then(|| self.is_enabled(&s.id));
                 SourceRow {
                     id: s.id.to_string(),
                     installed,
@@ -1205,6 +1209,12 @@ impl App {
             return;
         };
         let id = source.id.clone();
+        if id == SourceId::npm()
+            && let Some(note) = self.scan.npm_note()
+        {
+            self.set_flash(note);
+            return;
+        }
         if !source.available {
             self.set_flash(format!("{id} has no update path"));
             return;
@@ -2076,6 +2086,7 @@ mod tests {
             updates: vec![upd("a", SourceId::pacman())],
             cached_archives: None,
             pacman_estimate: None,
+            npm_prefix: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),

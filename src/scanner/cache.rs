@@ -229,6 +229,7 @@ mod tests {
             updates: Vec::new(),
             cached_archives: None,
             pacman_estimate: None,
+            npm_prefix: None,
             cache_sizes: CacheSizes {
                 pacman_cache_bytes: Some(5_986_725_560),
                 ..CacheSizes::default()

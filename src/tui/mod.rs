@@ -384,6 +384,18 @@ fn run_loop(
                     app.set_flash("plan or size changed - review before updating");
                     continue;
                 }
+                if let Some(step) = plan
+                    .steps
+                    .iter()
+                    .find(|s| s.source_id == crate::model::SourceId::npm())
+                {
+                    let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
+                    let fresh = crate::providers::npm::update_prefix(&runner);
+                    if !matches!(fresh,Ok(ref path) if Some(path)==step.command.last()) {
+                        app.set_flash("npm prefix changed or unsafe - refresh or deselect npm");
+                        continue;
+                    }
+                }
                 let tool = app.privilege_tool();
                 app.set_db_lock(scanner::probe_db_lock());
                 if !app.scan_settled() {

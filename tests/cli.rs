@@ -168,6 +168,65 @@ fn update_dry_run_prints_a_plan_and_succeeds() {
 }
 
 #[test]
+fn npm_dry_run_checks_the_real_module_directory() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox("npm-prefix");
+    let module = home.join("lib/node_modules/demo");
+    std::fs::create_dir_all(&module)?;
+    std::fs::create_dir(home.join("bin"))?;
+    std::fs::write(module.join("package.json"), "{}")?;
+    for (name, body) in [
+        (
+            "npm",
+            r#"case "$1" in
+prefix) echo "$TEST_PREFIX";;
+root) echo "$TEST_PREFIX/lib/node_modules";;
+*) exit 9;;
+esac"#,
+        ),
+        (
+            "pacman",
+            r##"shift 2
+for file do echo "error: No package owns $file" >&2; done
+exit "$#""##,
+        ),
+    ] {
+        let bin = home.join(name);
+        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let run = || {
+        Command::new(BIN)
+            .args(["update", "--dry-run", "--only", "npm"])
+            .env("PATH", &home)
+            .env("TEST_PREFIX", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("XDG_DATA_HOME", home.join("data"))
+            .output()
+    };
+    let out = run()?;
+    assert!(out.status.success(), "{out:?}");
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("npm update -g --prefix"),
+            "{out:?}"
+        );
+    }
+    std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o777))?;
+    let out = run()?;
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("npm update"),
+        "{out:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("report-only"),
+        "{out:?}"
+    );
+    std::fs::remove_dir_all(home)
+}
+
+#[test]
 fn dry_run_wraps_a_selected_stub_in_hooks() -> std::io::Result<()> {
     use std::os::unix::fs::symlink;
     let home = sandbox("hook-preview");

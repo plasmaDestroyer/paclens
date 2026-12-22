@@ -486,6 +486,7 @@ pub fn scan_and_store_with(
 ) -> anyhow::Result<ScanResult> {
     let cache = cache::Cache::locate()?;
     let mut scan = scan_with_progress(runner, config, progress);
+    check_npm(&mut scan, runner);
     if scan
         .packages
         .iter()
@@ -577,7 +578,7 @@ pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult
             && crate::providers::binary_on_path(crate::providers::cargo::CARGO_BIN),
         simple: simple_mask(|s| (s.enabled)(config) && binary_on_path(s.bin)),
     };
-    compose(
+    let mut scan = compose(
         &Parts::default(),
         &ComposeInput {
             now,
@@ -590,7 +591,19 @@ pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult
             simple_available: lanes.simple,
             aur_helper: &aur_helper,
         },
-    )
+    );
+    check_npm(&mut scan, runner);
+    scan
+}
+
+fn check_npm(scan: &mut ScanResult, runner: &dyn CommandRunner) {
+    if scan
+        .sources
+        .iter()
+        .any(|s| s.kind == SourceKind::Npm && s.available)
+    {
+        scan.npm_prefix = Some(crate::providers::npm::update_prefix(runner));
+    }
 }
 
 /// Run every enabled, available provider and assemble a `ScanResult`.
@@ -1334,6 +1347,7 @@ fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         updates,
         cached_archives: None,
         pacman_estimate: None,
+        npm_prefix: None,
         cache_sizes: parts.sizes.clone().unwrap_or_default(),
         flatpak_profile_sizes,
         profile_dir_sizes: Default::default(),

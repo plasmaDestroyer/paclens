@@ -478,10 +478,9 @@ impl Config {
     }
 }
 
-/// Source ids that put a step in the update plan; npm and fwupd are
-/// report-only, so ignoring them would change nothing.
+/// Sources with a possible update step. npm also requires a private prefix.
 const UPDATABLE: &[&str] = &[
-    "aur", "flatpak", "cargo", "rustup", "brew", "uv", "pipx", "gobin",
+    "aur", "flatpak", "cargo", "rustup", "brew", "uv", "pipx", "gobin", "npm",
 ];
 
 #[cfg(test)]

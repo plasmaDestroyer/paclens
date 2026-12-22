@@ -37,6 +37,11 @@ pub fn run(
     // probes only.
     let scan = scanner::detect_sources(&runner, config);
 
+    if filter.allows(&crate::model::SourceId::npm())
+        && let Some(note) = scan.npm_note()
+    {
+        eprintln!("{note}");
+    }
     let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
     filter.check(&known)?;
     let tool = executor::sudo::detect();
@@ -412,6 +417,7 @@ mod tests {
             updates,
             cached_archives: None,
             pacman_estimate: None,
+            npm_prefix: None,
             cache_sizes: CacheSizes::default(),
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),
