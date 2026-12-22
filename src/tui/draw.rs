@@ -4103,6 +4103,36 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_rechecks_local_repos_for_held_names() {
+        use crate::providers::test_support::MockRunner;
+        let mut scan = scan_with(vec![]);
+        scan.sources[2].available = true;
+        let mut p = pkg("held-bin", SourceId::aur());
+        p.foreign = true;
+        scan.packages.push(p);
+        scan.aur_only.insert("held-bin".into());
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        select_aur(&mut app);
+        app.open_packages();
+        app.toggle_hold();
+        let check = |list: &str| {
+            crate::tui::check_holds(
+                &MockRunner::new().with("pacman -Sl", list, 0),
+                &app.update_plan(),
+            )
+        };
+        assert_eq!(check("core bash 5"), Ok(()));
+        assert_eq!(
+            check("extra held-bin 2").unwrap_err(),
+            "Now in a repo - review hold on held-bin"
+        );
+        assert_eq!(
+            check("core bash 5\nbroken").unwrap_err(),
+            "Incomplete repo list - review hold on held-bin"
+        );
+    }
+
+    #[test]
     fn long_paru_hold_list_blocks_an_incomplete_preview() {
         let mut scan = scan_with(vec![]);
         scan.sources[2].available = true;

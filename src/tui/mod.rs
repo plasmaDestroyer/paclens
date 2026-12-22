@@ -147,6 +147,33 @@ fn title_stack_balances_and_escapes_steps() -> std::io::Result<()> {
     Ok(())
 }
 
+fn check_holds(
+    runner: &dyn crate::providers::CommandRunner,
+    plan: &crate::model::ActionPlan,
+) -> Result<(), String> {
+    let Some(names) = plan
+        .steps
+        .iter()
+        .find(|s| s.source_id == crate::model::SourceId::aur())
+        .and_then(|s| s.command.windows(2).find(|pair| pair[0] == "--ignore"))
+        .map(|pair| pair[1].as_str())
+    else {
+        return Ok(());
+    };
+    let Ok((offers, true)) = crate::providers::pacman::sync_inventory(runner) else {
+        return Err(format!(
+            "Incomplete repo list - review hold on {}",
+            names.split(',').next().unwrap_or_default()
+        ));
+    };
+    for name in names.split(',') {
+        if offers.iter().any(|o| o.name == name) {
+            return Err(format!("Now in a repo - review hold on {name}"));
+        }
+    }
+    Ok(())
+}
+
 fn run_loop(
     terminal: &mut DefaultTerminal,
     app: &mut App,
@@ -393,12 +420,16 @@ fn run_loop(
                     app.set_flash("plan or size changed - review before updating");
                     continue;
                 }
+                let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
+                if let Err(reason) = check_holds(&runner, &plan) {
+                    app.set_flash(reason);
+                    continue;
+                }
                 if let Some(step) = plan
                     .steps
                     .iter()
                     .find(|s| s.source_id == crate::model::SourceId::npm())
                 {
-                    let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
                     let fresh = crate::providers::npm::update_prefix(&runner);
                     if !matches!(fresh,Ok(ref path) if Some(path)==step.command.last()) {
                         app.set_flash("npm prefix changed or unsafe - refresh or deselect npm");
