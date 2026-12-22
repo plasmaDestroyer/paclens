@@ -1144,7 +1144,7 @@ esac
 }
 
 /// Full auto end to end: the routine question is answered without a key, a
-/// hook's and a replacement still wait for one, and the log has the answer (#27).
+/// replacement and both hooks still wait for one, and the log has the answer (#27).
 #[test]
 fn full_auto_answers_pacman_and_stops_for_a_replacement() -> anyhow::Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1158,7 +1158,7 @@ fn full_auto_answers_pacman_and_stops_for_a_replacement() -> anyhow::Result<()> 
         (
             "pacman",
             r#"case "$1" in
-hook) printf ':: Proceed with installation? [Y/n] '; read -r a; echo "hook=$a" ;;
+hook) printf ':: Proceed with installation? [Y/n] '; read -r a; echo "$2=$a" ;;
 -Syu)
   printf ':: Replace a with extra/b? [Y/n] '; read -r one
   printf ':: Proceed with installation? [Y/n] '; read -r two
@@ -1176,7 +1176,7 @@ esac"#,
     std::fs::create_dir_all(&config)?;
     std::fs::write(
         config.join("config.toml"),
-        "[update]\nauto_answer = true\npre_commands = [\"pacman hook\"]\n[scan]\narch_news=false\nmirror_check=false\nstale_services=false\n",
+        "[update]\nauto_answer = true\npre_commands = [\"pacman hook pre\"]\npost_commands = [\"pacman hook post\"]\n[scan]\narch_news=false\nmirror_check=false\nstale_services=false\n",
     )?;
     drive_tui(
         &home,
@@ -1184,10 +1184,12 @@ esac"#,
             ("sudo pacman -Syu", "u"),
             // The same words from the user's own hook are not answered.
             ("waiting for you", "n\r"),
-            ("hook=n", ""),
+            ("pre=n", ""),
             ("waiting for you", "n\r"),
             // No key in between: `y` came from full auto.
             ("replace=n proceed=y", ""),
+            ("waiting for you", "n\r"),
+            ("post=n", ""),
             ("update finished", "\x03"),
         ],
     )?;
