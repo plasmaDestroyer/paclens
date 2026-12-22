@@ -248,13 +248,13 @@ pub fn map_log_key(key: KeyEvent) -> Action {
 /// Execution console key map. While the command runs, EVERY key passes
 /// through to the pty — Ctrl-C included (it interrupts the child, exactly
 /// like a terminal; quitting the TUI mid-update is not on offer). When
-/// `done`, any key returns to the dashboard; Ctrl-C quits again.
+/// `done`, F2 dismisses held output, otherwise any key. Ctrl-C quits again.
 pub fn map_exec_key(key: KeyEvent, done: bool, hold: bool) -> Action {
     if done {
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             return Action::Quit;
         }
-        if hold && key.code != KeyCode::Esc {
+        if hold && key.code != KeyCode::F(2) {
             return Action::Ignore;
         }
         return Action::ExecDismiss;
@@ -330,13 +330,17 @@ mod tests {
     }
 
     #[test]
-    fn held_console_requires_escape() {
+    fn held_console_ignores_late_escape_and_requires_f2() {
         assert_eq!(
             map_exec_key(plain(KeyCode::Enter), true, true),
             Action::Ignore
         );
         assert_eq!(
             map_exec_key(plain(KeyCode::Esc), true, true),
+            Action::Ignore
+        );
+        assert_eq!(
+            map_exec_key(plain(KeyCode::F(2)), true, true),
             Action::ExecDismiss
         );
         assert_eq!(

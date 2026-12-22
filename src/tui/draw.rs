@@ -80,7 +80,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "dashboard",
         &[
             ("u", "run or reopen update"),
-            ("esc", "hide a running update"),
+            ("esc / F2", "hide run / dismiss held"),
             ("space", "toggle a source"),
             ("h/l", "switch pane"),
             ("r", "refresh"),
@@ -211,7 +211,7 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
         keys_line(
             theme,
             &[(
-                if app.hold_console() { "esc" } else { "any key" },
+                if app.hold_console() { "F2" } else { "any key" },
                 "back to the dashboard",
             )],
         )

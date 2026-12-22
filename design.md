@@ -2621,6 +2621,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | pager manual, even with a complete table. A quiet screen drives
            | hints only. Notifications remain scoped to background scans.
 
+2026-12-22 | F2 dismisses held output (#25)
+           | Supersedes Esc for a finished run. A hide key already queued
+           | when the run ends must not dismiss output held for reading.
+
 ```
 
 ---
