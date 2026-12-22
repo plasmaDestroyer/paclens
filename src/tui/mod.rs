@@ -288,8 +288,9 @@ fn run_loop(
         if app.should_notify(now) {
             // Best effort, and off this thread: the console says it too.
             std::thread::spawn(|| {
-                let _ = std::process::Command::new("notify-send")
-                    .args(["paclens", "The update is waiting for your answer"])
+                let _ = std::process::Command::new("timeout")
+                    .args(["5", "notify-send", "paclens"])
+                    .arg("The update is waiting for your answer")
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status();
@@ -565,7 +566,9 @@ fn run_loop(
             Action::CloseLog => app.close_log(),
             Action::ToggleHelp => app.toggle_help(),
             Action::ToggleAuto => app.toggle_auto(),
-            Action::AutoWarning(yes) => app.answer_auto_warning(yes),
+            Action::AutoWarning(yes) => {
+                app.answer_auto_warning(yes && draw::auto_warning_fits(area))
+            }
             Action::OpenLog => match UpdateLog::latest_path() {
                 Some(path) => match std::fs::read_to_string(&path) {
                     Ok(text) => app.open_log(text),

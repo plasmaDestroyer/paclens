@@ -15,7 +15,7 @@ use std::sync::mpsc;
 
 use crate::executor::{self, ExecutionReport, StepReport, StepStatus, UpdateLog, pty, skip_reason};
 use crate::format::{display_command, sh_quote};
-use crate::model::ActionPlan;
+use crate::model::{ActionPlan, ActionStep};
 
 /// What the worker streams back to the event loop.
 pub enum ExecEvent {
@@ -212,7 +212,7 @@ fn run_session(
                 .strip_suffix(" running")?
                 .parse::<usize>()
                 .ok()?;
-            plan.steps.get(index).map(|step| step.label.clone())
+            plan.steps.get(index)
         },
     );
 
@@ -400,13 +400,14 @@ fn report_session_error(log: &mut UpdateLog, events: &mpsc::Sender<ExecEvent>, e
 /// forwarded key bytes from `input` into it until it exits.
 /// ponytail: pty size is fixed at spawn — a mid-run terminal resize keeps the
 /// old wrap width. Resize plumbing is the upgrade path if it ever bites.
-fn run_step(
+/// `current` is the step running now, from the status file.
+fn run_step<'a>(
     argv: &[String],
     (rows, cols): (u16, u16),
     events: &mpsc::Sender<ExecEvent>,
     input: &mpsc::Receiver<Input>,
     log: &mut UpdateLog,
-    current: impl Fn() -> Option<String>,
+    current: impl Fn() -> Option<&'a ActionStep>,
 ) -> Result<(), String> {
     let mut pty = pty::spawn(argv, rows, cols).map_err(|err| format!("launch failed: {err:#}"))?;
     let reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
@@ -415,11 +416,11 @@ fn run_step(
     // Drain forwarded keys into the pty while the child runs.
     let mut previous = None;
     let status = loop {
-        if let Some(label) = current()
-            && previous.as_ref() != Some(&label)
+        if let Some(step) = current()
+            && previous != Some(&step.label)
         {
-            let _ = events.send(ExecEvent::Step(label.clone()));
-            previous = Some(label);
+            let _ = events.send(ExecEvent::Step(step.label.clone()));
+            previous = Some(&step.label);
         }
         match pty.child.try_wait() {
             Ok(Some(status)) => break Ok(status),
@@ -432,7 +433,10 @@ fn run_step(
                     Input::Keys(bytes) => bytes,
                     Input::Yes(asker) => {
                         let pid = pty.child.process_id();
-                        if !pid.is_some_and(|pid| pty::waits_alone(pid, asker))
+                        // Hooks share the session: their questions are not ours.
+                        let ours = current().is_some_and(|step| step.pacman_db);
+                        if !ours
+                            || !pid.is_some_and(|pid| pty::waits_alone(pid, asker))
                             || (asker == "paru" && paru_may_ask_about_news())
                         {
                             let _ = events.send(ExecEvent::Unanswered);
@@ -488,7 +492,7 @@ fn spawn_pump(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::model::{ActionKind, ActionStep, SourceId};
+    use crate::model::{ActionKind, SourceId};
 
     fn plan_for(script: &str) -> ActionPlan {
         ActionPlan {
@@ -805,13 +809,9 @@ mod tests {
     #[test]
     fn a_question_from_another_program_is_left_to_the_user() {
         let dir = std::env::temp_dir().join(format!("paclens-exec-yes-{}", std::process::id()));
-        let session = start(
-            plan_for("read -r a; echo \"got <$a>\""),
-            None,
-            (24, 80),
-            Some(dir.clone()),
-            Default::default(),
-        );
+        let mut plan = plan_for("read -r a; echo \"got <$a>\"");
+        plan.steps[0].pacman_db = true;
+        let session = start(plan, None, (24, 80), Some(dir.clone()), Default::default());
         session.say_yes("pacman");
         let wait = std::time::Duration::from_secs(10);
         while !matches!(

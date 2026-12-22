@@ -31,7 +31,7 @@ const PANE_MAX_WIDTH: u16 = 64;
 pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
-        render_too_small(frame, area, &app.theme);
+        render_too_small(frame, area, app);
         return None;
     }
     let displayed = draw_screen(frame, area, app);
@@ -123,8 +123,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("d", "flip direction"),
             ("x", "run the copy"),
-            ("", "verify target first"),
-            ("R", "remove source"),
+            ("R", "remove verified source"),
         ],
     ),
     ("storage", &[("enter", "show or hide details")]),
@@ -177,6 +176,11 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+/// Can the whole warning be read here? Its `y` counts only then.
+pub fn auto_warning_fits(area: Rect) -> bool {
+    area.width >= 70 && area.height >= 17
+}
+
 /// What full auto gives up, shown every time it is turned on (#27, design §4).
 fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
@@ -204,6 +208,13 @@ fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
         Line::default(),
         keys_line(theme, &[("y", "turn on"), ("any other key", "leave it off")]),
     ]);
+    if !auto_warning_fits(area) {
+        text = vec![
+            Line::from("Make the terminal at least 70x17 to read what full auto does."),
+            Line::default(),
+            keys_line(theme, &[("any key", "back")]),
+        ];
+    }
     let rect = centered(area, 70.min(area.width), 17.min(area.height));
     let block = panel(theme, " turn on full auto? ");
     let inner = block.inner(rect);
@@ -232,7 +243,11 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
     let theme = &app.theme;
     let running = view.done.is_none();
     let title = if let Some(reason) = view.waiting {
-        format!(" waiting for you: {reason} ")
+        if area.width < 56 {
+            " waiting for you ".to_string() // leaves room for the marker
+        } else {
+            format!(" waiting for you: {reason} ")
+        }
     } else if running {
         format!(" paclens · updating {} ", app.spinner())
     } else {
@@ -3343,9 +3358,14 @@ fn panel(theme: &Theme, title: &'static str) -> Block<'static> {
         .padding(Padding::horizontal(1))
 }
 
-fn render_too_small(frame: &mut Frame, area: Rect, theme: &Theme) {
+fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = &app.theme;
+    let mut text = vec![Line::from("terminal too small")];
+    if app.auto() {
+        text.push(Line::from("full auto on"));
+    }
     frame.render_widget(
-        Paragraph::new("terminal too small")
+        Paragraph::new(text)
             .style(theme.dim)
             .alignment(Alignment::Center),
         area,
@@ -3640,8 +3660,8 @@ mod tests {
         let text = render(&app, 76, 24);
         assert!(!text.contains("↑"));
         for row in [
-            "verify target first",
-            "R         remove source",
+            "remove verified source",
+            "h/l       switch pane",
             "show or hide details",
             "inspect orphan",
             "n         next finding",
@@ -4233,8 +4253,14 @@ mod tests {
         for part in ["turn on full auto?", "sudo stays unlocked", "y turn on"] {
             assert!(text.contains(part), "{part}: {text}");
         }
+        assert!(auto_warning_fits(Rect::new(0, 0, 70, 17)));
+        assert!(render(&app, 70, 17).contains("y turn on"), "all of it");
+        for (w, h) in [(69, 24), (80, 16)] {
+            assert!(!auto_warning_fits(Rect::new(0, 0, w, h)));
+            assert!(render(&app, w, h).contains("at least 70x17"));
+        }
         app.answer_auto_warning(true);
-        for (w, h) in [(80, 24), (140, 40)] {
+        for (w, h) in [(80, 24), (140, 40), (40, 10), (39, 10)] {
             assert!(render(&app, w, h).contains("full auto on"));
         }
         type Open = fn(&mut App);
@@ -4254,6 +4280,9 @@ mod tests {
             let text = render(&app, 80, 24);
             assert!(text.contains("full auto on"), "{name}: {text}");
         }
+        app.leave_prompt();
+        let text = render(&app, 40, 10);
+        assert!(text.contains(" waiting for you ") && text.contains("full auto on"));
     }
 
     #[test]

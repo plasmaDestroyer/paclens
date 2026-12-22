@@ -2621,6 +2621,8 @@ YYYY-MM-DD | no --noconfirm for pacman
            | Only the whole line "Proceed with installation? [Y/n]" is
            | answered, never `--noconfirm`: replacements, conflicts, keys,
            | providers and PKGBUILD review stop the run and notify (§3).
+           | Only in the pacman and AUR steps: hooks share the terminal and
+           | may run pacman too, and their questions stay the user's.
            | Who drew it: the answer is sent only while one pacman (or paru)
            | runs under our session with no child of its own. A downloader
            | is a child, so it is gone or the answer is not sent. Who reads
