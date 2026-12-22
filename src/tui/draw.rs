@@ -2446,6 +2446,27 @@ pub(super) fn expanded_why(app: &App, area: Rect) -> (Paragraph<'static>, u16) {
     (Paragraph::new(rows).block(block), limit)
 }
 
+fn exclusion_note(app: &App) -> Option<String> {
+    use crate::model::SourceId;
+    let id = app.pkg_source()?;
+    if id == &SourceId::pacman() {
+        Some("No holds: IgnorePkg in /etc/pacman.conf risks a broken partial upgrade".into())
+    } else if id == &SourceId::aur() {
+        let name = app
+            .scan()
+            .aur_helper
+            .helper()
+            .map_or("no helper", |h| h.bin());
+        Some(format!(
+            "{name}: holds unverified. Library upgrades can break held AUR packages."
+        ))
+    } else if id == &SourceId::flatpak() {
+        Some("No holds: masks persist and a scanned ref list can miss updates".into())
+    } else {
+        None
+    }
+}
+
 fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(top) = app.why_scroll {
         let (body, limit) = expanded_why(app, area);
@@ -2521,6 +2542,8 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
 
     if show_filter {
         render_filter_line(frame, chunks[2], app);
+    } else if let Some(note) = exclusion_note(app) {
+        frame.render_widget(Paragraph::new(note).style(theme.accent), chunks[2]);
     }
 
     let g = theme.glyphs;
@@ -3864,6 +3887,18 @@ mod tests {
         assert!(text.contains("sh -c 'd=$(go env GOBIN)"));
         let (shown, text) = snapshot(80, 23);
         assert!(shown.is_none() && text.contains("u blocked"), "{text}");
+    }
+    #[test]
+    fn package_hold_advice_keeps_full_upgrades() {
+        let mut app = App::new(scan_with(vec![]), Theme::none(), AppOptions::test());
+        let plan = app.update_plan();
+        app.open_packages();
+        let text = render(&app, 80, 24);
+        assert!(
+            text.contains("IgnorePkg in /etc/pacman.conf") && text.contains("partial upgrade"),
+            "{text}"
+        );
+        assert_eq!(app.update_plan(), plan);
     }
     #[test]
     fn manual_prompt_survives_hiding_and_unrelated_style_output() {

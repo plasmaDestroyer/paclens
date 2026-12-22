@@ -2625,6 +2625,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | Supersedes Esc for a finished run. A hide key already queued
            | when the run ends must not dismiss output held for reading.
 
+2026-12-22 | Explain unavailable per-package exclusions (#26)
+           | Repo holds can cause a partial upgrade. Flatpak ref lists age
+           | and masks persist. Paru 2.2.1 passed --ignore through to pacman
+           | -Q, which rejected the read-only probe. No AUR upgrade behavior
+           | proved for any helper. Keep full commands, including retries.
+
 ```
 
 ---
