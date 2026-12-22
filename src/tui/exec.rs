@@ -157,7 +157,7 @@ fn run_session(
             &status_file,
         );
     tracing::info!(steps = runnable.len(), "executing update session (pty)");
-    let _ = run_step(
+    let session = run_step(
         &["sh".to_string(), "-c".to_string(), script],
         size,
         &events,
@@ -202,6 +202,11 @@ fn run_session(
         };
     }
 
+    if let Err(err) = session {
+        report_session_error(&mut log, &events, &err);
+        return;
+    }
+    let pre_failed = recorded.lines().any(|line| line == "pre-failed");
     // A run cut short (Ctrl-C) never reached the later steps; the ones on
     // pacman's db behind a step that did not succeed were held back (#85),
     // which is what retry needs to know.
@@ -213,7 +218,12 @@ fn run_session(
             .iter()
             .zip(steps.iter().map(|s| &s.status))
             .take(i);
-        if never_started && executor::held_back(&plan.steps[i], earlier) {
+        if pre_failed && matches!(steps[i].status, StepStatus::Skipped { .. }) {
+            log.line(&format!("{}: skipped — pre-hook failed", steps[i].label));
+            steps[i].status = StepStatus::Skipped {
+                reason: "pre-hook failed".into(),
+            };
+        } else if never_started && executor::held_back(&plan.steps[i], earlier) {
             log.line(&format!(
                 "{}: skipped — {}",
                 steps[i].label,
@@ -296,7 +306,8 @@ fn session_script(
         } else {
             script.push_str(&run);
             if *i < pre_count {
-                script.push_str("[ \"$rc\" = 0 ] || exit \"$rc\"\n");
+                script
+                    .push_str("[ \"$rc\" = 0 ] || { echo pre-failed >> \"$f\"; exit \"$rc\"; }\n");
             }
         }
     }
@@ -318,6 +329,12 @@ fn parse_statuses(text: &str) -> Vec<(usize, Option<i32>)> {
         .collect()
 }
 
+fn report_session_error(log: &mut UpdateLog, events: &mpsc::Sender<ExecEvent>, error: &str) {
+    let detail = error.escape_debug().to_string();
+    log.line(&format!("update session failed: {detail}"));
+    let _ = events.send(ExecEvent::Failed(detail));
+}
+
 /// Spawn one command on a fresh pty; pump its output bytes to `events` and
 /// forwarded key bytes from `input` into it until it exits.
 /// ponytail: pty size is fixed at spawn — a mid-run terminal resize keeps the
@@ -328,15 +345,8 @@ fn run_step(
     events: &mpsc::Sender<ExecEvent>,
     input: &mpsc::Receiver<Vec<u8>>,
     current: impl Fn() -> Option<String>,
-) -> StepStatus {
-    let mut pty = match pty::spawn(argv, rows, cols) {
-        Ok(pty) => pty,
-        Err(err) => {
-            return StepStatus::Failed {
-                detail: err.to_string(),
-            };
-        }
-    };
+) -> Result<(), String> {
+    let mut pty = pty::spawn(argv, rows, cols).map_err(|err| format!("launch failed: {err:#}"))?;
     let reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
     let pump = spawn_pump(reader, events.clone());
 
@@ -370,20 +380,10 @@ fn run_step(
     let _child = pty.close(); // closes the pty — unblocks the pump on EOF/EIO
     let _ = pump.join();
 
-    match status {
-        Ok(status) => {
-            if status.success() {
-                StepStatus::Succeeded
-            } else {
-                StepStatus::Failed {
-                    detail: format!("exit {}", status.exit_code()),
-                }
-            }
-        }
-        Err(err) => StepStatus::Failed {
-            detail: format!("wait failed: {err}"),
-        },
-    }
+    // The status file distinguishes individual command failures from Ctrl-C.
+    status
+        .map(|_| ())
+        .map_err(|err| format!("wait failed: {err}"))
 }
 
 fn spawn_pump(
@@ -677,6 +677,30 @@ mod tests {
     }
 
     #[test]
+    fn session_errors_reach_the_console_and_log() {
+        let dir =
+            std::env::temp_dir().join(format!("paclens-session-errors-{}", std::process::id()));
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let launch = run_step(
+            &["/proc/self/missing-paclens-shell".into()],
+            (24, 80),
+            &tx,
+            &mpsc::channel().1,
+            || None,
+        )
+        .unwrap_err();
+        assert!(launch.contains("launch failed"));
+        for err in [launch, "wait failed: no child".into()] {
+            report_session_error(&mut log, &tx, &err);
+            let err = err.escape_debug().to_string();
+            assert!(matches!(rx.recv().unwrap(),ExecEvent::Failed(s) if s==err));
+            assert!(std::fs::read_to_string(log.path()).unwrap().contains(&err));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn pre_hook_failure_stops_the_pty_script() {
         let dir = std::env::temp_dir().join(format!("paclens-pty-hooks-{}", std::process::id()));
         let update = crate::config::schema::Update {
@@ -689,6 +713,11 @@ mod tests {
         let (text, report) = drain(&session, None);
         assert_eq!(report.executed(), 1);
         assert_eq!(report.failed(), 1);
+        assert!(
+            report.steps[1..].iter().all(
+                |s| matches!(&s.status,StepStatus::Skipped{reason} if reason=="pre-hook failed")
+            )
+        );
         assert!(!text.contains("WORK") && !text.contains("POST"));
         let _ = std::fs::remove_dir_all(dir);
     }

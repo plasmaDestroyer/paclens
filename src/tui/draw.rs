@@ -2051,11 +2051,14 @@ fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let orphans = app.cleanup_orphans();
-    let title = if orphans.is_empty() {
+    let mut title = if orphans.is_empty() {
         " paclens · cleanup ".to_string()
     } else {
         format!(" paclens · cleanup ({} orphans) ", orphans.len())
     };
+    if let Some((outcome, _)) = app.last_run() {
+        title.push_str(&outcome);
+    }
     let block = Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set)

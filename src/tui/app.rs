@@ -1444,10 +1444,14 @@ impl App {
         if !self.exec_hidden {
             self.screen = Screen::Dashboard;
         }
+        let mut packages = report
+            .steps
+            .iter()
+            .filter(|s| !matches!(s.source_id.as_str(), "pre-hook" | "post-hook"))
+            .peekable();
         self.review_pending = self.opts.after_update
-            && report.executed() > 0
-            && report.failed() == 0
-            && report.skipped() == 0;
+            && packages.peek().is_some()
+            && packages.all(|s| s.status == crate::executor::StepStatus::Succeeded);
         let failed: Vec<String> = report
             .steps
             .iter()
@@ -2460,6 +2464,25 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn post_hook_failure_keeps_review_and_error() {
+        let mut a = app();
+        let mut report = sample_report();
+        report.steps.push(crate::executor::StepReport {
+            label: "post action".into(),
+            source_id: SourceId("post-hook".into()),
+            targets: 0,
+            status: crate::executor::StepStatus::Failed {
+                detail: "exit 1".into(),
+            },
+        });
+        a.finish_update(&report, &Default::default());
+        a.replace_scan(cleanup_scan());
+        a.review_after_scan();
+        assert_eq!(a.screen(), Screen::Cleanup);
+        assert!(a.last_run().unwrap().0.contains("post action"));
     }
 
     #[test]
