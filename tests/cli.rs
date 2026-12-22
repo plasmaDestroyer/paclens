@@ -981,3 +981,151 @@ fn flatpak_remote_failure_keeps_overlap_inventory_complete() -> anyhow::Result<(
     std::fs::remove_dir_all(home)?;
     Ok(())
 }
+
+#[test]
+fn status_collects_the_private_database_estimate() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox("scan-estimate");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pacman");
+    for (name, body) in [
+        (
+            "pacman",
+            r#"case "$*" in
+-Qi) /usr/bin/cat "$FIX/qi_dep_package.txt" ;;
+"-Si --dbpath $CHECKUPDATES_DB -- bash") /usr/bin/cat "$FIX/si_bash.txt" ;;
+esac"#,
+        ),
+        ("checkupdates", "echo 'bash 5.3.9-2 -> 5.3.20-1'"),
+        (
+            "pacman-conf",
+            r#"case "$1" in
+CacheDir) printf '/first\n/second\n' ;;
+RootDir) echo / ;;
+esac"#,
+        ),
+        (
+            "df",
+            r#"case "$*" in
+"-B1 --output=source,avail -- /first"|"-B1 --output=source,avail -- /") /usr/bin/cat "$FIX/df_source.txt" ;;
+esac"#,
+        ),
+    ] {
+        let path = home.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let result = Command::new(BIN)
+        .args(["status", "--format", "json"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", &home)
+        .env("FIX", fixtures)
+        .env("CHECKUPDATES_DB", home.join("private"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .output()?;
+    let status: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+    let estimate = &status["pacman_estimate"];
+    assert!(
+        estimate["download_upper_bytes"]
+            .as_u64()
+            .is_some_and(|n| n > 0),
+        "{status}"
+    );
+    assert_eq!(estimate["shared_filesystem"], true);
+    assert_eq!(estimate["measured_cache_dir"], "/first");
+    std::fs::remove_dir_all(home)
+}
+
+#[test]
+fn tui_wires_title_prompt_and_post_update_review() -> anyhow::Result<()> {
+    use std::{
+        io::{Read, Write},
+        os::unix::fs::{PermissionsExt, symlink},
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let home = sandbox("tui-wiring");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin)?;
+    symlink("/bin/sh", bin.join("sh"))?;
+    let pipx = bin.join("pipx");
+    std::fs::write(
+        &pipx,
+        r#"#!/bin/sh
+case "$1" in
+list) printf '{"venvs":{}}\n' ;;
+upgrade-all) printf 'Proceed? [Y/n] '; read -r reply ;;
+*) exit 9 ;;
+esac
+"#,
+    )?;
+    std::fs::set_permissions(pipx, std::fs::Permissions::from_mode(0o755))?;
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(config.join("demo.pacnew"), "")?;
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            "[cleanup]\nconfig_dirs = [\"{}\"]\n[scan]\narch_news=false\nmirror_check=false\nstale_services=false\n",
+            config.display()
+        ),
+    )?;
+    let pair = portable_pty::native_pty_system().openpty(portable_pty::PtySize {
+        rows: 30,
+        cols: 110,
+        ..Default::default()
+    })?;
+    let mut cmd = portable_pty::CommandBuilder::new(BIN);
+    cmd.env_clear();
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("HOME", &home);
+    cmd.env("PATH", bin);
+    cmd.env("XDG_CONFIG_HOME", home.join("config"));
+    cmd.env("XDG_DATA_HOME", home.join("data"));
+    cmd.env("XDG_CACHE_HOME", home.join("cache"));
+    let mut child = pair.slave.spawn_command(cmd)?;
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader()?;
+    let mut writer = pair.master.take_writer()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut screen = vt100::Parser::new(30, 110, 0);
+    let mut raw = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(7);
+    for (expected, key) in [
+        ("pipx upgrade-all", "u"),
+        ("waiting for you", "y\r"),
+        ("update finished", " "),
+        ("config leftovers", "q"),
+    ] {
+        while !screen.screen().contents().contains(expected) {
+            let Ok(bytes) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("missing {expected}: {}", screen.screen().contents());
+            };
+            screen.process(&bytes);
+            raw.extend(bytes);
+        }
+        writer.write_all(key.as_bytes())?;
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let (_, after_push) = text.split_once("\x1b[22;2t").expect("title push");
+    let (during, _) = after_push
+        .split_once("\x1b[23;2t")
+        .expect("title pop before quit");
+    assert!(during.contains("\x1b]2;paclens · pipx"));
+    assert!(child.wait()?.success());
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
