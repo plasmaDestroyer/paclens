@@ -23,6 +23,9 @@ use crate::update_view::live::{RECORD, RECORD_END, Recorder, is_pacman_transacti
 /// What the worker streams back to the event loop.
 pub enum ExecEvent {
     Step(String),
+    Status(String, Vec<(usize, String)>),
+    Prime(bool),
+    Pacman(Vec<u8>),
     Progress {
         exited: usize,
         total: usize,
@@ -39,6 +42,8 @@ pub enum ExecEvent {
 
 enum Input {
     Keys(Vec<u8>),
+    Secret(Vec<u8>),
+    Proceed(bool),
     /// Say yes to the routine question this program is asking (#27).
     Yes(&'static str),
 }
@@ -54,6 +59,14 @@ impl ExecSession {
     /// Best-effort: after the command exits there is nobody to receive them.
     pub fn forward(&self, bytes: Vec<u8>) {
         let _ = self.input.send(Input::Keys(bytes));
+    }
+
+    pub fn proceed(&self, yes: bool) {
+        let _ = self.input.send(Input::Proceed(yes));
+    }
+
+    pub fn secret(&self, bytes: Vec<u8>) {
+        let _ = self.input.send(Input::Secret(bytes));
     }
 
     /// Say yes to `asker`'s question, if it is still the one waiting.
@@ -191,6 +204,8 @@ fn run_session(
             let log = crate::cli::history::PACMAN_LOG.into();
             Some(Recorder::new(dir, log, display_command(argv), size.1))
         });
+    let mut last = (String::new(), Vec::new());
+    let mut may_prime = executor::sudo::worth_priming(&plan, tool);
     let mut previous = None;
     let session = run_step(
         &["sh".to_string(), "-c".to_string(), script],
@@ -200,7 +215,24 @@ fn run_session(
         &input,
         &mut log,
         || {
-            let status = std::fs::read_to_string(&status_file).ok()?;
+            let status = std::fs::read_to_string(&status_file).unwrap_or_default();
+            // Once the shell advances, no output or later status can re-arm sudo.
+            may_prime &= status.is_empty() || status == "priming\n";
+            let priming = may_prime && !status.is_empty();
+            let tails = lanes
+                .iter()
+                .flatten()
+                .filter_map(|&i| {
+                    if !status.lines().any(|l| l == format!("{i} background")) {
+                        return None;
+                    }
+                    Some((i, output_tail(&output_file(&status_file, i))?))
+                })
+                .collect::<Vec<_>>();
+            if last.0 != status || last.1 != tails {
+                last = (status.clone(), tails);
+                let _ = events.send(ExecEvent::Status(last.0.clone(), last.1.clone()));
+            }
             let exited = exited_steps(&status);
             if previous != Some(exited) {
                 let _ = events.send(ExecEvent::Progress {
@@ -209,8 +241,10 @@ fn run_session(
                 });
                 previous = Some(exited);
             }
-            let index = foreground(&status)?;
-            plan.steps.get(index)
+            (
+                foreground(&status).and_then(|index| plan.steps.get(index)),
+                priming,
+            )
         },
     );
 
@@ -368,7 +402,9 @@ fn session_script(
     );
     if prime {
         // No password, no run: a cancelled or failed prompt ends it here.
-        script.push_str(&format!("{PRIME} || exit 1\n"));
+        script.push_str(&format!(
+            "echo priming >> \"$f\"\n{PRIME} || exit 1\necho ready >> \"$f\" || exit 1\n"
+        ));
         if let Some(every) = keepalive {
             script.push_str(&format!(
                 // Not on INT: that would replace the trap above, and Ctrl-C
@@ -451,6 +487,37 @@ fn session_script(
     script + &launch + &join
 }
 
+/// Parallel output may be a large build log. Only sample its last screenful.
+fn output_tail(path: &std::path::Path) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(4096).read_to_end(&mut bytes).ok()?;
+    let mut parser = vt100::Parser::new(24, 160, 0);
+    parser.process(&bytes);
+    parser
+        .screen()
+        .contents()
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(str::to_owned)
+}
+
+fn echo_off(pty: &pty::Pty) -> bool {
+    let Some(fd) = pty.master_fd() else {
+        return false;
+    };
+    // SAFETY: the master stays open for the call. Read only on success.
+    unsafe {
+        let mut settings = std::mem::MaybeUninit::uninit();
+        libc::tcgetattr(fd, settings.as_mut_ptr()) == 0
+            && settings.assume_init().c_lflag & libc::ECHO == 0
+    }
+}
+
 /// Where background step `i` writes until the terminal is free.
 fn output_file(status_file: &std::path::Path, i: usize) -> std::path::PathBuf {
     format!("{}.{i}", status_file.display()).into()
@@ -470,7 +537,7 @@ fn exited_steps(status: &str) -> usize {
 
 /// The step that has the terminal: the last one said to be running, until
 /// its exit code is there.
-fn foreground(status: &str) -> Option<usize> {
+pub(super) fn foreground(status: &str) -> Option<usize> {
     let mut now = None;
     for line in status.lines() {
         if let Some(i) = line.strip_suffix(" running") {
@@ -484,7 +551,7 @@ fn foreground(status: &str) -> Option<usize> {
 
 /// `<index> <exit code>` lines, as `session_script` writes them; `held` is
 /// `None` (#85).
-fn parse_status(l: &str) -> Option<(usize, Option<i32>)> {
+pub(super) fn parse_status(l: &str) -> Option<(usize, Option<i32>)> {
     let (i, code) = l.split_once(' ')?;
     let code = match code.trim() {
         "held" => None,
@@ -511,7 +578,7 @@ fn run_step<'a>(
     events: &mpsc::Sender<ExecEvent>,
     input: &mpsc::Receiver<Input>,
     log: &mut UpdateLog,
-    mut current: impl FnMut() -> Option<&'a ActionStep>,
+    mut current: impl FnMut() -> (Option<&'a ActionStep>, bool),
 ) -> Result<(), String> {
     let mut pty = pty::spawn(argv, rows, cols).map_err(|err| format!("launch failed: {err:#}"))?;
     let reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
@@ -519,8 +586,15 @@ fn run_step<'a>(
 
     // Drain forwarded keys into the pty while the child runs.
     let mut previous = None;
+    let mut password = false;
     let status = loop {
-        if let Some(step) = current()
+        let (step, priming) = current();
+        let ready = priming && echo_off(&pty);
+        if ready != password {
+            password = ready;
+            let _ = events.send(ExecEvent::Prime(ready));
+        }
+        if let Some(step) = step
             && previous != Some(&step.label)
         {
             let _ = events.send(ExecEvent::Step(step.label.clone()));
@@ -535,10 +609,25 @@ fn run_step<'a>(
             Ok(typed) => {
                 let bytes = match typed {
                     Input::Keys(bytes) => bytes,
+                    Input::Proceed(yes) => {
+                        if !current()
+                            .0
+                            .is_some_and(|s| is_pacman_transaction(&s.command))
+                        {
+                            continue;
+                        }
+                        if yes { b"y\r" } else { b"n\r" }.to_vec()
+                    }
+                    Input::Secret(bytes) => {
+                        if !current().1 || !echo_off(&pty) {
+                            continue;
+                        }
+                        bytes
+                    }
                     Input::Yes(asker) => {
                         let pid = pty.child.process_id();
                         // Hooks share the session: their questions are not ours.
-                        let ours = current().is_some_and(|step| step.pacman_db);
+                        let ours = current().0.is_some_and(|step| step.pacman_db);
                         if !ours || !pid.is_some_and(|pid| full_auto::may_answer(pid, asker)) {
                             let _ = events.send(ExecEvent::Unanswered);
                             continue;
@@ -580,7 +669,9 @@ fn spawn_pump(
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if let Some(recorder) = &mut recorder {
-                        recorder.feed(&buf[..n]);
+                        recorder.feed(&buf[..n], |bytes| {
+                            let _ = events.send(ExecEvent::Pacman(bytes.to_vec()));
+                        });
                     }
                     if events.send(ExecEvent::Bytes(buf[..n].to_vec())).is_err() {
                         break;
@@ -624,7 +715,14 @@ mod tests {
                 .events
                 .recv_timeout(std::time::Duration::from_secs(10))
             {
-                Ok(ExecEvent::Step(_) | ExecEvent::Progress { .. } | ExecEvent::Unanswered) => {
+                Ok(
+                    ExecEvent::Prime(_)
+                    | ExecEvent::Pacman(..)
+                    | ExecEvent::Status(..)
+                    | ExecEvent::Step(_)
+                    | ExecEvent::Progress { .. }
+                    | ExecEvent::Unanswered,
+                ) => {
                     continue;
                 }
                 Ok(ExecEvent::Bytes(bytes)) => {
@@ -1114,7 +1212,7 @@ mod tests {
             &tx,
             &mpsc::channel().1,
             &mut log,
-            || None,
+            || (None, false),
         )
         .unwrap_err();
         assert!(launch.contains("launch failed"));

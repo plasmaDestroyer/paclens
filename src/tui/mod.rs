@@ -7,6 +7,7 @@
 //! inline — they never take the TUI down.
 
 pub(crate) mod app;
+mod dashboard;
 mod draw;
 mod exec;
 pub(crate) mod input;
@@ -30,6 +31,7 @@ use crate::providers::SystemCommandRunner;
 use crate::scanner;
 
 use app::{App, InputMode};
+use dashboard::Focus;
 use input::{
     Action, map_cleanup_key, map_dashboard_key, map_exec_key, map_filter_key, map_global_key,
     map_history_key, map_log_key, map_overlaps_key, map_packages_key,
@@ -249,6 +251,7 @@ fn run_loop(
                 app.attention_scroll = app.attention_scroll.min(limit);
             }
         }
+        let drawn_mode = app.input_mode();
         let mut displayed = None;
         let area = terminal
             .draw(|frame| displayed = draw::draw(frame, app))
@@ -302,6 +305,24 @@ fn run_loop(
         if let Some(session) = &exec_session {
             loop {
                 match session.events.try_recv() {
+                    Ok(exec::ExecEvent::Prime(ready)) => {
+                        if let Some(d) = app.dashboard_mut() {
+                            d.prime = ready;
+                            if !ready && d.focus == Focus::Password {
+                                d.focus = Focus::Watch;
+                            }
+                        }
+                    }
+                    Ok(exec::ExecEvent::Status(status, tails)) => {
+                        if let Some(d) = app.dashboard_mut() {
+                            d.status(&status, tails)
+                        }
+                    }
+                    Ok(exec::ExecEvent::Pacman(bytes)) => {
+                        if let Some(d) = app.dashboard_mut() {
+                            d.feed(&bytes)
+                        }
+                    }
                     Ok(exec::ExecEvent::Step(label)) => {
                         if decorate {
                             let _ = title.set(&mut std::io::stdout(), &label);
@@ -313,7 +334,9 @@ fn run_loop(
                     Ok(exec::ExecEvent::Unanswered) => app.leave_prompt(),
                     Ok(exec::ExecEvent::Bytes(bytes)) => app.exec_feed(&bytes),
                     Ok(exec::ExecEvent::Done(report)) => {
-                        app.exec_feed(b"\r\n\x1b[2mdone\x1b[0m\r\n");
+                        if app.exec_kind() != app::ExecKind::Update {
+                            app.exec_feed(b"\r\n\x1b[2mdone\x1b[0m\r\n");
+                        }
                         if let Some(before) = before.take()
                             && before.packages_changed()
                         {
@@ -323,13 +346,14 @@ fn run_loop(
                         exec_session = None;
                         // Hidden: nobody is looking at the console to
                         // dismiss it, so the run lands on its own.
-                        // Cancelled before anything ran (say, at the sudo
-                        // prompt): nothing to read, straight back.
+                        // Keep sudo rejection and lockout visible on the dashboard.
                         let nothing_ran = app
                             .exec()
                             .and_then(|v| v.done.as_ref())
                             .is_some_and(|r| r.executed() == 0);
-                        if app.exec_hidden() || nothing_ran {
+                        if app.exec_hidden()
+                            || (nothing_ran && app.exec_kind() != app::ExecKind::Update)
+                        {
                             finish_exec(app, &mut job, config);
                         }
                         break;
@@ -363,6 +387,11 @@ fn run_loop(
             crate::executor::full_auto::notify_waiting();
         }
 
+        // A mode switch (especially passthrough) must be visible before
+        // reading keys under its new rules.
+        if app.input_mode() != drawn_mode {
+            continue;
+        }
         // Wait for a key with a timeout so the spinner keeps animating.
         let tick = TICK;
         if !event::poll(tick).context("failed to poll for terminal events")? {
@@ -375,7 +404,12 @@ fn run_loop(
             // Scrolling is not a key press: what a key showed stays.
             Some(Action::Wheel(delta, x, y)) => {
                 match mode {
-                    InputMode::Exec => {
+                    InputMode::Live(focus) if focus != Focus::Terminal => {
+                        if let Some(d) = app.dashboard_mut() {
+                            d.scroll(delta * 3, area.height);
+                        }
+                    }
+                    InputMode::Live(_) | InputMode::Exec => {
                         if let (Some(keys), Some(session)) =
                             (app.scroll_exec(delta * 3), &exec_session)
                         {
@@ -679,7 +713,7 @@ fn run_loop(
                     // A second password prompt would strand a hands-free run.
                     update.sudo_loop |= app.auto();
                     before = Some(scanner::Before::now());
-                    app.start_exec(rows, cols, app::ExecKind::Update);
+                    app.start_update(rows, cols, &plan);
                     exec_session = Some(exec::start(
                         plan,
                         tool.map(String::from),
@@ -688,6 +722,9 @@ fn run_loop(
                         update,
                     ));
                 }
+            }
+            Action::RunMigration | Action::RemoveSource if app.exec_hidden() => {
+                app.set_flash("an update is running - u to show it")
             }
             Action::RunMigration => {
                 if !app.is_migrate_open() {
@@ -757,6 +794,32 @@ fn run_loop(
             },
             Action::FocusLeft => app.focus_left(),
             Action::FocusRight => app.focus_right(),
+            Action::ToggleTerminal => app.toggle_terminal(),
+            Action::ScrollPlan(n) => {
+                if let Some(d) = app.dashboard_mut() {
+                    d.scroll(n, area.height)
+                }
+            }
+            Action::PasswordKey(key) => {
+                if let (Some(session), Some(bytes)) = (&exec_session, input::encode_key(key)) {
+                    if key.code == event::KeyCode::Enter {
+                        app.manual_input();
+                        if let Some(d) = app.dashboard_mut() {
+                            d.focus = Focus::Watch;
+                        }
+                    }
+                    session.secret(bytes);
+                }
+            }
+            Action::Answer(yes) => {
+                if let Some(session) = &exec_session {
+                    app.manual_input();
+                    if let Some(d) = app.dashboard_mut() {
+                        d.focus = Focus::Watch;
+                    }
+                    session.proceed(yes);
+                }
+            }
             Action::ExecKey(key) => {
                 if let (Some(session), Some(bytes)) = (&exec_session, input::encode_key(key)) {
                     app.manual_input();
@@ -820,6 +883,9 @@ fn commands_line(plan: &crate::model::ActionPlan, tool: Option<&str>) -> String 
 /// is due now, and the services `S` can restart.
 fn after_update(app: &mut App, before: &scanner::Before, update: &crate::config::schema::Update) {
     let mut say = |color: u8, line: String| {
+        if let Some(d) = app.dashboard_mut() {
+            d.notices.push(line.clone());
+        }
         app.exec_feed(format!("\r\n\x1b[{color}m{line}\x1b[0m\r\n").as_bytes())
     };
     if let Some(kernel) = scanner::read_running_kernel()
@@ -907,6 +973,7 @@ fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<O
                 InputMode::LogView => map_log_key(key),
                 InputMode::Prompt => input::map_prompt_key(key),
                 InputMode::Restart => input::map_restart_key(key),
+                InputMode::Live(focus) => input::map_live(key, focus, exec_done, hold),
                 InputMode::Exec => map_exec_key(key, exec_done, hold),
             }),
             _ => None,

@@ -144,13 +144,13 @@ impl Drop for RawGuard {
 }
 
 /// pacman.log from where it ended when the run started.
-struct LogTail {
+pub(crate) struct LogTail {
     file: Option<File>,
     lines: LineBuffer,
 }
 
 impl LogTail {
-    fn open(path: &Path) -> Self {
+    pub(crate) fn open(path: &Path) -> Self {
         let file = File::open(path).ok().and_then(|mut f| {
             f.seek(SeekFrom::End(0)).ok()?;
             Some(f)
@@ -486,7 +486,12 @@ fn take(
     Ok(())
 }
 
-fn read_log(log: &mut LogTail, model: &mut Run, transcript: &mut Option<Transcript>, at: Duration) {
+pub(crate) fn read_log(
+    log: &mut LogTail,
+    model: &mut Run,
+    transcript: &mut Option<Transcript>,
+    at: Duration,
+) {
     for line in log.read() {
         if let Some(t) = transcript {
             t.log_line(&line);
@@ -566,7 +571,7 @@ pub struct Recorder {
     cols: u16,
     /// Bytes not looked at yet: a mark can be cut in two by a read.
     pending: Vec<u8>,
-    open: Option<(Transcript, LogTail, Instant)>,
+    open: Option<(Option<Transcript>, LogTail, Instant)>,
 }
 
 impl Recorder {
@@ -581,7 +586,8 @@ impl Recorder {
         }
     }
 
-    pub fn feed(&mut self, bytes: &[u8]) {
+    /// The dashboard follows the same boundaries even if the cache is read-only.
+    pub fn feed(&mut self, bytes: &[u8], mut observe: impl FnMut(&[u8])) {
         self.pending.extend_from_slice(bytes);
         loop {
             let mark = if self.open.is_some() {
@@ -600,7 +606,10 @@ impl Recorder {
             if let Some((transcript, _, start)) = &mut self.open
                 && upto > 0
             {
-                transcript.record(start.elapsed(), &self.pending[..upto]);
+                if let Some(t) = transcript {
+                    t.record(start.elapsed(), &self.pending[..upto]);
+                }
+                observe(&self.pending[..upto]);
             }
             self.pending.drain(..upto + at.map_or(0, |_| mark.len()));
             if at.is_none() {
@@ -609,17 +618,17 @@ impl Recorder {
             if self.open.is_some() {
                 self.finish();
             } else {
-                self.open = Transcript::create(&self.dir, &self.command, self.cols)
+                let transcript = Transcript::create(&self.dir, &self.command, self.cols)
                     .map_err(|err| tracing::warn!(error = %err, "no transcript"))
-                    .ok()
-                    .map(|t| (t, LogTail::open(&self.log), Instant::now()));
+                    .ok();
+                self.open = Some((transcript, LogTail::open(&self.log), Instant::now()));
             }
         }
     }
 
     /// The step is over, or the session is (^C never reaches the end mark).
     pub fn finish(&mut self) {
-        if let Some((mut transcript, mut log, _)) = self.open.take() {
+        if let Some((Some(mut transcript), mut log, _)) = self.open.take() {
             for line in log.read() {
                 transcript.log_line(&line);
             }
@@ -732,9 +741,11 @@ mod tests {
         let stream = format!("before{RECORD}one\x1b[1m two{RECORD_END}after");
         for size in [1, 7, stream.len()] {
             let mut rec = Recorder::new(dir.clone(), log.clone(), "sudo pacman -Syu".into(), 90);
+            let mut live = Vec::new();
             for chunk in stream.as_bytes().chunks(size) {
-                rec.feed(chunk);
+                rec.feed(chunk, |bytes| live.extend_from_slice(bytes));
             }
+            assert_eq!(live, b"one\x1b[1m two");
             rec.finish();
             let kept = fs::read_to_string(dir.join(TRANSCRIPT)).unwrap();
             let (head, body) = kept.split_once('\n').unwrap();
@@ -746,7 +757,7 @@ mod tests {
         }
         // ^C: no end mark. And the log lines of the step, not the old ones.
         let mut rec = Recorder::new(dir.clone(), log.clone(), "x".into(), 80);
-        rec.feed(format!("{RECORD}cut").as_bytes());
+        rec.feed(format!("{RECORD}cut").as_bytes(), |_| {});
         fs::write(&log, "old\nnew\n").unwrap();
         rec.finish();
         assert!(

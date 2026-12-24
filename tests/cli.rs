@@ -1152,7 +1152,7 @@ esac
             ("u again runs", ""),
             ("pipx upgrade-all", "u"),
             ("waiting for you", "y\r"),
-            ("update finished", " "),
+            ("Finished", "\r"),
             ("config leftovers", "q"),
         ],
     )?;
@@ -1163,6 +1163,75 @@ esac
         .expect("title pop before quit");
     assert!(during.contains("\x1b]2;paclens · pipx"));
     assert!(status.success());
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn dashboard_authentication_and_plan_stay_out_of_passthrough() -> anyhow::Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = sandbox("dashboard-password");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin)?;
+    symlink("/bin/sh", bin.join("sh"))?;
+    for (name, body) in [
+        (
+            "sudo",
+            r#"case "$1" in
+-v)
+    /usr/bin/stty -echo
+    printf '[sudo] password for demo: '; read -r first
+    printf '\nSorry, try again.\n[sudo] password for demo: '; read -r second
+    /usr/bin/stty echo; echo
+    [ "$first" = wrong-key ] && [ "$second" = private-key ] ;;
+-n|-k) exit 0 ;;
+*) exec "$@" ;;
+esac"#,
+        ),
+        (
+            "pacman",
+            r#"[ "$1" = -Syu ] || exit 0
+echo ':: Starting full system upgrade...'
+echo 'Package (1)  Old Version  New Version'
+echo 'extra/demo 1 2 0 MiB'
+printf ':: Proceed with installation? [Y/n] '; read -r a
+[ "$a" = y ] || exit 1
+printf '[sudo] password for demo: '; read -r reply
+[ "$reply" = manual ]"#,
+        ),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(
+        config.join("config.toml"),
+        "[scan]\narch_news=false\nmirror_check=false\nstale_services=false\n",
+    )?;
+    let (raw, status) = drive_tui(
+        &home,
+        &[
+            ("1 source", "u"),
+            ("sudo pacman -Syu", "u"),
+            ("Input hidden", "wrong-key\r"),
+            ("Sorry, try again.", "private-key\r"),
+            ("y install", ""),
+            ("demo ", "y"),
+            ("waiting for you", "manual\r"),
+            ("Finished", "\x03"),
+        ],
+    )?;
+    assert!(status.success());
+    for secret in ["private-key", "wrong-key"] {
+        assert!(!String::from_utf8_lossy(&raw).contains(secret));
+        for root in ["cache", "data"] {
+            for path in walk(&home.join(root)) {
+                assert!(!std::fs::read_to_string(path).is_ok_and(|s| s.contains(secret)));
+            }
+        }
+    }
     std::fs::remove_dir_all(home)?;
     Ok(())
 }
@@ -1216,7 +1285,7 @@ esac"#,
             ("replace=n proceed=y", ""),
             ("waiting for you", "n\r"),
             ("post=n", ""),
-            ("update finished", "\x03"),
+            ("Finished", "\x03"),
         ],
     )?;
     let found = walk(&home.join("data")).into_iter().any(|p| {
@@ -1261,10 +1330,11 @@ fn a_failed_run_becomes_a_prompt_in_the_dashboard_and_the_shell() -> anyhow::Res
             ("1 source", "u"),
             ("u again runs", ""),
             ("sudo pacman -Syu", "u"),
-            ("update finished", " "),
-            ("p for an AI prompt", "p"),
+            ("Update failed", ""),
+            ("failed to prepare transaction", "p"),
             ("breaks dependency b", "y"),
             ("Sent to the clipboard", "q"),
+            ("Update failed", "\r"),
             ("p for an AI prompt", "q"),
         ],
     )?;

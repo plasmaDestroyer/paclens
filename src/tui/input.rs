@@ -17,8 +17,7 @@ pub enum Action {
     Back,
     /// Dashboard → toggle the selected source in/out of the update plan.
     Toggle,
-    /// Dashboard → run the plan in the pty console (the dashboard IS the
-    /// plan view; pacman/sudo ask their own questions in the console).
+    /// Show the exact plan, start it, or return to a hidden run.
     Execute,
     /// Update screen / dashboard → open the newest update log inline.
     OpenLog,
@@ -34,6 +33,10 @@ pub enum Action {
     CloseLog,
     /// Execution console → pass this key through to the running command.
     ExecKey(KeyEvent),
+    PasswordKey(KeyEvent),
+    Answer(bool),
+    ToggleTerminal,
+    ScrollPlan(i16),
     /// Execution console, finished → back to the dashboard.
     ExecDismiss,
     /// Dashboard → open the selected source's package list.
@@ -335,6 +338,54 @@ pub fn map_prompt_key(key: KeyEvent) -> Action {
         Action::CloseLog => Action::ClosePrompt,
         Action::Ignore if key.code == KeyCode::Char('y') => Action::CopyPrompt,
         other => other,
+    }
+}
+
+/// Only keys belonging to the visible field go to the tool. F4 is
+/// available even when every printable character belongs to sudo.
+pub fn map_live(key: KeyEvent, focus: super::dashboard::Focus, done: bool, hold: bool) -> Action {
+    use super::dashboard::Focus;
+    if key.code == KeyCode::F(4) || (key.code == KeyCode::Esc && focus == Focus::Terminal) {
+        return Action::ToggleTerminal;
+    }
+    if focus == Focus::Terminal {
+        return map_exec_key(key, done, hold);
+    }
+    if done {
+        if is_quit(&key) && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Action::Quit;
+        }
+        return match key.code {
+            KeyCode::Char('p') => Action::OpenPrompt,
+            KeyCode::Char('S') => Action::OpenRestart,
+            KeyCode::F(2) => Action::ExecDismiss,
+            KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') if !hold => Action::ExecDismiss,
+            _ => Action::Ignore,
+        };
+    }
+    if key.code == KeyCode::Esc {
+        return Action::HideExec;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        return Action::ExecKey(key);
+    }
+    if focus == Focus::Password {
+        return match key.code {
+            KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Enter | KeyCode::Tab => {
+                Action::PasswordKey(key)
+            }
+            _ => Action::Ignore,
+        };
+    }
+    match key.code {
+        KeyCode::Char('v') => Action::NextLook,
+        KeyCode::Char('y' | 'Y') if focus == Focus::Proceed => Action::Answer(true),
+        KeyCode::Char('n' | 'N') if focus == Focus::Proceed => Action::Answer(false),
+        KeyCode::Down | KeyCode::Char('j') => Action::ScrollPlan(1),
+        KeyCode::Up | KeyCode::Char('k') => Action::ScrollPlan(-1),
+        KeyCode::PageDown => Action::ScrollPlan(8),
+        KeyCode::PageUp => Action::ScrollPlan(-8),
+        _ => Action::Ignore,
     }
 }
 
@@ -750,6 +801,28 @@ mod tests {
         assert_eq!(map_log_key(plain(KeyCode::PageUp)), Action::PrevPage);
         assert_eq!(map_log_key(plain(KeyCode::Char('q'))), Action::CloseLog);
         assert_eq!(map_log_key(plain(KeyCode::Esc)), Action::CloseLog);
+    }
+
+    #[test]
+    fn dashboard_keys_are_not_terminal_input() {
+        use crate::tui::dashboard::Focus::*;
+        let send = |code, focus| map_live(key(code, KeyModifiers::NONE), focus, false, false);
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Char('u'),
+            KeyCode::Char('y'),
+            KeyCode::Char('q'),
+        ] {
+            assert_eq!(send(code, Watch), Action::Ignore);
+            assert!(matches!(send(code, Password), Action::PasswordKey(_)));
+            assert!(matches!(send(code, Terminal), Action::ExecKey(_)));
+        }
+        assert_eq!(send(KeyCode::Char('n'), Proceed), Action::Answer(false));
+        assert_eq!(send(KeyCode::Char('y'), Proceed), Action::Answer(true));
+        assert_eq!(send(KeyCode::Enter, Proceed), Action::Ignore);
+        assert_eq!(send(KeyCode::Esc, Password), Action::HideExec);
+        assert_eq!(send(KeyCode::F(4), Password), Action::ToggleTerminal);
+        assert_eq!(send(KeyCode::Esc, Terminal), Action::ToggleTerminal);
     }
 
     #[test]

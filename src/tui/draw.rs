@@ -2,10 +2,8 @@
 //! it: each frame rebuilds the whole UI from current state.
 //!
 //! `draw` dispatches on the active screen after the overlays (exec console,
-//! log viewer). The dashboard owns the update flow: quadrant panes with
-//! `[✓]`/`[ ]` per-source toggles in the sources table, the selected
-//! source's pending updates on the right, and `u` running the plan in the
-//! pty console. Below a minimum size the panel is replaced by a terse
+//! log viewer). The dashboard pairs the sources with the selected plan or
+//! live activity. Below a minimum size the panel is replaced by a terse
 //! notice so the frame never renders broken.
 
 use ratatui::Frame;
@@ -76,16 +74,22 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
     // (design §13, 2026-09-09).
     // Overlays cover whatever screen is active (the dashboard owns the
     // update flow — the console and log viewer draw on top of it).
+    if let Some(view) = &app.prompt {
+        draw_prompt(frame, area, app, view);
+        return None;
+    }
     if let Some(view) = app.exec().filter(|_| !app.exec_hidden()) {
-        draw_exec(frame, area, app, view);
+        if let Some(d) = &view.dashboard
+            && d.focus != super::dashboard::Focus::Terminal
+        {
+            draw_update(frame, area, app, view, d);
+        } else {
+            draw_exec(frame, area, app, view);
+        }
         return None;
     }
     if let Some(view) = app.log_view() {
         draw_log(frame, area, app, view);
-        return None;
-    }
-    if let Some(view) = &app.prompt {
-        draw_prompt(frame, area, app, view);
         return None;
     }
     if let Some(view) = &app.restart {
@@ -131,7 +135,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "dashboard",
         &[
             ("u", "commands, again to run"),
-            ("esc / F2", "hide run / dismiss held"),
+            ("F4 / esc", "terminal / back or hide"),
             ("space", "toggle a source"),
             ("a", "full auto on / off"),
             ("p", "failed run as AI prompt"),
@@ -312,7 +316,22 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
     let cursor = (running && back == 0 && !screen.hide_cursor()).then(|| screen.cursor_position());
     frame.render_widget(Paragraph::new(screen_lines(screen, cursor)), chunks[0]);
 
-    let footer = if back > 0 {
+    let footer = if view.dashboard.is_some() && back == 0 {
+        keys_line(
+            theme,
+            &[
+                ("F4 / esc", "back to update"),
+                (
+                    "keys",
+                    if running {
+                        "pass through"
+                    } else {
+                        "scroll with arrows"
+                    },
+                ),
+            ],
+        )
+    } else if back > 0 {
         let end = if running { "or type" } else { "or pgdn" };
         Line::styled(
             format!("{} {back} more below, wheel down {end}", theme.glyphs.down),
@@ -337,6 +356,412 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
         keys_line(theme, &keys)
     };
     frame.render_widget(Paragraph::new(footer), chunks[1]);
+}
+
+fn draw_update(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    view: &super::app::ExecView,
+    d: &super::dashboard::Dashboard,
+) {
+    use super::dashboard::Focus;
+    use crate::executor::StepStatus;
+    use crate::update_view::model::PhaseState;
+    let t = &app.theme;
+    let g = t.glyphs;
+    let block = panel(t, " paclens · update ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let [rail, detail] = Layout::horizontal([
+        Constraint::Length(if area.width >= 110 { 32 } else { 24 }),
+        Constraint::Min(1),
+    ])
+    .areas(body);
+    let sources = subpane(t, " sources ");
+    let left = sources.inner(rail);
+    frame.render_widget(sources, rail);
+    let mut rows = Vec::new();
+    for lane in &d.lanes {
+        let (mark, word, style) = match &lane.result {
+            Some(StepStatus::Succeeded) => (g.check, "done".into(), t.success),
+            Some(StepStatus::Failed { .. }) => (g.cross, "failed".into(), t.error),
+            Some(StepStatus::Skipped { .. }) => (g.dash, "skipped".into(), t.dim),
+            None => match lane.start {
+                Some(start) => (
+                    app.spinner(),
+                    format!("{}s", start.elapsed().as_secs()),
+                    t.accent,
+                ),
+                None => (g.unavailable, "waiting".into(), t.dim),
+            },
+        };
+        rows.push(Line::from(vec![
+            Span::styled(format!("{mark} "), style),
+            Span::styled(
+                format!(
+                    "{:<width$}",
+                    lane.name,
+                    width = usize::from(left.width).saturating_sub(3 + word.len())
+                ),
+                t.source(&lane.name),
+            ),
+            Span::styled(format!(" {word}"), style),
+        ]));
+    }
+    let active = d.foreground.and_then(|i| d.lanes.get(i));
+    let pacman = active.is_some_and(|l| l.pacman) && d.pacman.is_some();
+    let run = &d.run;
+    if pacman && view.done.is_none() && rows.len() + 9 <= usize::from(left.height) {
+        rows.push(Line::default());
+        rows.push(Line::styled("PACMAN", t.header));
+        for phase in &run.phases {
+            let (mark, style) = match phase.state {
+                PhaseState::Pending => (g.unavailable, t.dim),
+                PhaseState::Running => (g.available, t.accent),
+                PhaseState::Done => (g.check, t.success),
+            };
+            rows.push(Line::styled(
+                format!("{mark} {}", phase_name(phase.kind)),
+                style,
+            ));
+        }
+    }
+    frame.render_widget(Paragraph::new(rows), left);
+    let block = subpane(t, " activity ").border_style(t.focus);
+    let content = block.inner(detail);
+    frame.render_widget(block, detail);
+    let mut lines: Vec<Line<'static>> = vec![];
+    let mut keys = vec![("F4", "terminal"), ("esc", "hide"), ("ctrl+c", "interrupt")];
+    if let Some(report) = &view.done {
+        let failed = report.failed();
+        let (label, style) = if report.executed() == 0 {
+            ("Stopped", t.error)
+        } else if failed > 0 && report.fatal(|id| app.ignores_failure(id)) == 0 {
+            ("Finished with ignored failures", t.accent)
+        } else if failed > 0 {
+            ("Update failed", t.error)
+        } else {
+            ("Finished", t.success)
+        };
+        lines.push(Line::styled(label, style));
+        lines.push(Line::default());
+        for step in &report.steps {
+            if let StepStatus::Failed { detail } = &step.status {
+                lines.push(Line::styled(format!("{}  {detail}", step.label), t.error));
+            }
+        }
+        if let Some(error) = &d.error {
+            lines.extend(wrap_lines(
+                vec![Line::styled(error.clone(), t.primary)],
+                content.width,
+            ));
+        }
+        lines.extend(d.notices.iter().map(|s| Line::styled(s.clone(), t.accent)));
+        if report.executed() > 0 {
+            lines.push(Line::styled(
+                format!(
+                    "{} succeeded   {failed} failed   {} skipped",
+                    report.succeeded(),
+                    report.skipped()
+                ),
+                t.primary,
+            ));
+            lines.push(Line::default());
+            for note in run
+                .needs_you()
+                .into_iter()
+                .filter(|n| {
+                    matches!(
+                        n.kind,
+                        crate::update_view::model::NoteKind::Reboot
+                            | crate::update_view::model::NoteKind::Rebuild
+                            | crate::update_view::model::NoteKind::Pacnew
+                    )
+                })
+                .take(5)
+            {
+                lines.extend(wrap_lines(
+                    vec![Line::styled(note.text.clone(), t.accent)],
+                    content.width,
+                ));
+            }
+        }
+        keys = vec![
+            ("F4", "terminal"),
+            (if app.hold_console() { "F2" } else { "enter" }, "close"),
+        ];
+        if failed > 0 {
+            keys.insert(0, ("p", "AI prompt"));
+        }
+        if app.restart_ready {
+            keys.insert(0, ("S", "services"));
+        }
+    } else if d.focus == Focus::Password {
+        lines.push(Line::styled("Authenticate", t.title));
+        lines.push(Line::default());
+        if d.retry {
+            lines.push(Line::styled("Sorry, try again.", t.error));
+        }
+        lines.push(Line::from(vec![
+            Span::styled("sudo password  ", t.primary),
+            Span::styled(format!("{}{}", g.cursor, g.rule.repeat(16)), t.focus),
+        ]));
+        lines.push(Line::styled("Input hidden", t.dim));
+        keys.insert(0, ("enter", "submit"));
+    } else if pacman {
+        if d.focus == Focus::Proceed {
+            keys = vec![
+                ("y", "install"),
+                ("n", "decline"),
+                ("j/k", "scroll"),
+                ("F4", "terminal"),
+                ("esc", "hide"),
+            ];
+        }
+        lines = pacman_lines(app, d, content);
+    } else {
+        lines.push(Line::styled(
+            if let Some(l) = active {
+                l.name.clone()
+            } else if d.lanes.iter().any(|l| l.start.is_some()) {
+                "Waiting for steps".into()
+            } else {
+                "Starting update".into()
+            },
+            t.title,
+        ));
+        if let Some(l) = active {
+            lines.extend(wrap_lines(vec![Line::raw(l.last.clone())], content.width));
+        }
+    }
+    if view.waiting.is_some() && d.focus == Focus::Watch {
+        lines.insert(0, Line::styled("Input needed   F4 terminal", t.accent));
+    }
+    for l in d.lanes.iter().filter(|l| {
+        l.start.is_some()
+            && l.result.is_none()
+            && !l.last.is_empty()
+            && !active.is_some_and(|a| std::ptr::eq(a, *l))
+    }) {
+        lines.push(Line::default());
+        lines.push(Line::styled(format!("{}   {}", l.name, l.last), t.dim));
+    }
+    let content = if d.focus == Focus::Password {
+        centered(content, 36, lines.len() as u16)
+    } else {
+        content
+    };
+    frame.render_widget(Paragraph::new(lines), content);
+    frame.render_widget(keys_line(t, &keys), footer);
+}
+
+fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Vec<Line<'static>> {
+    use super::dashboard::Focus;
+    use crate::update_view::model::{PhaseKind as K, PhaseState};
+    let t = &app.theme;
+    let g = t.glyphs;
+    let run = &d.run;
+    let mut lines = Vec::new();
+    let phase = run.phases.iter().find(|p| p.state == PhaseState::Running);
+    let Some(kind) = run.current() else {
+        return vec![
+            Line::styled("pacman", t.title),
+            Line::raw(run.lines.last().cloned().unwrap_or_default()),
+        ];
+    };
+    let plan = d.focus == Focus::Proceed;
+    if plan {
+        lines.push(Line::styled("Proceed with installation? [Y/n]", t.accent));
+    } else {
+        let count = phase
+            .filter(|p| p.kind != K::Plan)
+            .and_then(|p| p.total.map(|n| format!("   {} / {n}", p.done)))
+            .unwrap_or_default();
+        lines.push(Line::styled(
+            format!("{}{count}", phase_name(kind)),
+            t.title,
+        ));
+    }
+    let width = usize::from(content.width);
+    let meter = |pct: u8| {
+        let mut spans = vec![Span::styled(format!("{pct:>3}%  "), t.accent)];
+        let n = width.saturating_sub(6);
+        if t.has_looks() {
+            spans.extend(ratio_bar(t.focus, t.border, pct.into(), 100, n));
+        } else {
+            let filled = n * usize::from(pct.min(100)) / 100;
+            spans.push(Span::raw(format!(
+                "{}{}",
+                g.bar.repeat(filled),
+                g.rule.repeat(n - filled)
+            )));
+        }
+        Line::from(spans)
+    };
+    match kind {
+        K::Plan => {
+            let total = run.packages.len();
+            let size = run
+                .totals
+                .iter()
+                .find(|(label, _)| label.contains("Download"))
+                .map(|(_, s)| s.as_str())
+                .unwrap_or("");
+            let room = super::dashboard::Dashboard::plan_rows(content.height.saturating_add(5));
+            let start = d.offset.min(total.saturating_sub(room));
+            lines.push(Line::styled(
+                format!(
+                    "{}-{} of {total} packages   {size}",
+                    (start + 1).min(total),
+                    (start + room).min(total)
+                ),
+                t.dim,
+            ));
+            lines.push(Line::default());
+            for p in run.packages.iter().skip(start).take(room) {
+                let new = p.new.as_deref().unwrap_or(g.dash);
+                let old = p.old.as_deref().unwrap_or("");
+                let name = format!("{:<19} ", p.name);
+                let old = if name.len() + old.len() + new.len() + 3 <= width {
+                    format!("{old} {} ", g.arrow)
+                } else {
+                    String::new()
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(name, t.primary),
+                    Span::styled(old, t.dim),
+                    Span::styled(new.to_string(), t.success),
+                ]));
+            }
+        }
+        K::Download => {
+            if let Some(p) = phase {
+                if let Some(pct) = p.pct {
+                    lines.push(meter(pct));
+                }
+                if let Some(detail) = &p.detail {
+                    lines.push(Line::styled(detail.clone(), t.primary));
+                }
+                if p.pct == Some(100) {
+                    return lines;
+                }
+            }
+            lines.push(Line::default());
+            for (index, f) in run.in_flight.iter().enumerate() {
+                if run.in_flight[index + 1..]
+                    .iter()
+                    .any(|other| other.name == f.name)
+                {
+                    continue;
+                }
+                let (bytes, rate, _) = f.parts();
+                let info = if f.queued {
+                    "queued".into()
+                } else if f.stalled {
+                    "stalled".into()
+                } else {
+                    format!("{:>3}%  {bytes}  {rate}", f.pct)
+                };
+                let mut row = vec![Span::styled(format!("{:<18} ", f.name), t.primary)];
+                if width >= 66 && t.has_looks() && !f.queued {
+                    row.extend(ratio_bar(t.focus, t.border, f.pct.into(), 100, width - 50));
+                    row.push(Span::raw("  "));
+                }
+                row.push(Span::styled(info, t.accent));
+                lines.push(Line::from(row));
+            }
+        }
+        K::PostHooks | K::PreHooks => {
+            let hooks = if kind == K::PostHooks {
+                &run.post_hooks
+            } else {
+                &run.pre_hooks
+            };
+            if let Some(h) = hooks
+                .iter()
+                .rev()
+                .find(|h| h.started.is_some() && h.ended.is_none())
+            {
+                lines.push(Line::default());
+                lines.extend(wrap_lines(
+                    vec![Line::styled(
+                        h.desc
+                            .as_ref()
+                            .or(h.file.as_ref())
+                            .cloned()
+                            .unwrap_or_default(),
+                        t.primary,
+                    )],
+                    content.width,
+                ));
+                if let (Some(start), Some(at)) = (d.pacman, h.started) {
+                    let med = h
+                        .median
+                        .map(|m| format!("   median {}s", m.secs))
+                        .unwrap_or_default();
+                    lines.push(Line::styled(
+                        format!(
+                            "{}  {}s elapsed{med}",
+                            app.spinner(),
+                            start.elapsed().saturating_sub(at).as_secs()
+                        ),
+                        t.accent,
+                    ));
+                }
+            }
+            lines.push(Line::default());
+            for h in hooks.iter().rev().filter(|h| h.ended.is_some()) {
+                if let Some(name) = h.desc.as_ref().or(h.file.as_ref()) {
+                    lines.extend(wrap_lines(
+                        vec![Line::styled(format!("{} {name}", g.check), t.dim)],
+                        content.width,
+                    ));
+                }
+            }
+        }
+        K::Packages => {
+            if let Some(p) = phase
+                && let Some(pct) = p.share()
+            {
+                lines.push(meter(pct));
+            }
+            if let Some((verb, name, pct)) = &run.live_package {
+                lines.push(Line::styled(format!("{verb} {name}  {pct}%"), t.accent));
+            }
+            for p in run.packages.iter().filter(|p| p.done) {
+                lines.push(Line::styled(format!("{} {}", g.check, p.name), t.success));
+            }
+        }
+        K::Checks => {
+            if let Some((name, pct)) = &run.live_check {
+                lines.push(meter(*pct));
+                lines.push(Line::raw(name.clone()));
+            }
+        }
+        K::Sync => {
+            let mut dbs: Vec<_> = run.db_live.iter().collect();
+            dbs.sort_by_key(|(name, _)| *name);
+            for (name, (pct, detail)) in dbs {
+                lines.push(Line::raw(format!("{name:<14} {pct:>3}%  {detail}")));
+            }
+        }
+    }
+    lines
+}
+
+fn phase_name(kind: crate::update_view::model::PhaseKind) -> &'static str {
+    use crate::update_view::model::PhaseKind::*;
+    match kind {
+        Sync => "Sync",
+        Plan => "Plan",
+        Download => "Download",
+        Checks => "Checks",
+        PreHooks => "Pre-hooks",
+        Packages => "Packages",
+        PostHooks => "Post-hooks",
+    }
 }
 
 /// Flatten a vt100 screen into styled lines, grouping same-style runs. The
@@ -642,12 +1067,18 @@ fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::Lo
 // Dashboard
 // ---------------------------------------------------------------------------
 
-/// The linutil-style quadrant dashboard (chosen with the user): sources +
-/// system panes on the left, pending updates + keys on the right. Below a
-/// comfortable size it falls back to the flat single-table layout.
+/// The source rail stays on the left, with details and findings on the right.
 fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model::ActionPlan> {
     let theme = &app.theme;
-    let block = panel(theme, " paclens ");
+    let mut block = panel(theme, " paclens ");
+    if !app.exec_hidden() && !app.auto() && area.width >= 60 {
+        let mut summary = summary_line(app);
+        summary.spans.insert(0, Span::raw(" "));
+        summary.push_span(" ");
+        if summary.width() + 14 < usize::from(area.width) {
+            block = block.title_top(summary.alignment(Alignment::Right));
+        }
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -692,7 +1123,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     let (lines, complete) = command_lines(inner, app, &plan);
     let [inner, preview] = above_commands(inner, lines.len());
     frame.render_widget(Paragraph::new(lines), preview);
-    let Some([sources, attention, updates, footer]) = dash_panes(inner, app) else {
+    let Some([sources, attention, updates, footer]) = dash_panes(inner) else {
         draw_dashboard_flat(frame, inner, app);
         return complete.then_some(plan);
     };
@@ -723,31 +1154,26 @@ fn above_commands(area: Rect, lines: usize) -> [Rect; 2] {
 
 /// Sources, attention, updates and the key hints; `None` on a small terminal,
 /// which gets the flat table.
-fn dash_panes(inner: Rect, app: &App) -> Option<[Rect; 4]> {
+fn dash_panes(inner: Rect) -> Option<[Rect; 4]> {
     if inner.width < 56 || inner.height < 14 {
         return None;
     }
     let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(1)]).split(inner);
     let cols =
-        Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)]).split(rows[0]);
-    // Sources and attention split the left column evenly (user decision
-    // 2026-10-08) — the table never needs less than its rows.
-    let table_h = (app.scan().sources.len() as u16 + 3).max(5);
-    let left =
-        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).split(cols[0]);
-    let left = if left[0].height < table_h {
-        Layout::vertical([Constraint::Length(table_h), Constraint::Min(5)]).split(cols[0])
-    } else {
-        left
-    };
-    Some([left[0], left[1], cols[1], rows[1]])
+        Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)]).split(rows[0]);
+    // Keep room for findings even while reviewing commands. The selected
+    // source gets the remaining space, including long package lists.
+    let findings = (rows[0].height / 2).clamp(5, 12);
+    let [updates, attention] =
+        Layout::vertical([Constraint::Min(5), Constraint::Length(findings)]).areas(cols[1]);
+    Some([cols[0], attention, updates, rows[1]])
 }
 
 /// The panes as they are on screen, commands included.
 fn panes_on_screen(area: Rect, app: &App) -> Option<[Rect; 4]> {
     let inner = panel(&app.theme, "").inner(area);
     let (lines, _) = command_lines(inner, app, &app.update_plan());
-    dash_panes(above_commands(inner, lines.len())[0], app)
+    dash_panes(above_commands(inner, lines.len())[0])
 }
 
 /// The pane at a column and row of the dashboard, for the wheel.
@@ -7355,6 +7781,26 @@ mod tests {
     }
 
     // --- inline exec console + log viewer ---
+    #[test]
+    fn dashboard_live_view_fits_small_screens_and_uses_ascii_without_color() {
+        let mut app = pkg_app();
+        app.back_packages();
+        app.start_update(21, 76, &app.update_plan());
+        let d = app.dashboard_mut().unwrap();
+        d.status("0 running\n", vec![]);
+        d.feed(b":: Starting full system upgrade...\r\n:: Retrieving packages...\r\n Total (1/4)  4 MiB  1 MiB/s 00:12 [---] 25%\r\n");
+        for (width, height) in [(10, 5), (40, 10), (65, 15), (80, 24), (130, 44)] {
+            let text = render(&app, width, height);
+            assert!(text.is_ascii(), "{text}");
+            if width >= 80 {
+                assert!(
+                    text.contains("25%") && text.contains("F4 terminal"),
+                    "{text}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_console_says_when_it_is_a_rebuild() {
         let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());

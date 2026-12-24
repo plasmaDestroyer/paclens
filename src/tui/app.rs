@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use super::dashboard::{Dashboard, Focus};
 use crate::analyzer::{self, DepGraph, WhyReport};
 use crate::config::{Config, ExtraMapping, MinConfidence};
 use crate::executor::{ExecutionReport, full_auto};
@@ -165,6 +166,7 @@ pub enum InputMode {
     Prompt,
     /// Inline execution console: keys pass through to the running command.
     Exec,
+    Live(Focus),
     /// The `?` key reference: any key closes it.
     Help,
     /// The services to restart.
@@ -229,6 +231,7 @@ pub struct LogView {
 /// The inline execution console: a vt100 screen fed by the pty's raw output
 /// (exact passthrough); `done` set when the session finished.
 pub struct ExecView {
+    pub dashboard: Option<Dashboard>,
     pub progress: Option<(usize, usize)>,
     pub waiting: Option<&'static str>,
     notified: bool,
@@ -257,6 +260,7 @@ impl ExecView {
 
     pub fn new(rows: u16, cols: u16) -> Self {
         Self {
+            dashboard: None,
             progress: None,
             waiting: None,
             notified: false,
@@ -270,6 +274,18 @@ impl ExecView {
     pub fn feed(&mut self, bytes: &[u8]) {
         let row = self.parser.screen().cursor_position().0;
         self.parser.process(bytes);
+        if let Some(d) = &mut self.dashboard {
+            if d.focus == Focus::Proceed {
+                d.focus = Focus::Watch;
+                self.waiting = None;
+            }
+            if d.foreground.is_none()
+                && bytes.contains(&b'\n')
+                && self.parser.screen().contents().contains("Sorry, try again")
+            {
+                d.retry = true;
+            }
+        }
         self.quiet_since = std::time::Instant::now();
         if self.parser.screen().cursor_position().0 != row || bytes.contains(&b'\n') {
             self.typed = false;
@@ -288,6 +304,24 @@ impl ExecView {
     /// on, a routine question gives back the program to answer instead; the
     /// session still checks that it is the one waiting (#27).
     pub fn check_prompt(&mut self, now: std::time::Instant, auto: bool) -> Option<&'static str> {
+        if let Some(d) = &mut self.dashboard
+            && self.done.is_none()
+        {
+            if let Some(lane) = d.foreground.and_then(|i| d.lanes.get_mut(i))
+                && !lane.pacman
+                && self.parser.screen().scrollback() == 0
+                && let Some(line) = self
+                    .parser
+                    .screen()
+                    .contents()
+                    .lines()
+                    .rev()
+                    .find(|s| !s.trim().is_empty())
+            {
+                lane.last = line.trim().to_owned();
+            }
+            d.observe();
+        }
         if self.done.is_some()
             || self.typed
             || self.waiting.is_some()
@@ -318,17 +352,35 @@ impl ExecView {
             Some("review or pager")
         } else if line.ends_with("[Y/n]") || line.ends_with("[y/N]") {
             Some("confirm manually")
-        } else if crate::update_view::screen_line::may_be_question(line) {
+        } else if crate::update_view::screen_line::may_be_question(line)
+            || (self.dashboard.as_ref().is_some_and(|d| d.prime) && !line.is_empty())
+            || (self.dashboard.is_some()
+                && (line.ends_with('>')
+                    || line.ends_with("... [q]")
+                    || line.contains("Password")
+                    || line.contains("fingerprint")))
+        {
             Some("possible prompt")
         } else {
             None
         };
+        if self.waiting.is_some()
+            && let Some(d) = &mut self.dashboard
+            && d.focus == Focus::Watch
+        {
+            d.focus = d
+                .field(line, screen.alternate_screen())
+                .unwrap_or(Focus::Terminal);
+        }
         None
     }
 
     /// The session could not tell who asked: the question is the user's.
     pub fn leave_prompt(&mut self) {
         self.waiting = Some("confirm manually");
+        if let Some(d) = &mut self.dashboard {
+            d.focus = Focus::Terminal;
+        }
     }
 
     /// Full auto stopped at a question ten seconds ago and nobody came: true
@@ -876,14 +928,17 @@ impl App {
     pub fn input_mode(&self) -> InputMode {
         // Overlays outrank the screen: the console and the log viewer can
         // cover any screen (the dashboard owns the update flow now).
-        if self.exec.is_some() && !self.exec_hidden {
+        if self.prompt.is_some() {
+            return InputMode::Prompt;
+        }
+        if let Some(view) = self.exec.as_ref().filter(|_| !self.exec_hidden) {
+            if let Some(d) = &view.dashboard {
+                return InputMode::Live(d.focus);
+            }
             return InputMode::Exec;
         }
         if self.log_view.is_some() {
             return InputMode::LogView;
-        }
-        if self.prompt.is_some() {
-            return InputMode::Prompt;
         }
         if self.restart.is_some() {
             return InputMode::Restart;
@@ -1726,6 +1781,10 @@ impl App {
 
     // --- console in the background ---
     /// Is a run going on behind the screens?
+    pub fn ignores_failure(&self, id: &SourceId) -> bool {
+        self.opts.update.ignores(id)
+    }
+
     pub fn hold_console(&self) -> bool {
         self.opts.hold_console
     }
@@ -1806,6 +1865,39 @@ impl App {
         self.exec_kind = kind;
         self.exec = Some(ExecView::new(rows, cols));
     }
+    pub fn toggle_terminal(&mut self) {
+        let Some(view) = &mut self.exec else { return };
+        let Some(d) = &mut view.dashboard else { return };
+        let screen = view.parser.screen_mut();
+        screen.set_scrollback(0);
+        if d.focus != Focus::Terminal {
+            d.focus = Focus::Terminal;
+            return;
+        }
+        d.focus = Focus::Watch;
+        // Restore the field only if the same live question is still waiting.
+        // A dismissed pager must not immediately take the terminal back.
+        if view.waiting.is_some() {
+            let line = screen
+                .rows(0, screen.size().1)
+                .nth(usize::from(screen.cursor_position().0))
+                .unwrap_or_default();
+            d.focus = d
+                .field(line.trim_end(), screen.alternate_screen())
+                .unwrap_or(Focus::Watch);
+        }
+    }
+
+    pub fn dashboard_mut(&mut self) -> Option<&mut Dashboard> {
+        self.exec.as_mut()?.dashboard.as_mut()
+    }
+    pub fn start_update(&mut self, rows: u16, cols: u16, plan: &ActionPlan) {
+        let dashboard = Dashboard::new(plan, self.scan(), cols, self.privilege_tool());
+        self.start_exec(rows, cols, ExecKind::Update);
+        if let Some(view) = &mut self.exec {
+            view.dashboard = Some(dashboard);
+        }
+    }
     pub fn exec_kind(&self) -> ExecKind {
         self.exec_kind
     }
@@ -1847,6 +1939,10 @@ impl App {
     pub fn exec_finish(&mut self, report: ExecutionReport) {
         if let Some(view) = &mut self.exec {
             view.waiting = None;
+            if let Some(d) = &mut view.dashboard {
+                view.parser.screen_mut().set_scrollback(0);
+                d.finish(&report, &view.parser.screen().contents());
+            }
             view.done = Some(report);
         }
     }
@@ -2754,6 +2850,51 @@ mod tests {
             Theme::none(),
             AppOptions::test(),
         )
+    }
+
+    #[test]
+    fn only_the_prime_gets_a_field_and_a_pager_always_gets_the_terminal() {
+        let mut a = app();
+        a.start_update(21, 76, &a.update_plan());
+        let d = a.dashboard_mut().unwrap();
+        let prompt = "[sudo] password for user:";
+        assert_eq!(d.field(prompt, false), None);
+        d.prime = true;
+        assert_eq!(d.field(prompt, false), Some(Focus::Password));
+        assert_eq!(d.field(prompt, true), None);
+        assert_eq!(d.field("Verification code:", false), None);
+        d.prime = false;
+        a.exec_feed(b"[sudo] password for user: ");
+        a.check_prompt(std::time::Instant::now() + full_auto::QUIET);
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Terminal));
+        a.toggle_terminal();
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Watch));
+        a.hide_exec();
+        assert_eq!(a.input_mode(), InputMode::Dashboard);
+        a.show_exec();
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Watch));
+    }
+
+    #[test]
+    fn only_a_complete_live_pacman_plan_accepts_an_inline_answer() {
+        let mut a = app();
+        a.start_update(21, 76, &a.update_plan());
+        let d = a.dashboard_mut().unwrap();
+        d.status("0 running\n1 background\n", vec![(1, "compiling".into())]);
+        assert!(d.lanes[0].start.is_some() && d.lanes[1].start.is_some());
+        assert_eq!(d.lanes[1].last, "compiling");
+        let ask = ":: Proceed with installation? [Y/n]";
+        d.feed(b":: Starting full system upgrade...\r\nPackage (2)  Old Version  New Version\r\nextra/one 1 2 0 MiB\r\n:: Proceed with installation? [Y/n] ");
+        assert_eq!(d.field(ask, false), None);
+        d.feed(b"\r\nextra/two 3 4 0 MiB\r\n:: Proceed with installation? [Y/n] ");
+        assert_eq!(d.field(ask, false), Some(Focus::Proceed));
+        assert_eq!(d.field("Replace one? [Y/n]", false), None);
+        d.status("0 running\n1 background\n0 0\n1 2\n", Vec::new());
+        assert_eq!(d.field(ask, false), None);
+        assert!(matches!(
+            d.lanes[1].result,
+            Some(crate::executor::StepStatus::Failed { .. })
+        ));
     }
 
     /// A question on screen while the user reads older output: the live line
