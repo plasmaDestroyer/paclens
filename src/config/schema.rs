@@ -562,6 +562,14 @@ const UPDATABLE: &[&str] = &[
     "aur", "flatpak", "cargo", "rustup", "brew", "uv", "pipx", "gobin", "npm",
 ];
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Notifications {
+    Always,
+    OnUpdates,
+    Never,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,12 +618,4 @@ mod tests {
         };
         assert_eq!(g.log_level(), LogLevel::Info);
     }
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Notifications {
-    Always,
-    OnUpdates,
-    Never,
 }

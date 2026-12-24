@@ -71,115 +71,6 @@ impl std::fmt::Display for SourceId {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn alpm_sources_answer_the_dependency_questions_and_flatpak_does_not() {
-        let alpm = SourceKind::Pacman.capabilities();
-        assert!(alpm.dependency_graph && alpm.install_reason && alpm.orphans);
-        assert_eq!(alpm.removal_hint, None, "removal is not a one-liner here");
-        assert_eq!(
-            SourceKind::Aur.capabilities(),
-            alpm,
-            "the AUR is libalpm too; it differs in who updates it"
-        );
-
-        let flatpak = SourceKind::Flatpak.capabilities();
-        assert!(!flatpak.dependency_graph);
-        assert!(!flatpak.install_reason);
-        assert!(!flatpak.orphans);
-        assert_eq!(flatpak.removal_hint, Some("flatpak uninstall"));
-    }
-
-    #[test]
-    fn an_unknown_source_claims_nothing() {
-        let unknown = SourceCapabilities::UNKNOWN;
-        assert!(!unknown.dependency_graph);
-        assert!(!unknown.install_reason);
-        assert!(!unknown.orphans);
-        assert_eq!(unknown.removal_hint, None);
-    }
-
-    #[test]
-    fn source_id_constructors_use_canonical_strings() {
-        assert_eq!(SourceId::pacman().as_str(), "pacman");
-        assert_eq!(SourceId::aur().as_str(), "aur");
-        assert_eq!(SourceId::flatpak().as_str(), "flatpak");
-        assert_eq!(SourceId::cargo().as_str(), "cargo");
-    }
-
-    #[test]
-    fn cargo_has_no_dependency_data_but_does_know_why_a_crate_is_there() {
-        // The first source with no dependency edges at all. It still records
-        // an install reason — everything was asked for by name — and claiming
-        // otherwise made `why` describe a crate as a flatpak app.
-        let caps = SourceKind::Cargo.capabilities();
-        assert!(!caps.dependency_graph);
-        assert!(caps.install_reason);
-        assert!(!caps.orphans);
-        assert_eq!(caps.removal_hint, Some("cargo uninstall"));
-    }
-
-    #[test]
-    fn source_id_display_matches_inner() {
-        assert_eq!(SourceId::flatpak().to_string(), "flatpak");
-    }
-
-    #[test]
-    fn one_id_per_tool_that_updates() {
-        // Scope is a property of a package, never an identity: there is no
-        // `flatpak-user` source to ask about by name (design §13).
-        let ids = [SourceId::pacman(), SourceId::aur(), SourceId::flatpak()];
-        assert!(
-            ids.iter().all(|id| !id.as_str().contains('-')),
-            "a scoped id is a predicate waiting to be forgotten"
-        );
-    }
-
-    #[test]
-    fn counts_floor_needs_a_settled_working_cached_source() {
-        let s = Source {
-            id: SourceId::brew(),
-            kind: SourceKind::Brew,
-            available: true,
-            last_scanned: Some(chrono::Utc::now()),
-            accurate_updates: false,
-            scan_error: None,
-        };
-        assert!(s.counts_floor());
-        assert!(
-            !Source {
-                accurate_updates: true,
-                ..s.clone()
-            }
-            .counts_floor()
-        );
-        assert!(
-            !Source {
-                last_scanned: None,
-                ..s.clone()
-            }
-            .counts_floor()
-        );
-        assert!(
-            !Source {
-                available: false,
-                ..s.clone()
-            }
-            .counts_floor()
-        );
-        assert!(
-            !Source {
-                scan_error: Some("x".into()),
-                ..s
-            }
-            .counts_floor()
-        );
-    }
-}
-
 /// A package source, as recorded in a scan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
@@ -411,5 +302,114 @@ impl FlatpakScope {
     /// under `~`. The planner reads this when it declares a step's privilege.
     pub fn needs_privilege(self) -> bool {
         self == FlatpakScope::System
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alpm_sources_answer_the_dependency_questions_and_flatpak_does_not() {
+        let alpm = SourceKind::Pacman.capabilities();
+        assert!(alpm.dependency_graph && alpm.install_reason && alpm.orphans);
+        assert_eq!(alpm.removal_hint, None, "removal is not a one-liner here");
+        assert_eq!(
+            SourceKind::Aur.capabilities(),
+            alpm,
+            "the AUR is libalpm too; it differs in who updates it"
+        );
+
+        let flatpak = SourceKind::Flatpak.capabilities();
+        assert!(!flatpak.dependency_graph);
+        assert!(!flatpak.install_reason);
+        assert!(!flatpak.orphans);
+        assert_eq!(flatpak.removal_hint, Some("flatpak uninstall"));
+    }
+
+    #[test]
+    fn an_unknown_source_claims_nothing() {
+        let unknown = SourceCapabilities::UNKNOWN;
+        assert!(!unknown.dependency_graph);
+        assert!(!unknown.install_reason);
+        assert!(!unknown.orphans);
+        assert_eq!(unknown.removal_hint, None);
+    }
+
+    #[test]
+    fn source_id_constructors_use_canonical_strings() {
+        assert_eq!(SourceId::pacman().as_str(), "pacman");
+        assert_eq!(SourceId::aur().as_str(), "aur");
+        assert_eq!(SourceId::flatpak().as_str(), "flatpak");
+        assert_eq!(SourceId::cargo().as_str(), "cargo");
+    }
+
+    #[test]
+    fn cargo_has_no_dependency_data_but_does_know_why_a_crate_is_there() {
+        // The first source with no dependency edges at all. It still records
+        // an install reason — everything was asked for by name — and claiming
+        // otherwise made `why` describe a crate as a flatpak app.
+        let caps = SourceKind::Cargo.capabilities();
+        assert!(!caps.dependency_graph);
+        assert!(caps.install_reason);
+        assert!(!caps.orphans);
+        assert_eq!(caps.removal_hint, Some("cargo uninstall"));
+    }
+
+    #[test]
+    fn source_id_display_matches_inner() {
+        assert_eq!(SourceId::flatpak().to_string(), "flatpak");
+    }
+
+    #[test]
+    fn one_id_per_tool_that_updates() {
+        // Scope is a property of a package, never an identity: there is no
+        // `flatpak-user` source to ask about by name (design §13).
+        let ids = [SourceId::pacman(), SourceId::aur(), SourceId::flatpak()];
+        assert!(
+            ids.iter().all(|id| !id.as_str().contains('-')),
+            "a scoped id is a predicate waiting to be forgotten"
+        );
+    }
+
+    #[test]
+    fn counts_floor_needs_a_settled_working_cached_source() {
+        let s = Source {
+            id: SourceId::brew(),
+            kind: SourceKind::Brew,
+            available: true,
+            last_scanned: Some(chrono::Utc::now()),
+            accurate_updates: false,
+            scan_error: None,
+        };
+        assert!(s.counts_floor());
+        assert!(
+            !Source {
+                accurate_updates: true,
+                ..s.clone()
+            }
+            .counts_floor()
+        );
+        assert!(
+            !Source {
+                last_scanned: None,
+                ..s.clone()
+            }
+            .counts_floor()
+        );
+        assert!(
+            !Source {
+                available: false,
+                ..s.clone()
+            }
+            .counts_floor()
+        );
+        assert!(
+            !Source {
+                scan_error: Some("x".into()),
+                ..s
+            }
+            .counts_floor()
+        );
     }
 }
