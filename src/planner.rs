@@ -521,9 +521,18 @@ pub fn plan_clean_pacman(sizes: &crate::model::CacheSizes) -> Option<ActionPlan>
         pacman_db: true,
         after: None,
     };
-    let commands = sizes.paccache.split(" && ").filter(|c| !c.is_empty());
-    let steps: Vec<_> = commands.map(step).collect();
-    (!steps.is_empty()).then_some(ActionPlan { steps })
+    // This runs as root and comes from the cache file, which any program of
+    // the user's can edit: only the two commands the scanner writes pass.
+    let ours = |c: &str| {
+        let count = c
+            .strip_prefix("paccache -rk")
+            .or_else(|| c.strip_prefix("paccache -ruk"));
+        count.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let commands: Vec<&str> = sizes.paccache.split(" && ").collect();
+    commands.iter().all(|c| ours(c)).then(|| ActionPlan {
+        steps: commands.into_iter().map(step).collect(),
+    })
 }
 
 /// Clean the AUR helper's build cache with its own command, which asks first.
@@ -1343,6 +1352,18 @@ mod tests {
         for none in [Some(0), None] {
             sizes.pacman_cache_reclaimable_bytes = none;
             assert!(plan_clean_pacman(&sizes).is_none());
+        }
+        sizes.pacman_cache_reclaimable_bytes = Some(5);
+        for edited in [
+            "",
+            "sh -c id",
+            "paccache -rk",
+            "paccache -rk3 -c /etc",
+            "paccache -rk3 && rm -rf /",
+            "/tmp/paccache -rk3",
+        ] {
+            sizes.paccache = edited.into();
+            assert!(plan_clean_pacman(&sizes).is_none(), "{edited:?}");
         }
         let step = plan_clean_aur(aur::AurHelper::Paru).steps.remove(0);
         assert_eq!(step.command, ["paru", "-Sc", "--aur"]);
