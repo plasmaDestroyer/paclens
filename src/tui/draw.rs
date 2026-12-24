@@ -494,7 +494,7 @@ fn draw_restart(frame: &mut Frame, area: Rect, app: &App, view: &RestartView) {
         Constraint::Length(1),
     ])
     .areas(inner);
-    let about = "These run files an upgrade replaced. A restart stops what they are doing.";
+    let about = "Still running old files. A restart interrupts them.";
     frame.render_widget(Line::styled(about, theme.dim), intro);
 
     let row = |i: usize, name: &str, note: String| {
@@ -520,7 +520,7 @@ fn draw_restart(frame: &mut Frame, area: Rect, app: &App, view: &RestartView) {
         .map(|(i, u)| row(i, &u.unit, u.processes.join(", ")))
         .collect();
     if view.picked.len() > view.units.len() {
-        let note = "checkservices lists them, then asks".to_string();
+        let note = "asks via checkservices".to_string();
         rows.push(row(view.units.len(), "system services", note));
     }
     let table = Table::new(
@@ -6719,10 +6719,7 @@ mod tests {
             text.contains("nothing picked") && !text.contains("[x]"),
             "{text}"
         );
-        assert!(
-            text.contains("1 left out (apps to reopen, your session, paclens): me.service"),
-            "{text}"
-        );
+        assert!(text.contains("1 not offered: me.service"), "{text}");
         app.restart.as_mut().unwrap().move_by(1);
         app.restart.as_mut().unwrap().toggle();
         let text = render(&app, 80, 24);

@@ -27,7 +27,7 @@ pub fn warning(paru: bool, sudo: bool) -> Vec<&'static str> {
     }
     if sudo {
         lines.push("sudo stays unlocked until the run ends, for anything running as you.");
-        lines.push("At the end a few system helpers may be restarted.");
+        lines.push("A few system helpers may be restarted at the end.");
     }
     lines.extend([
         "",

@@ -481,7 +481,7 @@ fn run_loop(
                 let system = app.privilege_tool().is_some()
                     && crate::providers::binary_on_path("checkservices");
                 if units.is_empty() && !system {
-                    app.set_flash("no service of yours that can be restarted runs replaced files");
+                    app.set_flash("no stale services of yours");
                 } else {
                     app.restart = Some(app::RestartView::new(units, kept, system));
                 }
@@ -832,10 +832,7 @@ fn after_update(app: &mut App, before: &scanner::Before, update: &crate::config:
     }
     let services = scanner::restartable_units().0.len();
     if services > 0 && update.restart_services() != RestartServices::Never {
-        say(
-            33,
-            format!("{services} services still run the old files: S restarts the ones you pick"),
-        );
+        say(33, format!("{services} stale services: S to restart"));
         app.restart_ready = true;
     }
 }

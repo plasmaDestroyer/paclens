@@ -103,9 +103,9 @@ impl RunningKernel {
         }
         let names = self.updated.join(", ");
         Some(if self.modules_gone() {
-            format!("Reboot needed: {names} upgraded, and the running kernel's modules are gone")
+            format!("Reboot needed: {names} upgraded, modules gone")
         } else {
-            format!("Reboot recommended: {names} upgraded, the old version runs until then")
+            format!("Reboot recommended: {names} upgraded")
         })
     }
 }

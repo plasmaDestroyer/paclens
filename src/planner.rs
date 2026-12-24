@@ -581,11 +581,7 @@ pub fn plan_clean_aur(helper: aur::AurHelper) -> ActionPlan {
 
 /// Why some stale services are missing from the restart list.
 pub fn kept_note(kept: &[String]) -> String {
-    format!(
-        "{} left out (apps to reopen, your session, paclens): {}",
-        kept.len(),
-        kept.join(", ")
-    )
+    format!("{} not offered: {}", kept.len(), kept.join(", "))
 }
 
 /// Restart these units, and with `system` let `checkservices` look at the

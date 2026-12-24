@@ -125,7 +125,7 @@ detection and the update step go away.
 | `u` | dashboard | show the commands an update runs, the same key again runs them (pty console; sudo/pacman prompt as usual) |
 | `enter` / `i` | dashboard | open the selected source's package list |
 | `o` / `c` | dashboard | overlap screen / cleanup screen |
-| `S` | dashboard | restart services that still run replaced files: pick them, see the command, `enter` runs it |
+| `S` | dashboard | restart stale services: pick, see the command, `enter` runs it |
 | `H` | dashboard | history screen — what past upgrades changed |
 | `p` | dashboard | the failed run as a prompt for an AI chat; `y` copies it, nothing is sent |
 | `r` / `L` | dashboard | refresh scan / view the update log |
@@ -148,16 +148,13 @@ detection and the update step go away.
 | `v` | dashboard and lists | cycle `plain` (rounded panes), `bars` (open sections and comparisons), `solid` (filled headings and selection). Save a favourite with `look` under `[general]` |
 | `q` | everywhere | quit |
 
-After an update that changed packages, `paclens update` asks about services
-still running the old files: `y` restarts a few system helpers nobody notices,
-`p` lets you pick, `enter` leaves it. Full auto restarts only those helpers and
-names the rest. It never touches your own services, and with a new kernel it
-leaves everything to the reboot. `restart_services` under `[update]` is `ask`,
-`auto` or `never`.
+After an update, `paclens update` asks about stale services: `y` restarts small
+system helpers, `p` picks from the list, `enter` skips. Full auto restarts only
+the helpers, and none while a new kernel waits for a reboot. Set
+`restart_services` under `[update]` to `ask`, `auto` or `never`.
 
-When an update replaces the running kernel, systemd, glibc, dbus, microcode,
-firmware or the nvidia driver, paclens says a reboot is due, on the dashboard
-too, with one desktop notification (`notify_reboot = false` turns that off).
+paclens also says when a reboot is due (kernel, systemd, glibc, dbus, microcode,
+firmware, nvidia driver), once as a desktop notification: `notify_reboot`.
 
 `plain` is the default. With `bars`, compare pending counts against the
 largest exact count and package sizes against the largest in the list.
@@ -180,7 +177,7 @@ paclens update --disable pacman,aur  # every source but these (--only a,b: just 
 paclens cleanup           # one line per finding; --all for the lists
 paclens update --auto     # answers "Proceed with installation?" for you, after a warning
 paclens update --parallel # flatpak, cargo and the like run beside pacman (`update.parallel` for always, dashboard too)
-paclens restart           # services still running replaced files: pick which to restart
+paclens restart           # pick stale services to restart
 paclens why firefox       # why is this installed, what breaks without it
 paclens overlaps          # Flatpak/native duplicates with tradeoffs
 paclens migrate firefox         # where both sides keep data + the steps

@@ -5,7 +5,9 @@
 
 use std::io::Write;
 
-use crate::analyzer::services::{is_quiet_helper, parse_system_list, system_list_command};
+use crate::analyzer::services::{
+    UnitScope, is_quiet_helper, parse_system_list, system_list_command,
+};
 use crate::analyzer::{StaleUnit, history::last_transaction_finished};
 use crate::cli::style::Styles;
 use crate::config::{Config, schema::RestartServices};
@@ -114,7 +116,7 @@ pub fn after_update(
     let kernel = scanner::read_running_kernel();
     let due = kernel.as_ref().and_then(|k| k.due());
     if let Some(note) = &due {
-        println!("\n{}", s.summary_updates(note));
+        println!("\n{} {}", s.warn("!"), s.title(note));
     }
     let popup = kernel
         .as_ref()
@@ -147,80 +149,165 @@ fn offer(config: &Config, modules_gone: bool, s: &Styles) -> anyhow::Result<()> 
         .filter(|u| is_quiet_helper(u))
         .cloned()
         .collect();
-    println!("\n{}", s.title(&headline(&found.units)));
-    if modules_gone {
-        println!(
-            "{}",
-            s.dim("The reboot restarts them all; before it, some may not start again.")
-        );
+    let width = crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w));
+    println!();
+    for line in summary(&found.units, width, s) {
+        println!("{line}");
     }
-    let names: Vec<&str> = quiet.iter().map(short).collect();
-    if !names.is_empty() {
-        println!(
-            "{}",
-            s.dim(&format!("system helpers: {}", names.join(", ")))
-        );
+    println!();
+    let menu = menu(&quiet, modules_gone, width, s);
+    for line in &menu {
+        println!("{line}");
     }
-    loop {
-        print!("{}", question(quiet.len(), found.units.len()));
-        std::io::stdout().flush()?;
-        match super::migrate::read_answer()?.trim() {
-            "" | "n" | "N" => return Ok(()),
-            "y" | "Y" if !quiet.is_empty() => return restart(config, &quiet, false, tool),
-            "p" | "P" => {
-                let (picked, system) = ask(&found, s)?;
-                return restart(config, &picked, system, tool);
-            }
-            _ => {}
+    let key = read_key(!quiet.is_empty())?;
+    // The choice is made: its result takes the menu's place.
+    crossterm::execute!(
+        std::io::stdout(),
+        crossterm::cursor::MoveUp(menu.len() as u16),
+        crossterm::terminal::Clear(crossterm::terminal::ClearType::FromCursorDown)
+    )?;
+    match key {
+        'y' => restart(config, &quiet, false, tool),
+        'p' => {
+            let (picked, system) = ask(&found, s)?;
+            restart(config, &picked, system, tool)
+        }
+        _ => {
+            println!("{}", s.dim("  later: paclens restart"));
+            Ok(())
         }
     }
 }
 
-/// `upower.service` → `upower`.
-fn short(unit: &StaleUnit) -> &str {
-    unit.unit.trim_end_matches(".service")
+/// One key press, no enter: `y`, `p`, or anything that means later. What was
+/// typed while the update ran is thrown away, not taken for an answer.
+fn read_key(yes: bool) -> anyhow::Result<char> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+    // SAFETY: tcflush only discards this terminal's unread input.
+    unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
+    crossterm::terminal::enable_raw_mode()?;
+    let key = loop {
+        match read() {
+            Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
+                KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    break Ok('n');
+                }
+                KeyCode::Char('y' | 'Y') if yes => break Ok('y'),
+                KeyCode::Char('p' | 'P') => break Ok('p'),
+                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Enter | KeyCode::Esc => break Ok('n'),
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(err) => break Err(err.into()),
+        }
+    };
+    crossterm::terminal::disable_raw_mode()?;
+    key
 }
 
-fn headline(units: &[StaleUnit]) -> String {
+/// A unit's name as a person would say it: `app-t3\\x2dtray@autostart.service`
+/// is `t3-tray`. For reading only, commands take the real one.
+fn short(unit: &StaleUnit) -> String {
+    let name = unit.unit.replace("\\x2d", "-");
+    let name = name.trim_end_matches(".service");
+    let name = name.split_once('@').map_or(name, |(name, _)| name);
+    let name = match name.strip_prefix("dbus-:").and_then(|n| n.split_once('-')) {
+        Some((_, name)) => name,
+        None => name.strip_prefix("app-").unwrap_or(name),
+    };
+    name.to_string()
+}
+
+/// As many names as fit in `room` columns, then how many are left.
+fn fit(units: &[&StaleUnit], room: usize) -> String {
+    let mut out = String::new();
+    for (i, unit) in units.iter().enumerate() {
+        let name = short(unit);
+        let sep = if i == 0 { "" } else { ", " };
+        let left = units.len() - i - 1;
+        let tail = if left == 0 {
+            0
+        } else {
+            format!(", +{left}").len()
+        };
+        if i > 0 && out.chars().count() + sep.len() + name.chars().count() + tail > room {
+            return format!("{out}, +{}", units.len() - i);
+        }
+        out.push_str(sep);
+        out.push_str(&name);
+    }
+    out
+}
+
+fn groups(units: &[StaleUnit]) -> [(&'static str, Vec<&StaleUnit>); 2] {
+    let (system, yours) = units.iter().partition(|u| u.scope == UnitScope::System);
+    [("system", system), ("yours", yours)]
+}
+
+/// How many still run old files, and whose they are.
+fn summary(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
     let n = units.len();
-    let (noun, verb) = if n == 1 {
-        ("service", "runs")
-    } else {
-        ("services", "run")
-    };
-    format!("{n} {noun} still {verb} the old files.")
+    let mut out = vec![format!(
+        "{} {}",
+        s.warn("!"),
+        s.title(&format!(
+            "{n} stale service{}",
+            if n == 1 { "" } else { "s" }
+        ))
+    )];
+    let (branch, last, _, _) = s.tree_glyphs();
+    let shown: Vec<_> = groups(units)
+        .into_iter()
+        .filter(|(_, u)| !u.is_empty())
+        .collect();
+    for (i, (whose, units)) in shown.iter().enumerate() {
+        let glyph = if i + 1 == shown.len() { last } else { branch };
+        let names = fit(units, width.saturating_sub(14));
+        out.push(format!("  {}{whose:<7} {}", s.dim(glyph), s.dim(&names)));
+    }
+    out
 }
 
-fn question(quiet: usize, all: usize) -> String {
-    let helpers = match quiet {
-        0 => String::new(),
-        1 => "y = the helper, ".into(),
-        n => format!("y = the {n} helpers, "),
+/// The keys, one a line.
+fn menu(quiet: &[StaleUnit], modules_gone: bool, width: usize, s: &Styles) -> Vec<String> {
+    let mut keys = Vec::new();
+    if !quiet.is_empty() {
+        let names = fit(&quiet.iter().collect::<Vec<_>>(), width.saturating_sub(18));
+        keys.push(("y", format!("restart {names}")));
+    }
+    keys.push(("p", "pick from the list".into()));
+    let later = if modules_gone {
+        "later, the reboot restarts them"
+    } else {
+        "later"
     };
-    format!("Restart now? {helpers}p = pick from {all}, enter = later: ")
+    keys.push(("enter", later.into()));
+    keys.iter()
+        .map(|(key, what)| format!("  {}  {what}", s.summary_updates(&format!("{key:>5}"))))
+        .collect()
 }
 
 /// Run as the last step of a full auto update (`restart --auto`): the quiet
 /// helpers go, the rest is named. A problem here is told, never guessed at.
 pub fn auto(config: &Config, s: &Styles) -> anyhow::Result<()> {
-    let leave = |why: &str| println!("{}", s.dim(&format!("services left as they are: {why}")));
+    let leave = |why: &str| println!("{}", s.dim(&format!("services skipped: {why}")));
     if !last_transaction_finished(&scanner::pacman_log()) {
         leave("pacman did not finish");
         return Ok(());
     }
     if scanner::read_running_kernel().is_some_and(|k| k.modules_gone()) {
-        leave("the reboot restarts them, and before it some may not start again");
+        leave("reboot due");
         return Ok(());
     }
     let tool = executor::sudo::detect(config);
     let found = find(tool);
     if !found.listed {
-        leave("listing the system's needs checkservices and an unlocked sudo");
+        leave("system ones need checkservices and unlocked sudo");
     }
     let (quiet, rest): (Vec<_>, Vec<_>) = found.units.into_iter().partition(is_quiet_helper);
     if !rest.is_empty() {
         let n = rest.len();
-        println!("{n} more for you to decide: paclens restart");
+        println!("{n} more: paclens restart");
     }
     for step in planner::plan_restart(&quiet, false).steps {
         let argv = executor::effective_command(&step, tool);
@@ -253,20 +340,16 @@ fn ask(found: &Found, s: &Styles) -> anyhow::Result<(Vec<StaleUnit>, bool)> {
     let units = &found.units;
     let count = units.len() + usize::from(found.unlisted);
     if units.is_empty() {
-        println!("no service of yours that can be restarted runs replaced files");
-    } else {
-        println!("{}", s.title("these still run files an upgrade replaced"));
+        println!("no stale services of yours");
     }
-    for (i, u) in units.iter().enumerate() {
-        let what = match u.processes.join(", ") {
-            none if none.is_empty() => "system".to_string(),
-            running => running,
-        };
-        println!("  {:>2}  {} {}", i + 1, u.unit, s.dim(&format!("({what})")));
+    let width = crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w));
+    for line in numbered(units, width, s) {
+        println!("{line}");
     }
     if found.unlisted {
-        let what = s.dim("(sudo checkservices: lists them, then asks)");
-        println!("  {count:>2}  system services {what}");
+        println!("{}", s.title("system"));
+        let what = s.dim("(sudo checkservices)");
+        println!("  {count:>2} all of them {what}");
     }
     if !found.kept.is_empty() {
         println!("{}", s.dim(&planner::kept_note(&found.kept)));
@@ -274,9 +357,9 @@ fn ask(found: &Found, s: &Styles) -> anyhow::Result<(Vec<StaleUnit>, bool)> {
     if count == 0 {
         return Ok(Default::default());
     }
-    println!("{}", s.dim("A restart stops what the service is doing."));
+    println!("\n{}", s.dim("1 3-5, all, enter = none"));
     loop {
-        print!("Restart which? (1 3-5, all, enter for none) ");
+        print!("{} ", s.summary_updates("restart which?"));
         std::io::stdout().flush()?;
         match picks(&super::migrate::read_answer()?, count) {
             Ok(picked) => {
@@ -289,6 +372,33 @@ fn ask(found: &Found, s: &Styles) -> anyhow::Result<(Vec<StaleUnit>, bool)> {
             Err(why) => println!("{why}"),
         }
     }
+}
+
+/// The numbered list, by whose they are, in as many columns as fit.
+fn numbered(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
+    let name = |u: &StaleUnit| u.unit.trim_end_matches(".service").to_string();
+    let widest = units.iter().map(|u| name(u).chars().count()).max();
+    let cell = widest.unwrap_or(0) + 7;
+    let columns = (width / cell).max(1);
+    let mut out = Vec::new();
+    let mut first = 1;
+    for (whose, group) in groups(units) {
+        if group.is_empty() {
+            continue;
+        }
+        out.push(s.title(whose));
+        let rows = group.len().div_ceil(columns);
+        for row in 0..rows {
+            let mut line = String::new();
+            for i in (row..group.len()).step_by(rows) {
+                let number = s.summary_updates(&format!("{:>4}", first + i));
+                line.push_str(&format!("{number} {:<w$}", name(group[i]), w = cell - 5));
+            }
+            out.push(line.trim_end().to_string());
+        }
+        first += group.len();
+    }
+    out
 }
 
 /// Zero-based picks from an answer over `count` numbered rows.
@@ -335,27 +445,72 @@ mod tests {
         }
     }
 
+    fn unit(name: &str, scope: UnitScope) -> StaleUnit {
+        StaleUnit {
+            unit: name.into(),
+            scope,
+            processes: Vec::new(),
+            files: Vec::new(),
+            session_critical: false,
+        }
+    }
+
+    fn plain() -> Styles {
+        Styles::resolve(true, crate::config::ColorTheme::None, false)
+    }
+
     #[test]
-    fn the_question_only_offers_what_there_is() {
-        assert_eq!(
-            question(3, 34),
-            "Restart now? y = the 3 helpers, p = pick from 34, enter = later: "
+    fn the_question_groups_the_services_and_only_offers_what_there_is() {
+        let quiet = unit("upower.service", UnitScope::System);
+        let mut units = vec![quiet.clone()];
+        units.extend((0..9).map(|i| unit(&format!("mine-{i}.service"), UnitScope::User)));
+        let text = summary(&units, 40, &plain());
+        assert_eq!(text[0], "! 10 stale services");
+        assert!(text[1].ends_with("system  upower"), "{text:?}");
+        assert!(
+            text[2].ends_with("yours   mine-0, mine-1, mine-2, +6"),
+            "{text:?}"
         );
+        assert!(text.iter().all(|l| l.chars().count() <= 40), "{text:?}");
+
+        let keys = menu(&[quiet], false, 80, &plain());
+        assert_eq!(keys[0].trim(), "y  restart upower");
+        assert_eq!(keys[2].trim(), "enter  later");
+        let keys = menu(&[], true, 80, &plain());
+        assert_eq!(keys.len(), 2, "no helper, no y");
+        assert!(keys[1].contains("the reboot restarts them"));
+    }
+
+    #[test]
+    fn names_read_like_names() {
+        for (unit_name, said) in [
+            ("upower.service", "upower"),
+            ("app-t3\\x2dtray@autostart.service", "t3-tray"),
+            ("dbus-:1.1-org.kde.kded6@0.service", "org.kde.kded6"),
+        ] {
+            assert_eq!(short(&unit(unit_name, UnitScope::User)), said);
+        }
+    }
+
+    #[test]
+    fn the_numbers_run_down_the_columns_and_through_both_groups() {
+        let units: Vec<StaleUnit> = [
+            ("a", UnitScope::System),
+            ("b", UnitScope::User),
+            ("c", UnitScope::User),
+            ("d", UnitScope::User),
+        ]
+        .map(|(n, scope)| unit(&format!("{n}.service"), scope))
+        .into();
         assert_eq!(
-            question(0, 1),
-            "Restart now? p = pick from 1, enter = later: "
+            numbered(&units, 16, &plain()),
+            ["system", "   1 a", "yours", "   2 b     4 d", "   3 c"]
         );
     }
 
     #[test]
     fn a_name_works_without_its_suffix_and_an_unknown_one_stops_it() {
-        let units = [StaleUnit {
-            unit: "pipewire.service".into(),
-            scope: crate::analyzer::services::UnitScope::User,
-            processes: Vec::new(),
-            files: Vec::new(),
-            session_critical: false,
-        }];
+        let units = [unit("pipewire.service", UnitScope::User)];
         let ask = |names: &[&str]| {
             named(
                 &units,
