@@ -32,8 +32,8 @@ needs it, and only one at a time.
 
 ## Features
 
-- **One dashboard** — sources, pending updates, cache/orphan/overlap counts,
-  and the update plan, live on one screen.
+- **One dashboard** — see the update count and coverage first. Choose sources
+  above the package changes and system findings. Press `u` for full commands.
 - **Accurate update detection** — `checkupdates` (pacman-contrib) so counts
   are right even with a stale sync DB; falls back to `pacman -Qu` with a
   staleness warning. Flatpak apps *and* runtimes. AUR packages via `paru`
@@ -56,17 +56,16 @@ needs it, and only one at a time.
 - **Migration advisory, then execution** — for each overlap, where both sides
   keep their config/data/cache (curated map at full confidence, XDG-convention
   guesses labeled as such), which direction consolidation would go, and the
-  exact steps. `x` runs the copy: existing targets are staged into a
-  timestamped backup directory first, the plan contains no `rm` anywhere, and
-  the rollback commands are printed when it finishes. The source side is
-  removed only after you launch the app and confirm it works — a separate,
-  deliberate `R`.
+  exact steps. Press `x` to review and `x` again to copy. The plan backs up
+  existing targets first and contains no `rm`. After a clean copy, launch
+  the new installation and verify it works. Press `R` to review source
+  removal and `R` again to confirm.
 - **Cleanup report** — orphan candidates derived from the dependency graph
   (no `pacman -Qtd`), unused Flatpak runtimes, and cache sizes with an
   *honest* reclaimable figure: an 11 GiB pacman cache that `paccache -rk3`
   would free nothing from says exactly that, rather than implying the total is
-  cleanable. The AUR build cache (`~/.cache/paru`) gets its own row. Every
-  suggestion is text for *you* to run.
+  cleanable. The AUR build cache (`~/.cache/paru`) gets its own row. Review
+  one action at a time before running it.
 - **Honest confidence** — every inference is labeled `confirmed`, `inferred`,
   or `unknown`. paclens never presents a guess as a fact.
 - **Fast** — providers scan in parallel; the TUI opens instantly on the
@@ -128,7 +127,7 @@ detection and the update step go away.
 | `enter` / `F2` | finished update | close / dismiss held output |
 | `p` / `S` | finished update | inspect a failure / review stale services |
 | `enter` / `i` | dashboard | open the selected source's package list |
-| `o` / `c` | dashboard | overlap screen / cleanup screen |
+| `o` / `c` / `s` | dashboard | overlaps / cleanup / storage |
 | `S` | dashboard | restart stale services: pick, see the command, `enter` runs it |
 | `H` | dashboard | history screen — what past upgrades changed |
 | `p` | dashboard | the failed run as a prompt for an AI chat; `y` copies it, nothing is sent |
@@ -140,8 +139,8 @@ detection and the update step go away.
 | `[` `]` | package list | move the divider between the table and the pane |
 | `enter` | overlaps | migration report for the selected overlap |
 | `d` | overlaps | flip the migration direction |
-| `x` | overlaps | run the migration copy — backup first, unprivileged |
-| `R` | overlaps | remove the source side — armed only after a clean copy |
+| `x` | migration | review the backup and copy commands, then press `x` to run |
+| `R` | after a clean copy | verify the target first, then review removal and press `R` again to run |
 | `enter` | cleanup | why report for the selected orphan |
 | `R` | open why report | remove that package: shows the command, `R` again runs it. Not offered when something needs it or paclens cannot tell |
 | `p` / `a` | cleanup | clean the pacman cache / AUR build files: shows the command, the same key again runs it |
@@ -149,7 +148,6 @@ detection and the update step go away.
 | `esc` | everywhere | back / unwind |
 | mouse wheel | everywhere | scroll the pane under it, or the output of a run. Hold shift to select text with the mouse |
 | `pgup` / `pgdn` | terminal | scroll its output; with shift while it runs |
-| `v` | dashboard and lists | cycle `plain` (rounded panes), `bars` (open sections and comparisons), `solid` (filled headings and selection). Save a favourite with `look` under `[general]` |
 | `q` | everywhere | quit |
 
 After an update, `paclens update` asks about stale services: `y` restarts small
@@ -160,8 +158,11 @@ the helpers, and none while a new kernel waits for a reboot. Set
 paclens also says when a reboot is due (kernel, systemd, glibc, dbus, microcode,
 firmware, nvidia driver), once as a desktop notification: `notify_reboot`.
 
-`plain` is the default. With `bars`, compare pending counts against the
-largest exact count and package sizes against the largest in the list.
+Press `h` for sources and `l` for changes, then `l` again for attention.
+The wheel scrolls the section under it. A review that cannot show every
+command blocks execution. Enlarge the window or narrow the selection.
+The old `general.look` setting is accepted and ignored.
+
 During a scan, only measured work gets a bar. A run shows how many steps
 have exited, including failures, even after you hide the run with `esc`.
 Press `u` to return to it.

@@ -2683,7 +2683,7 @@ YYYY-MM-DD | no --noconfirm for pacman
            | `(devel)`, so `@latest` would have overwritten it. The step is
            | now one pipeline, and a failed install fails it: `; true` hid it.
 
-2026-12-24 | Three looks to live with (#39)
+2026-12-24 | Three looks to live with (#39, superseded 2026-12-25)
            | `v` cycles them for one run. Keep one with `general.look`.
            | Plain stays the default, with rounded panes. Bars leaves the
            | sides open and puts comparisons in spare space. Solid reverses
@@ -2919,8 +2919,8 @@ YYYY-MM-DD | no --noconfirm for pacman
 2026-12-25 | Updates stay in the dashboard
            | Replaces opening the console on start (2026-07-08). The two
            | presses of `u` stay. First show every command, then run that
-           | exact plan if it still fits. Sources stay on the left. On the
-           | right, pending packages and attention give way to activity.
+           | exact plan if it still fits. Activity replaces pending packages
+           | and attention. See the interface decision below for placement.
            | Only our initial `sudo -v`, with pty echo off and the usual
            | prompt, gets a field. Recheck the stage and echo on each key.
            | Other prompts and pagers get the terminal, except pacman's
@@ -2935,6 +2935,21 @@ YYYY-MM-DD | no --noconfirm for pacman
            | output stays off the pty until joined. Its last line and the
            | step status are enough to follow a build. The report decides
            | the outcome. Keep failures, reboot and services in the dashboard.
+
+2026-12-25 | One interface from scan through review and result
+           | Replaces the quadrant layout and the three looks (#39). Retire
+           | v and accept old general.look values silently. Keep the count
+           | and its limits together. Put source controls above changes and
+           | attention, with examples in spare columns. Give a question,
+           | active phase or outcome the left edge and steps the right.
+           | Show removal impact before cache advice in why. Use terminal
+           | colours by meaning and a pointer that survives without colour.
+           | A clipped action is unsafe even for one package. Review takes
+           | the full width. Require the same key, plan and terminal size
+           | after a complete rendering for cleanup, rebuild and removal too.
+           | x now reviews the migration before x copies. Keep its timestamp
+           | stable through review. After a clean copy and verification, R
+           | reviews source removal before R runs it. Never batch cleanup.
 
 ```
 
