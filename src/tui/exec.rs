@@ -318,7 +318,10 @@ pub(super) const REFRESH: &str = "sudo -n -v";
 /// `lanes` start once the pre-hooks (before `updates`) are through and are
 /// waited for before the post-hooks (after it), their output held back until
 /// then: it would land in the middle of pacman's. A background step records
-/// `<index> background` as it starts.
+/// `<index> background` as it starts. Each lane is a session of its own: with
+/// the run's `/dev/tty` it could draw a question over the one that waits
+/// there, and full auto would answer it (#27). So ^C and a hangup have to be
+/// passed on.
 fn session_script(
     steps: &[(usize, Vec<String>, bool)],
     lanes: &[Vec<usize>],
@@ -365,13 +368,19 @@ fn session_script(
                 "printf '\\n\\033[1m:: %s (ran in parallel)\\033[0m\\n' {shown}\ncat {output}\n"
             ));
         }
-        launch.push_str(&format!("(\n{body}) & bg=\"$bg $!\"\n"));
+        launch.push_str(&format!(
+            "setsid sh -c {} & bg=\"$bg $!\"\n",
+            sh_quote(&body)
+        ));
     }
     if !lanes.is_empty() {
-        launch.insert_str(0, "bg=\n");
+        launch.insert_str(
+            0,
+            "bg=\ntrap 'kill ${ka:-} 2>/dev/null; for p in $bg; do kill -- -$p $p 2>/dev/null; done' EXIT\ntrap 'exit 143' TERM\ntrap 'exit 129' HUP\n",
+        );
         join.insert_str(
             0,
-            "kill -0 $bg 2>/dev/null && printf ':: waiting for what runs in parallel\\n'\nwait $bg\n",
+            "kill -0 $bg 2>/dev/null && printf ':: waiting for what runs in parallel\\n'\nwait $bg\nbg=\n",
         );
     }
     for (i, argv, pacman_db) in steps {
@@ -723,6 +732,26 @@ mod tests {
             log.contains("flatpak: running") && log.contains("rustup: failed, exit 3"),
             "{log}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// It could draw pacman's question over another one (#27).
+    #[test]
+    fn a_background_step_cannot_reach_the_terminal() {
+        let dir = std::env::temp_dir().join(format!("paclens-exec-notty-{}", std::process::id()));
+        for quiet in [true, false] {
+            let mut plan = plan_for("(echo DRAWN >/dev/tty) 2>/dev/null || echo no terminal");
+            plan.steps[0].interactive = !quiet;
+            let update = crate::config::schema::Update {
+                parallel: true,
+                ..Default::default()
+            };
+            let session = start(plan, None, (24, 200), Some(dir.clone()), update);
+            let (text, report) = drain(&session, None);
+            assert_eq!(report.succeeded(), 1, "{text}");
+            assert_eq!(text.contains("\nDRAWN"), !quiet, "{text}");
+            assert_eq!(text.contains("\nno terminal"), quiet, "{text}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

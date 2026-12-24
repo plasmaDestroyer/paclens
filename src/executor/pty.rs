@@ -148,6 +148,27 @@ pub fn mute_eof(fd: std::os::fd::RawFd) -> bool {
     }
 }
 
+/// Give up the controlling terminal, for a child about to run in the
+/// background: with `/dev/tty` it could draw a question over the one that
+/// waits there, and full auto would answer it (#27). It stays in our process
+/// group, so ^C still reaches it.
+pub fn leave_terminal() -> io::Result<()> {
+    // SAFETY: plain system calls, safe between fork and exec. No terminal
+    // to open means none to leave.
+    unsafe {
+        let fd = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+        if fd >= 0 {
+            let left = libc::ioctl(fd, libc::TIOCNOTTY);
+            let err = io::Error::last_os_error();
+            libc::close(fd);
+            if left != 0 {
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Wait for `pid`, a child not yet reaped.
 pub fn reap(pid: u32) {
     if let Ok(pid @ 1..) = i32::try_from(pid) {

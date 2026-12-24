@@ -2623,6 +2623,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | cargo now waits for rustup (`ActionStep::after`): it compiles
            | with the toolchain rustup is replacing. ^C ends them all, and
            | one cut short is a failure, not a skip.
+           | A background step has no terminal, in the shell too: with
+           | /dev/tty it could draw pacman's question over a replacement
+           | and full auto would say yes to that. It also keeps the run's
+           | sudo out of its reach.
 
 2026-12-24 | Full auto in the shell: `paclens update --auto` (#27)
            | Asked for by the user; replaces "TUI only" in the entry below.

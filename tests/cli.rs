@@ -1309,6 +1309,37 @@ echo "review=$one paru=$two""#,
     Ok(())
 }
 
+/// A step in the background could draw pacman's question over another one, so
+/// it has no terminal; ^C still ends it with the run (#27).
+#[test]
+fn a_parallel_step_has_no_terminal_and_still_ends_on_ctrl_c() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox("parallel-no-tty");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin)?;
+    let pipx = bin.join("pipx");
+    let stub = |body: &str| -> std::io::Result<()> {
+        std::fs::write(
+            &pipx,
+            format!("#!/bin/bash\n[ \"$1\" = upgrade-all ] || exit 0\n{body}\n"),
+        )?;
+        std::fs::set_permissions(&pipx, std::fs::Permissions::from_mode(0o755))
+    };
+    let args = ["update", "--parallel", "--only", "pipx"];
+    stub("(echo DRAWN >/dev/tty) 2>/dev/null || echo no terminal")?;
+    let (raw, status) = drive(&home, &args, &[("no terminal", "")])?;
+    assert!(status.success());
+    assert!(!String::from_utf8_lossy(&raw).contains("DRAWN"));
+
+    stub("echo > \"$HOME/started\"; /usr/bin/sleep 1; echo > \"$HOME/outlived\"")?;
+    let (_, status) = drive(&home, &args, &[("pipx upgrade-all &", "\x03")])?;
+    assert!(!status.success());
+    std::thread::sleep(std::time::Duration::from_millis(1300));
+    assert!(!home.join("outlived").exists(), "it outlived the run");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
 /// ^C in the helper ends a full auto run like any other, but only once the
 /// helper has cleaned up after itself (#27).
 #[test]

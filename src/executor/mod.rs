@@ -67,9 +67,11 @@ impl StepRunner for InteractiveRunner {
     /// background step's two streams has not been worth a pty for.
     fn run_captured(&self, argv: &[String]) -> anyhow::Result<(Option<i32>, String)> {
         let (program, args) = argv.split_first().context("empty command")?;
-        let out = std::process::Command::new(program)
-            .args(args)
-            .stdin(std::process::Stdio::null())
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args).stdin(std::process::Stdio::null());
+        // SAFETY: the hook makes system calls only.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(&mut cmd, pty::leave_terminal) };
+        let out = cmd
             .output()
             .with_context(|| format!("failed to launch `{program}`"))?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
