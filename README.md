@@ -39,11 +39,11 @@ needs it, and only one at a time.
   staleness warning. Flatpak apps *and* runtimes. AUR packages via `paru`
   (their own source row; `paru -Syu` runs unprivileged in the console), with
   optional `--devel` checks for `-git` packages.
-- **Updates in a real terminal** — the update runs on a pty inside the TUI:
-  sudo's password prompt, pacman's questions, colors and progress bars all
-  work untouched. Ctrl-C interrupts the command, not the TUI. One
-  password covers the whole run, however long it takes (sudo only;
-  `update.sudo_loop = false` turns that off).
+- **Live updates** — watch downloads, packages and hooks in the dashboard.
+  Type the sudo password in the hidden field. Press F4 for the underlying
+  terminal. Detected prompts and pagers open it automatically. Ctrl-C
+  interrupts the run. One sudo password covers the run by default.
+  Set `update.sudo_loop = false` to turn off the keepalive.
 - **`why` inspector** — install reason, reverse-dependency chain as a tree
   with per-edge confidence labels, what a removal would break or orphan, and
   a cautious verdict. Works for pacman, AUR (with PKGBUILD/VCS caveats),
@@ -121,7 +121,12 @@ detection and the update step go away.
 | `↑/↓` `j/k` | everywhere | move |
 | `←/→` `h/l` | dashboard, history | switch pane focus |
 | `space` | dashboard | toggle a source in/out of the update plan |
-| `u` | dashboard | show the commands an update runs, the same key again runs them (pty console; sudo/pacman prompt as usual) |
+| `u` | dashboard | review commands, press again to run, or return to a hidden update |
+| `F4` | update | toggle the real terminal |
+| `esc` | update | return from the terminal, then hide the run |
+| `j/k` / `y/n` | installation question | scroll packages / submit yes or no |
+| `enter` / `F2` | finished update | close / dismiss held output |
+| `p` / `S` | finished update | inspect a failure / review stale services |
 | `enter` / `i` | dashboard | open the selected source's package list |
 | `o` / `c` | dashboard | overlap screen / cleanup screen |
 | `S` | dashboard | restart stale services: pick, see the command, `enter` runs it |
@@ -143,7 +148,7 @@ detection and the update step go away.
 | `enter` / `l` | history | scroll the selected transaction's packages |
 | `esc` | everywhere | back / unwind |
 | mouse wheel | everywhere | scroll the pane under it, or the output of a run. Hold shift to select text with the mouse |
-| `pgup` / `pgdn` | finished run | scroll its output; with shift while it runs |
+| `pgup` / `pgdn` | terminal | scroll its output; with shift while it runs |
 | `v` | dashboard and lists | cycle `plain` (rounded panes), `bars` (open sections and comparisons), `solid` (filled headings and selection). Save a favourite with `look` under `[general]` |
 | `q` | everywhere | quit |
 
@@ -158,7 +163,7 @@ firmware, nvidia driver), once as a desktop notification: `notify_reboot`.
 `plain` is the default. With `bars`, compare pending counts against the
 largest exact count and package sizes against the largest in the list.
 During a scan, only measured work gets a bar. A run shows how many steps
-have exited, including failures, even after you hide the console with `esc`.
+have exited, including failures, even after you hide the run with `esc`.
 Press `u` to return to it.
 
 Everything is also available headless:

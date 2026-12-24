@@ -236,7 +236,8 @@ src/
 │   ├── app.rs           all screen state (the only mutator is the loop)
 │   ├── draw.rs          every screen's rendering (takes &App)
 │   ├── input.rs         key → Action, one pure map per screen
-│   ├── exec.rs          the pty console a plan runs in
+│   ├── exec.rs          the pty session a plan runs in
+│   ├── dashboard.rs     live step status, pacman observations and input focus
 │   └── theme.rs         styles, borders, glyph set
 ├── model/               the data types every module shares
 ├── providers/           pacman, aur, flatpak, cargo + CommandRunner
@@ -833,8 +834,10 @@ paclens runs as the user. It only escalates privileges when executing a pacman u
 Every step runs in a real terminal — the CLI's own, or the TUI's pty
 console — so sudo, doas, pkexec, pacman and the AUR helper prompt exactly as
 in a shell. One `sudo -v` before the first step covers the run (§13,
-2026-09-21), the pacman step under the live view included (§13, 2026-11-05);
-paclens never sees the password.
+2026-09-21), including the live pacman step (§13, 2026-11-05).
+The TUI forwards individual keys to the pty without assembling a password.
+Only the initial sudo validation with echo off can open the dashboard
+password field (§13, 2026-12-25).
 
 #### Flatpak
 
@@ -2904,6 +2907,24 @@ YYYY-MM-DD | no --noconfirm for pacman
            | the user turns it on. A held name that moves to a repo is
            | pacman's, and -Syu may upgrade it. Holding it there would be a
            | partial upgrade (§3), so the notice names the repo, nothing blocks.
+
+2026-12-25 | Updates stay in the dashboard
+           | Replaces opening the console on start (2026-07-08). The two
+           | presses of `u` stay. First show every command, then run that
+           | exact plan if it still fits. Sources stay on the left. On the
+           | right, pending packages and attention give way to activity.
+           | Only our initial `sudo -v`, with pty echo off and the usual
+           | prompt, gets a field. Recheck the stage and echo on each key.
+           | Other prompts and pagers get the terminal, except pacman's
+           | exact installation question beside its live plan. There y/n
+           | submits the answer. Full auto keeps its own caller checks.
+           | F4 toggles the terminal. Esc returns from it, then hides the run.
+           | The recorder's marks delimit the bytes for the shell view's
+           | Run model. Poll pacman.log even in silence. Show elapsed time
+           | and a labelled hook median, never an estimated finish. Parallel
+           | output stays off the pty until joined. Its last line and the
+           | step status are enough to follow a build. The report decides
+           | the outcome. Keep failures, reboot and services in the dashboard.
 
 ```
 
