@@ -2503,6 +2503,14 @@ fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
+    // Only as wide as the sizes it shows: the names need the rest.
+    let size_w = orphans
+        .iter()
+        .filter_map(|name| app.orphan_size(name))
+        .map(|b| crate::format::human_bytes(b).len())
+        .max()
+        .unwrap_or(4)
+        .max(4) as u16;
     let body: Vec<Row> = orphans
         .iter()
         .map(|name| {
@@ -2520,7 +2528,7 @@ fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
             ])
         })
         .collect();
-    let table = Table::new(body, [Constraint::Min(15), Constraint::Length(11)])
+    let table = Table::new(body, [Constraint::Min(15), Constraint::Length(size_w)])
         .header(
             Row::new(vec![
                 Cell::from("NAME"),
@@ -6396,6 +6404,20 @@ mod tests {
         assert!(small.contains("p pacman cache"), "{small}");
         assert!(!text.contains("paru build cache"), "no paru row:\n{text}");
         assert!(!text.contains("paru -Sc --aur"), "{text}");
+    }
+
+    #[test]
+    fn orphan_sizes_leave_the_names_their_room() {
+        for (bytes, size) in [(4_487_905, "4.28 MiB"), (1_061_977_784, "1012.78 MiB")] {
+            let mut s = scan_with(Vec::new());
+            let name = "appimagelauncher";
+            s.packages = vec![rich_pkg(name, InstallReason::Dependency, Some(bytes), &[])];
+            let mut app = App::new(s, Theme::none(), AppOptions::test());
+            app.open_cleanup();
+            let text = render(&app, 80, 24);
+            assert!(text.contains(size), "{text}");
+            assert!(size.len() > 10 || text.contains(name), "{text}");
+        }
     }
 
     #[test]
