@@ -17,6 +17,8 @@ pub enum Focus {
 
 pub struct Lane {
     pub name: String,
+    /// As the terminal prints it above the step's output.
+    pub command: String,
     pub pacman: bool,
     pub start: Option<Instant>,
     pub result: Option<StepStatus>,
@@ -35,7 +37,9 @@ pub struct Dashboard {
     log: LogTail,
     pub offset: usize,
     pub notices: Vec<String>,
-    pub error: Option<String>,
+    pub error: Vec<String>,
+    /// The terminal opened by itself, for this kind of question.
+    pub opened: Option<&'static str>,
 }
 
 impl Dashboard {
@@ -57,6 +61,9 @@ impl Dashboard {
                 .iter()
                 .map(|s| Lane {
                     name: s.label.clone(),
+                    command: crate::format::display_command(&crate::executor::effective_command(
+                        s, tool,
+                    )),
                     pacman: crate::update_view::live::is_pacman_transaction(&s.command),
                     start: None,
                     last: String::new(),
@@ -73,7 +80,8 @@ impl Dashboard {
             screen: Settler::new(cols.max(20)),
             offset: 0,
             notices: Vec::new(),
-            error: None,
+            error: Vec::new(),
+            opened: None,
         }
     }
 
@@ -190,23 +198,60 @@ impl Dashboard {
             );
         }
         if report.failed() > 0 || report.executed() == 0 {
-            self.error = contents
-                .lines()
-                .rev()
-                .find(|l| {
-                    let lower = l.to_ascii_lowercase();
-                    ["error", "failed", "incorrect", "denied", "locked", "sudo:"]
-                        .iter()
-                        .any(|s| lower.contains(s))
-                })
-                .or_else(|| {
-                    contents.lines().rev().find(|l| {
-                        !l.trim().is_empty()
-                            && !l.starts_with("::")
-                            && !l.starts_with("[sudo] password for ")
-                    })
-                })
-                .map(str::to_owned);
+            self.error = failure(contents);
         }
+    }
+}
+
+/// The tool's own error and the reasons it prints under it, else its last
+/// line. Only a line that starts as an error is one: cargo compiles
+/// `thiserror`, and pacman ends with "Errors occurred".
+fn failure(contents: &str) -> Vec<String> {
+    let lines: Vec<&str> = contents.lines().map(str::trim).collect();
+    let is_error = |l: &&str| {
+        let l = l.to_ascii_lowercase();
+        ["error:", "error[", "==> error", "-> error", "sudo:"]
+            .iter()
+            .any(|s| l.starts_with(s))
+    };
+    let Some(mut at) = lines.iter().rposition(is_error) else {
+        let last = lines.iter().rev().find(|l| {
+            !l.is_empty() && !l.starts_with("::") && !l.starts_with("[sudo] password for ")
+        });
+        return last.map(|l| l.to_string()).into_iter().collect();
+    };
+    while at > 0 && is_error(&lines[at - 1]) {
+        at -= 1;
+    }
+    let ends = |l: &&&str| {
+        l.is_empty()
+            || l.starts_with("Errors occurred")
+            || l.contains(" skipped — ")
+            || l.starts_with(":: waiting for")
+    };
+    let block = lines[at..].iter().take_while(|l| !ends(l)).take(6);
+    block.map(|l| l.to_string()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_is_the_tools_error_with_its_reasons() {
+        let conflict = "installing\nerror: failed to commit transaction (conflicting files)\nfoo: /usr/bin/foo exists in filesystem\nErrors occurred, no packages were upgraded.\n:: paru -Syu skipped — pacman did not finish\n\n:: cargo install-update -a (ran in parallel)\n Compiling thiserror v2.0.1\n";
+        assert_eq!(
+            failure(conflict),
+            [
+                "error: failed to commit transaction (conflicting files)",
+                "foo: /usr/bin/foo exists in filesystem"
+            ]
+        );
+        let depends = "error: failed to prepare transaction (could not satisfy dependencies)\n:: installing a (2-1) breaks dependency b\n";
+        assert_eq!(failure(depends).len(), 2);
+        let sudo = "[sudo] password for me:\nsudo: 3 incorrect password attempts\n";
+        assert_eq!(failure(sudo), ["sudo: 3 incorrect password attempts"]);
+        assert_eq!(failure("Compiling thiserror\nkilled\n"), ["killed"]);
+        assert!(failure("").is_empty());
     }
 }

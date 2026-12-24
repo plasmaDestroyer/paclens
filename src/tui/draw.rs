@@ -368,6 +368,7 @@ fn draw_update(
     use super::dashboard::Focus;
     use crate::executor::StepStatus;
     use crate::update_view::model::PhaseState;
+    use crate::update_view::render::duration;
     let t = &app.theme;
     let g = t.glyphs;
     let block = panel(t, " paclens · update ");
@@ -389,11 +390,7 @@ fn draw_update(
             Some(StepStatus::Failed { .. }) => (g.cross, "failed".into(), t.error),
             Some(StepStatus::Skipped { .. }) => (g.dash, "skipped".into(), t.dim),
             None => match lane.start {
-                Some(start) => (
-                    app.spinner(),
-                    format!("{}s", start.elapsed().as_secs()),
-                    t.accent,
-                ),
+                Some(start) => (app.spinner(), duration(start.elapsed()), t.accent),
                 None => (g.unavailable, "waiting".into(), t.dim),
             },
         };
@@ -452,12 +449,8 @@ fn draw_update(
                 lines.push(Line::styled(format!("{}  {detail}", step.label), t.error));
             }
         }
-        if let Some(error) = &d.error {
-            lines.extend(wrap_lines(
-                vec![Line::styled(error.clone(), t.primary)],
-                content.width,
-            ));
-        }
+        let error = d.error.iter().map(|l| Line::styled(l.clone(), t.primary));
+        lines.extend(wrap_lines(error.collect(), content.width));
         lines.extend(d.notices.iter().map(|s| Line::styled(s.clone(), t.accent)));
         if report.executed() > 0 {
             lines.push(Line::styled(
@@ -482,8 +475,15 @@ fn draw_update(
                 })
                 .take(5)
             {
+                let text = match note.kind {
+                    crate::update_view::model::NoteKind::Rebuild => {
+                        let name = note.text.split_whitespace().last().unwrap_or_default();
+                        format!("rebuild {name}")
+                    }
+                    _ => note.text.trim_start_matches("==> INFO: ").to_owned(),
+                };
                 lines.extend(wrap_lines(
-                    vec![Line::styled(note.text.clone(), t.accent)],
+                    vec![Line::styled(text, t.accent)],
                     content.width,
                 ));
             }
@@ -532,8 +532,17 @@ fn draw_update(
             },
             t.title,
         ));
+        // No parser for these: the end of their own output.
         if let Some(l) = active {
-            lines.extend(wrap_lines(vec![Line::raw(l.last.clone())], content.width));
+            let shown = view.parser.screen().contents();
+            let mut rows: Vec<&str> = shown.lines().filter(|l| !l.trim().is_empty()).collect();
+            let header = |row: &&str| row.strip_prefix(":: ") == Some(l.command.as_str());
+            if let Some(at) = rows.iter().rposition(header) {
+                rows.drain(..=at);
+            }
+            let room = usize::from(content.height).saturating_sub(lines.len());
+            let tail = rows[rows.len().saturating_sub(room)..].iter();
+            lines.extend(tail.map(|l| Line::styled(l.to_string(), t.dim)));
         }
     }
     if view.waiting.is_some() && d.focus == Focus::Watch {
@@ -560,6 +569,7 @@ fn draw_update(
 fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Vec<Line<'static>> {
     use super::dashboard::Focus;
     use crate::update_view::model::{PhaseKind as K, PhaseState};
+    use crate::update_view::render::duration;
     let t = &app.theme;
     let g = t.glyphs;
     let run = &d.run;
@@ -699,13 +709,16 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
                 if let (Some(start), Some(at)) = (d.pacman, h.started) {
                     let med = h
                         .median
-                        .map(|m| format!("   median {}s", m.secs))
+                        .map(|m| {
+                            let secs = std::time::Duration::from_secs(m.secs);
+                            format!("   median {}", duration(secs))
+                        })
                         .unwrap_or_default();
                     lines.push(Line::styled(
                         format!(
-                            "{}  {}s elapsed{med}",
+                            "{}  {} elapsed{med}",
                             app.spinner(),
-                            start.elapsed().saturating_sub(at).as_secs()
+                            duration(start.elapsed().saturating_sub(at))
                         ),
                         t.accent,
                     ));
@@ -730,7 +743,8 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
             if let Some((verb, name, pct)) = &run.live_package {
                 lines.push(Line::styled(format!("{verb} {name}  {pct}%"), t.accent));
             }
-            for p in run.packages.iter().filter(|p| p.done) {
+            // The newest on top: the list is longer than the pane.
+            for p in run.packages.iter().rev().filter(|p| p.done) {
                 lines.push(Line::styled(format!("{} {}", g.check, p.name), t.success));
             }
         }

@@ -2919,6 +2919,8 @@ YYYY-MM-DD | no --noconfirm for pacman
            | exact installation question beside its live plan. There y/n
            | submits the answer. Full auto keeps its own caller checks.
            | F4 toggles the terminal. Esc returns from it, then hides the run.
+           | A terminal that opened for a y/n closes once it is answered. One
+           | opened by F4 or for a pager stays.
            | The recorder's marks delimit the bytes for the shell view's
            | Run model. Poll pacman.log even in silence. Show elapsed time
            | and a labelled hook median, never an estimated finish. Parallel

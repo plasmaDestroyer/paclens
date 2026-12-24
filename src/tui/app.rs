@@ -228,6 +228,9 @@ pub struct LogView {
     pub scroll: usize,
 }
 
+/// A question one key answers.
+const YES_NO: &str = "confirm manually";
+
 /// The inline execution console: a vt100 screen fed by the pty's raw output
 /// (exact passthrough); `done` set when the session finished.
 pub struct ExecView {
@@ -291,6 +294,16 @@ impl ExecView {
             self.typed = false;
             self.waiting = None;
             self.notified = false;
+            // Answered: back to the picture. Only after a y/n, since a pager
+            // scrolls on enter and must keep its keys.
+            let alternate = self.parser.screen().alternate_screen();
+            if let Some(d) = &mut self.dashboard
+                && d.opened == Some(YES_NO)
+                && !alternate
+            {
+                d.opened = None;
+                d.focus = Focus::Watch;
+            }
         }
     }
 
@@ -351,7 +364,7 @@ impl ExecView {
         self.waiting = if screen.alternate_screen() || line.ends_with("(END)") {
             Some("review or pager")
         } else if line.ends_with("[Y/n]") || line.ends_with("[y/N]") {
-            Some("confirm manually")
+            Some(YES_NO)
         } else if crate::update_view::screen_line::may_be_question(line)
             || (self.dashboard.as_ref().is_some_and(|d| d.prime) && !line.is_empty())
             || (self.dashboard.is_some()
@@ -366,19 +379,27 @@ impl ExecView {
         };
         if self.waiting.is_some()
             && let Some(d) = &mut self.dashboard
-            && d.focus == Focus::Watch
         {
-            d.focus = d
-                .field(line, screen.alternate_screen())
-                .unwrap_or(Focus::Terminal);
+            if d.focus == Focus::Watch {
+                d.focus = d
+                    .field(line, screen.alternate_screen())
+                    .unwrap_or(Focus::Terminal);
+                d.opened = (d.focus == Focus::Terminal).then_some("");
+            }
+            if d.opened.is_some() {
+                d.opened = self.waiting;
+            }
         }
         None
     }
 
     /// The session could not tell who asked: the question is the user's.
     pub fn leave_prompt(&mut self) {
-        self.waiting = Some("confirm manually");
+        self.waiting = Some(YES_NO);
         if let Some(d) = &mut self.dashboard {
+            if d.focus != Focus::Terminal {
+                d.opened = Some(YES_NO);
+            }
             d.focus = Focus::Terminal;
         }
     }
@@ -1870,6 +1891,7 @@ impl App {
         let Some(d) = &mut view.dashboard else { return };
         let screen = view.parser.screen_mut();
         screen.set_scrollback(0);
+        d.opened = None;
         if d.focus != Focus::Terminal {
             d.focus = Focus::Terminal;
             return;
@@ -2873,6 +2895,34 @@ mod tests {
         assert_eq!(a.input_mode(), InputMode::Dashboard);
         a.show_exec();
         assert_eq!(a.input_mode(), InputMode::Live(Focus::Watch));
+    }
+
+    #[test]
+    fn an_answered_question_gives_the_picture_back() {
+        let mut a = app();
+        a.start_update(21, 76, &a.update_plan());
+        let quiet = || std::time::Instant::now() + full_auto::QUIET;
+        let terminal = InputMode::Live(Focus::Terminal);
+        a.exec_feed(b":: Replace one with two? [Y/n] ");
+        a.check_prompt(quiet());
+        assert_eq!(a.input_mode(), terminal);
+        a.manual_input();
+        a.exec_feed(b"y");
+        assert_eq!(a.input_mode(), terminal, "enter is still to come");
+        a.exec_feed(b"\r\n");
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Watch));
+        // less without its own screen: enter scrolls it.
+        a.exec_feed(b"line\r\n:");
+        a.check_prompt(quiet());
+        a.exec_feed(b"\rmore\r\n:");
+        assert_eq!(a.input_mode(), terminal);
+        // Opened by hand: it stays, whatever is asked in it.
+        a.toggle_terminal();
+        a.toggle_terminal();
+        a.exec_feed(b"\r\nRemove make dependencies? [y/N] ");
+        a.check_prompt(quiet());
+        a.exec_feed(b"n\r\n");
+        assert_eq!(a.input_mode(), terminal);
     }
 
     #[test]
