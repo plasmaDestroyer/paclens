@@ -285,6 +285,9 @@ fn run_loop(
                             let _ = title.set(&mut std::io::stdout(), &label);
                         }
                     }
+                    Ok(exec::ExecEvent::Progress { exited, total }) => {
+                        app.exec_progress(exited, total)
+                    }
                     Ok(exec::ExecEvent::Unanswered) => app.leave_prompt(),
                     Ok(exec::ExecEvent::Bytes(bytes)) => app.exec_feed(&bytes),
                     Ok(exec::ExecEvent::Done(report)) => {

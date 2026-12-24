@@ -184,6 +184,7 @@ pub struct LogView {
 /// The inline execution console: a vt100 screen fed by the pty's raw output
 /// (exact passthrough); `done` set when the session finished.
 pub struct ExecView {
+    pub progress: Option<(usize, usize)>,
     pub waiting: Option<&'static str>,
     notified: bool,
     quiet_since: std::time::Instant,
@@ -195,6 +196,7 @@ pub struct ExecView {
 impl ExecView {
     pub fn new(rows: u16, cols: u16) -> Self {
         Self {
+            progress: None,
             waiting: None,
             notified: false,
             quiet_since: std::time::Instant::now(),
@@ -1680,6 +1682,12 @@ impl App {
     }
     pub fn exec_kind(&self) -> ExecKind {
         self.exec_kind
+    }
+    pub fn exec_progress(&mut self, exited: usize, total: usize) {
+        if let Some(view) = &mut self.exec {
+            // The shell can still be draining output after the last exit.
+            view.progress = (exited < total).then_some((exited, total));
+        }
     }
     /// Feed a chunk of raw pty output into the console's screen.
     pub fn exec_feed(&mut self, bytes: &[u8]) {

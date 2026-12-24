@@ -23,6 +23,10 @@ use crate::update_view::live::{RECORD, RECORD_END, Recorder, is_pacman_transacti
 /// What the worker streams back to the event loop.
 pub enum ExecEvent {
     Step(String),
+    Progress {
+        exited: usize,
+        total: usize,
+    },
     /// A routine question could not be tied to its program: the user answers.
     Unanswered,
     /// A chunk of raw pty output (escape codes included — vt100 renders it).
@@ -186,6 +190,7 @@ fn run_session(
             let log = crate::cli::history::PACMAN_LOG.into();
             Some(Recorder::new(dir, log, display_command(argv), size.1))
         });
+    let mut previous = None;
     let session = run_step(
         &["sh".to_string(), "-c".to_string(), script],
         size,
@@ -195,6 +200,14 @@ fn run_session(
         &mut log,
         || {
             let status = std::fs::read_to_string(&status_file).ok()?;
+            let exited = exited_steps(&status);
+            if previous != Some(exited) {
+                let _ = events.send(ExecEvent::Progress {
+                    exited,
+                    total: runnable.len(),
+                });
+                previous = Some(exited);
+            }
             let index = foreground(&status)?;
             plan.steps.get(index)
         },
@@ -435,6 +448,18 @@ fn output_file(status_file: &std::path::Path, i: usize) -> std::path::PathBuf {
     format!("{}.{i}", status_file.display()).into()
 }
 
+/// A foreground and a background step can exit in either order. A held
+/// step never ran. Ignore a partial last write and duplicate interrupt records.
+fn exited_steps(status: &str) -> usize {
+    status
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .filter_map(parse_status)
+        .filter_map(|(i, code)| code.map(|_| i))
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
 /// The step that has the terminal: the last one said to be running, until
 /// its exit code is there.
 fn foreground(status: &str) -> Option<usize> {
@@ -478,7 +503,7 @@ fn run_step<'a>(
     events: &mpsc::Sender<ExecEvent>,
     input: &mpsc::Receiver<Input>,
     log: &mut UpdateLog,
-    current: impl Fn() -> Option<&'a ActionStep>,
+    mut current: impl FnMut() -> Option<&'a ActionStep>,
 ) -> Result<(), String> {
     let mut pty = pty::spawn(argv, rows, cols).map_err(|err| format!("launch failed: {err:#}"))?;
     let reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
@@ -591,7 +616,9 @@ mod tests {
                 .events
                 .recv_timeout(std::time::Duration::from_secs(10))
             {
-                Ok(ExecEvent::Step(_) | ExecEvent::Unanswered) => continue,
+                Ok(ExecEvent::Step(_) | ExecEvent::Progress { .. } | ExecEvent::Unanswered) => {
+                    continue;
+                }
                 Ok(ExecEvent::Bytes(bytes)) => {
                     text.push_str(&String::from_utf8_lossy(&bytes));
                     if let Some((trigger, reply)) = answer
@@ -810,6 +837,12 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1200));
         assert!(!dir.join("alive-still").exists(), "it outlived the run");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_counts_distinct_exits_including_failures() {
+        assert_eq!(exited_steps("0 running\n2 background\n2 1\n3 held\n0 0"), 1);
+        assert_eq!(exited_steps("2 1\n0 0\n0 130\ninterrupted\n"), 2);
     }
 
     #[test]

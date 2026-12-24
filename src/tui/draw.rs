@@ -36,6 +36,29 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
         return None;
     }
     let displayed = draw_screen(frame, area, app);
+    // Share the title strip with the hidden console, even on a flat dashboard.
+    // Prompts and the full-auto marker take precedence.
+    if let Some(view) = app.exec()
+        && view.done.is_none()
+        && view.waiting.is_none()
+        && let Some((exited, total)) = view.progress
+        && (!app.exec_hidden()
+            || (app.screen() == Screen::Dashboard
+                && !app.is_help_open()
+                && app.log_view().is_none()
+                && app.prompt.is_none()
+                && !app.auto_ask()))
+    {
+        let text = format!(" {exited}/{total} steps exited ");
+        let width = text.len() as u16;
+        let right = area.right() - 2 - if app.auto() { 14 } else { 0 };
+        if right >= area.x + 26 + width {
+            frame.render_widget(
+                Span::styled(text, app.theme.focus),
+                Rect::new(right - width, area.y, width, 1),
+            );
+        }
+    }
     if app.auto() {
         // On every screen while it is on, not only when it was turned on.
         let mark = " full auto on ";
@@ -6801,6 +6824,19 @@ mod tests {
         let text = render(&app, 90, 20);
         assert!(text.contains("rebuilding"), "{text}");
         assert!(!text.contains("updating"), "{text}");
+    }
+
+    #[test]
+    fn progress_follows_the_console_and_never_claims_done_while_running() {
+        let mut app = pkg_app();
+        app.back_packages();
+        app.start_exec(21, 76, ExecKind::Update);
+        app.exec_progress(2, 3);
+        assert!(render(&app, 80, 24).contains("2/3 steps exited"));
+        app.hide_exec();
+        assert!(render(&app, 80, 24).contains("2/3 steps exited"));
+        app.exec_progress(3, 3);
+        assert!(!render(&app, 80, 24).contains("steps exited"));
     }
 
     #[test]
