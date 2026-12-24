@@ -2614,6 +2614,14 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | One password lasts the whole run (user decision)
+           | `sudo_loop` is on by default, every 60 s. It was opt-in, since a
+           | warm timestamp serves anything running as the user (2026-07-12,
+           | 2026-09-21). But two nvidia DKMS builds alone outlast sudo's five
+           | minutes, so an ordinary kernel update stopped at paru for a
+           | second password. The cost stands, ends with the run, and `false`
+           | brings the old behaviour back.
+
 2026-12-24 | After an update: which services, and is a reboot due (user request)
            | Both only when the run changed pacman's database, whatever else
            | failed. arch-update and cachy-update ask with a numbered list of

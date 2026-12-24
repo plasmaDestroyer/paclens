@@ -334,10 +334,7 @@ pub(super) fn outcome(
 ///
 /// A cancelled or failed prompt stops the run: nothing has been changed yet,
 /// and carrying on would only ask again at every privileged step.
-/// A build long enough to outlive sudo's timeout will still stop for a second
-/// prompt — `sudo_loop` in the config is the opt-in for that, and it stays
-/// opt-in because keeping the timestamp warm lets anything running as this
-/// user use sudo unasked.
+/// `sudo_loop` keeps it answered for as long as the run takes.
 fn prime_privilege(plan: &ActionPlan, tool: Option<&str>) -> bool {
     if !executor::sudo::worth_priming(plan, tool) {
         return false;

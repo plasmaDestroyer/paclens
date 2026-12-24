@@ -4601,7 +4601,7 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
-        assert!(!text.contains("sudo -n -v"));
+        assert!(text.contains("sudo -n -v every 60s"), "{text}");
         app.on_next();
         app.toggle_selected();
         assert!(

@@ -38,11 +38,10 @@ pub fn prime_command() -> Vec<String> {
 /// Keeps the sudo timestamp warm while a run executes, and stops the moment
 /// the run does.
 ///
-/// The trade is real and is why this is off by default: for as long as the
-/// loop runs, anything running as this user can use sudo without a prompt. It
-/// buys exactly one thing — a long AUR build no longer strands the run on a
-/// password prompt nobody is watching, because paru's own escalation finds a
-/// valid timestamp (paru is never run under sudo itself; decision 2026-07-12).
+/// The trade: while it runs, anything running as this user in this terminal
+/// can use sudo without a prompt. It buys one thing: a long build no longer
+/// strands the run on a second password prompt (paru escalates on its own and
+/// is never run under sudo; decision 2026-07-12).
 pub struct Keepalive {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -53,7 +52,7 @@ impl Keepalive {
     /// timestamp could be refreshed without a prompt; the first failure ends
     /// the loop rather than repeating it — a system with
     /// `timestamp_timeout=0` prompts every time and cannot be kept warm, and
-    /// looping there would be a subprocess every four minutes for nothing.
+    /// looping there would be a subprocess a minute for nothing.
     pub fn start_with(interval: Duration, refresh: impl Fn() -> bool + Send + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);

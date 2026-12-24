@@ -95,12 +95,11 @@ pub struct Update {
     pub pre_commands: Vec<String>,
     pub post_commands: Vec<String>,
     /// Authenticate once at the start of a privileged run and keep the sudo
-    /// timestamp warm until it ends, so a long AUR build does not strand the
-    /// run on a second prompt. Off by default: while it runs, anything
-    /// running as you can use sudo without being asked.
+    /// timestamp warm until it ends, so a long hook or build does not strand
+    /// the run on a second prompt. The cost: while it runs, anything running
+    /// as you can use sudo without being asked.
     pub sudo_loop: bool,
-    /// How often to refresh, in seconds. Comfortably under sudo's 5-minute
-    /// default `timestamp_timeout`.
+    /// How often to refresh, in seconds, below sudo's `timestamp_timeout`.
     pub sudo_loop_interval: u64,
     /// How `paclens pacman` lays out its live view (#81). See [`Layout`].
     pub layout: String,
@@ -180,8 +179,8 @@ impl Default for Update {
             hold_console: false,
             pre_commands: Vec::new(),
             post_commands: Vec::new(),
-            sudo_loop: false,
-            sudo_loop_interval: 240,
+            sudo_loop: true,
+            sudo_loop_interval: 60,
             layout: "lands".to_string(),
             motif: "subtle".to_string(),
             ignore_failures: Vec::new(),

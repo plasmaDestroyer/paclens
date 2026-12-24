@@ -206,7 +206,7 @@ post_commands = []
 # Full auto (#27): answer yes to "Proceed with installation?" from pacman and
 # paru, so an update runs without you. Anything else still stops and waits:
 # replacing or removing a package, keys, choosing a provider, PKGBUILD review.
-# While it is on, a run also keeps sudo alive, as `sudo_loop` does.
+# While it is on, a run keeps sudo alive even with `sudo_loop = false`.
 # `a` on the dashboard turns it on for one session and `paclens update --auto`
 # for one run, after a warning; `true` here turns it on every time in both,
 # without one.
@@ -221,22 +221,13 @@ parallel = false
 # Require F2 to dismiss finished output. Ctrl-C still quits after completion.
 hold_console = false
 
-# Authenticate once at the start of a privileged run and keep the sudo
-# timestamp warm until it ends. Without this, a long AUR build can outlast
-# sudo's 5-minute default timeout, and the run stops for a second password
-# prompt in the middle of paru's output.
-#
-# Off by default, and the reason is worth reading: while the loop runs,
-# anything running as you can use sudo without being asked. It stops the
-# moment the run does — success, failure or interrupt.
-#
-# sudo only. doas persists through its own `persist` option in doas.conf, and
-# pkexec authenticates through polkit; on those this does nothing rather than
-# pretending.
-sudo_loop = false
+# One password for the whole run: keep sudo unlocked until it ends, however
+# long hooks and builds take. Until then anything running as you can use sudo.
+# sudo only; doas has `persist` in doas.conf.
+sudo_loop = true
 
-# How often to refresh, in seconds. Comfortably under the 5-minute default.
-sudo_loop_interval = 240
+# Seconds between refreshes, below sudo's timeout (5 minutes by default).
+sudo_loop_interval = 60
 
 # Layout of the live pacman view (`paclens pacman`, `update`'s pacman step): lands | inline | inline-grow | nom | receipt (#81).
 layout = "lands"

@@ -368,7 +368,7 @@ fn session_script(
             script.push_str(&format!(
                 // Not on INT: that would replace the trap above, and Ctrl-C
                 // would carry on to the next step.
-                "(while sleep {}; do {REFRESH} 2>/dev/null; done) & ka=$!\ntrap 'kill $ka 2>/dev/null' EXIT\ntrap 'exit 143' TERM\n",
+                "(while sleep {}; do {REFRESH}; done) 2>/dev/null & ka=$!\ntrap 'kill $ka 2>/dev/null' EXIT\ntrap 'exit 143' TERM\n",
                 every.as_secs().max(1)
             ));
         }
