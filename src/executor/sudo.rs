@@ -35,6 +35,28 @@ pub fn prime_command() -> Vec<String> {
     vec!["sudo".to_string(), "-v".to_string()]
 }
 
+/// The step to lock sudo again after: the last one that needs it, when more
+/// updates follow. Those can run third-party build scripts in the same
+/// terminal. A hook can need sudo too, whatever it is.
+pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option<usize> {
+    use crate::model::ActionKind::{PostHook, PreHook, Update};
+    if !worth_priming(plan, tool) {
+        return None;
+    }
+    let runs = |st: &&crate::model::ActionStep| super::skip_reason(st, tool).is_none();
+    let last = plan.steps.iter().rposition(|st| {
+        runs(&st)
+            && (st.privileged
+                || st.source_id.as_str() == "aur"
+                || matches!(st.kind, PreHook | PostHook))
+    })?;
+    plan.steps[last + 1..]
+        .iter()
+        .filter(runs)
+        .any(|st| st.kind == Update)
+        .then_some(last)
+}
+
 /// Keeps the sudo timestamp warm while a run executes, and stops the moment
 /// the run does.
 ///
@@ -142,6 +164,37 @@ mod tests {
         assert_eq!(pick("", |t| t != "sudo"), Some("doas"));
         assert_eq!(pick("", |t| t == "pkexec"), Some("pkexec"));
         assert_eq!(pick("", |_| false), None);
+    }
+
+    #[test]
+    fn sudo_is_locked_after_the_last_step_that_needs_it() {
+        use crate::model::{ActionKind, ActionPlan, ActionStep, SourceId};
+        let step = |source: &str, privileged, kind| ActionStep {
+            kind,
+            source_id: SourceId(source.into()),
+            label: source.into(),
+            command: vec![source.into()],
+            targets: Vec::new(),
+            privileged,
+            interactive: true,
+            pacman_db: false,
+            after: None,
+        };
+        let at = |steps: Vec<ActionStep>, tool| lock_after(&ActionPlan { steps }, tool);
+        let pacman = || step("pacman", true, ActionKind::Update);
+        let aur = || step("aur", false, ActionKind::Update);
+        let cargo = || step("cargo", false, ActionKind::Update);
+        let hook = || step("post-hook", false, ActionKind::PostHook);
+        assert_eq!(at(vec![pacman(), aur(), cargo()], Some("sudo")), Some(1));
+        assert_eq!(at(vec![pacman(), cargo()], Some("sudo")), Some(0));
+        assert_eq!(at(vec![pacman(), aur()], Some("sudo")), None, "none after");
+        assert_eq!(at(vec![cargo()], Some("sudo")), None, "never unlocked");
+        assert_eq!(at(vec![pacman(), cargo()], Some("doas")), None);
+        assert_eq!(
+            at(vec![pacman(), cargo(), hook()], Some("sudo")),
+            None,
+            "a post-hook would ask again"
+        );
     }
 
     #[test]

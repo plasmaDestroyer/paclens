@@ -782,8 +782,8 @@ fn command_lines(
     app: &App,
     plan: &crate::model::ActionPlan,
 ) -> (Vec<Line<'static>>, bool) {
-    use super::exec::{PRIME, REFRESH};
-    use crate::executor::{effective_command, skip_reason};
+    use super::exec::{LOCK, PRIME, REFRESH};
+    use crate::executor::{effective_command, skip_reason, sudo::lock_after};
     use crate::format::display_command;
     use unicode_width::UnicodeWidthChar;
     // Out of the way until `u` asks for them.
@@ -826,6 +826,10 @@ fn command_lines(
         let mut auth = format!("{PRIME} (authenticate)");
         if let Some(interval) = app.sudo_interval() {
             auth.push_str(&format!("  {REFRESH} every {}s", interval.as_secs()));
+        }
+        // No row of its own: every source has to fit in 80x24.
+        if let Some(step) = lock_after(plan, tool).and_then(|i| plan.steps.get(i)) {
+            auth.push_str(&format!("  {LOCK} after {}", step.source_id.as_str()));
         }
         push("root  ", app.theme.accent, &auth);
     }
@@ -4602,6 +4606,7 @@ mod tests {
             assert!(text.contains(line), "{line}: {text}");
         }
         assert!(text.contains("sudo -n -v every 60s"), "{text}");
+        assert!(!text.contains("sudo -k"), "nothing follows: {text}");
         app.on_next();
         app.toggle_selected();
         assert!(
@@ -4683,7 +4688,7 @@ mod tests {
         }
         assert_eq!(
             rows.next().unwrap()[2..78].trim_end(),
-            "root  sudo -v (authenticate)  sudo -n -v every 90s"
+            "root  sudo -v (authenticate)  sudo -n -v every 90s  sudo -k after flatpak"
         );
         assert!(text.contains("sh -c 'd=$(go env GOBIN)"));
         let (shown, text) = snapshot(80, 22);

@@ -178,6 +178,7 @@ fn run_session(
                     .partition_point(|s| s.kind != crate::model::ActionKind::PostHook),
             executor::sudo::worth_priming(&plan, tool),
             update.loop_interval(),
+            executor::sudo::lock_after(&plan, tool),
             &status_file,
         );
     tracing::info!(steps = runnable.len(), "executing update session (pty)");
@@ -332,12 +333,15 @@ fn run_session(
 
 pub(super) const PRIME: &str = "sudo -v";
 pub(super) const REFRESH: &str = "sudo -n -v";
+pub(super) const LOCK: &str = "sudo -k";
 
 /// The shell script for one run: optionally one `sudo -v` (and a keepalive
 /// loop that dies with the script), then each step behind a `::` header,
 /// appending `<index> <exit code>` to `status_file` as it finishes. A step on
 /// pacman's db (the bool) runs only while every earlier one exited 0; else it
 /// prints why and records `<index> held` (#85, design §3).
+///
+/// Behind step `lock`, sudo is locked again and the loop ends.
 ///
 /// `lanes` start once the pre-hooks (before `updates`) are through and are
 /// waited for before the post-hooks (after it), their output held back until
@@ -352,6 +356,7 @@ fn session_script(
     updates: std::ops::Range<usize>,
     prime: bool,
     keepalive: Option<std::time::Duration>,
+    lock: Option<usize>,
     status_file: &std::path::Path,
 ) -> String {
     let file = sh_quote(&status_file.to_string_lossy());
@@ -438,6 +443,9 @@ fn session_script(
                 script
                     .push_str("[ \"$rc\" = 0 ] || { echo pre-failed >> \"$f\"; exit \"$rc\"; }\n");
             }
+        }
+        if lock == Some(*i) {
+            script.push_str(&format!("kill ${{ka:-}} 2>/dev/null\n{LOCK}\n"));
         }
     }
     script + &launch + &join
@@ -679,6 +687,7 @@ mod tests {
             0..9,
             false,
             None,
+            None,
             std::path::Path::new("/tmp/s"),
         );
         assert!(script.contains(&sh_quote(&shown)));
@@ -863,6 +872,7 @@ mod tests {
             0..9,
             true,
             None,
+            None,
             std::path::Path::new("/tmp/s"),
         );
         assert_eq!(script.matches("sudo -v").count(), 1, "{script}");
@@ -876,6 +886,31 @@ mod tests {
     }
 
     #[test]
+    fn a_build_after_the_last_sudo_step_finds_sudo_locked() {
+        let dir = std::env::temp_dir().join(format!("paclens-exec-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let said = |word: &str| vec!["echo".to_string(), word.to_string()];
+        let script = session_script(
+            &[(0, said("pacman"), true), (1, said("cargo"), false)],
+            &[],
+            0..2,
+            true,
+            Some(std::time::Duration::from_secs(60)),
+            Some(0),
+            &dir.join("status"),
+        );
+        let out = std::process::Command::new("sh")
+            .args(["-c", &format!("sudo() {{ echo \"sudo $*\"; }}\n{script}")])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let order: Vec<&str> = text.lines().filter(|l| !l.contains("::")).collect();
+        assert_eq!(order, ["sudo -v", "pacman", "sudo -k", "cargo"], "{text}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_keepalive_leaves_ctrl_c_stopping_the_run() {
         let script = session_script(
             &[(0, vec!["true".into()], false)],
@@ -883,6 +918,7 @@ mod tests {
             0..9,
             true,
             Some(std::time::Duration::from_secs(60)),
+            None,
             std::path::Path::new("/tmp/s"),
         );
         assert!(script.contains("while sleep 60; do sudo -n -v"));

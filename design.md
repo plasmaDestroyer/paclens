@@ -2621,6 +2621,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | minutes, so an ordinary kernel update stopped at paru for a
            | second password. The cost stands, ends with the run, and `false`
            | brings the old behaviour back.
+           | The dashboard runs `sudo -k` after the last step that needs sudo,
+           | so a cargo or go build finds it locked. AUR builds do not: paru
+           | needs sudo. Nor does the shell lock: its question about services
+           | comes last and needs sudo, and would ask for the password again.
 
 2026-12-24 | After an update: which services, and is a reboot due (user request)
            | Both only when the run changed pacman's database, whatever else
