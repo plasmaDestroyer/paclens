@@ -2624,8 +2624,9 @@ YYYY-MM-DD | no --noconfirm for pacman
            | the shell's (#81), between two marks in the console's stream.
            | Other steps' output is still not kept (2026-07-08) and the
            | prompt says so. A transcript not made during the failed run is
-           | not used. Password prompts, logins in URLs and control
-           | characters are taken out; paths and package names stay.
+           | not used. Password prompts, logins in URLs, the user's own hook
+           | commands (they may carry a token) and characters that draw
+           | nothing are taken out; paths and package names stay.
            | Handing the text to a site or an agent is a separate decision.
 
 2026-12-24 | `parallel` in the config, and in the dashboard

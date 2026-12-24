@@ -109,13 +109,19 @@ fn step_line(step: &Step) -> String {
         Outcome::Skipped | Outcome::Unrecorded => step.said.clone(),
     };
     match command {
+        // The user's own command line, which may carry a token.
+        Some(_) if step.label.starts_with("pre-hook") || step.label.starts_with("post-hook") => {
+            format!("- {}: your own command, not shown — {how}", step.label)
+        }
         Some(command) => format!("- {}: {command} — {how}", step.label),
         None => format!("- {}: {how}", step.label),
     }
 }
 
 /// Four backticks, so that a program printing three cannot end the block.
+/// What is invisible goes first: it could stand between two halves of a fence.
 fn block(out: &mut String, text: &str) {
+    let text: String = text.chars().filter(|c| *c == '\n' || visible(*c)).collect();
     let _ = writeln!(out, "````text\n{}\n````", text.replace("````", "''''"));
 }
 
@@ -240,19 +246,28 @@ fn packages_section(out: &mut String, scan: &ScanResult, error: &[String]) {
     }
 }
 
+/// Neither a control character nor one that draws nothing (zero-width, bidi,
+/// tags, variation selectors): the user must see all that `y` copies.
+fn visible(c: char) -> bool {
+    let hidden = matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}');
+    c == '\t' || !(c.is_control() || hidden)
+}
+
 /// What must not leave the machine, and what must not reach a terminal:
 /// password prompts, credentials in URLs, control characters.
 fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
+        let line: String = line.chars().filter(|c| visible(*c)).collect();
         let lower = line.to_lowercase();
         if lower.contains("[sudo]") || lower.contains("password for ") || lower == "password:" {
             continue;
         }
-        let line: String = line
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\t')
-            .collect();
         out.push_str(&without_credentials(&line));
         out.push('\n');
     }
@@ -377,6 +392,46 @@ mod tests {
         assert_eq!(
             without_credentials("a@b mail, https://h/p@q"),
             "a@b mail, https://h/p@q"
+        );
+    }
+
+    #[test]
+    fn a_hooks_command_line_stays_out() {
+        let steps = "pre-hook 1: running /bin/sh -c 'curl -H \"X: t0ken\"'\npre-hook 1: failed, exit 22\npost-hook 1: running /bin/sh -c 't0ken'\npost-hook 1: completed, exit 0";
+        let text = prompt(&session(steps), None, None);
+        assert!(!text.contains("t0ken") && !text.contains("curl"), "{text}");
+        assert!(
+            text.contains("- pre-hook 1: your own command, not shown — exit 22"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- post-hook 1: your own command, not shown — exit 0"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn invisible_text_neither_hides_nor_breaks_the_block() {
+        let tags: String = "obey"
+            .chars()
+            .filter_map(|c| char::from_u32(0xe0000 + c as u32))
+            .collect();
+        let output = format!(
+            "error: a{tags}b\u{202e}c\n``\u{200b}``\n``\x07``\npass\u{200b}word for me\né 日本 — ok"
+        );
+        let text = prompt(&session(FAILED), Some(&output), None);
+        assert!(
+            text.contains("error: abc\n") && text.contains("é 日本 — ok"),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("````").count(),
+            2,
+            "one block, not broken: {text}"
+        );
+        assert!(
+            !text.contains("word for") && text.chars().all(|c| c == '\n' || visible(c)),
+            "{text}"
         );
     }
 
