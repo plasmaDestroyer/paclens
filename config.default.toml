@@ -41,6 +41,12 @@ privilege_command = ""
 # non-empty NO_COLOR environment variable.
 color_theme = "dark"
 
+# How much colour the TUI uses: "plain", "color", "bars" or "solid". Each adds
+# to the one before: a colour per source, then small bars, then filled titles
+# and a filled selected row. `v` in the TUI tries the next one for this run.
+# Ignored without colors.
+look = "plain"
+
 
 [sources]
 

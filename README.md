@@ -142,6 +142,7 @@ detection and the update step go away.
 | `p` / `a` | cleanup | clean the pacman cache / AUR build files: shows the command, the same key again runs it |
 | `enter` / `l` | history | scroll the selected transaction's packages |
 | `esc` | everywhere | back / unwind |
+| `v` | everywhere | try the next look: plain, color, bars, solid. Keep one with `look` under `[general]` |
 | `q` | everywhere | quit |
 
 Everything is also available headless:

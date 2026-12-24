@@ -73,7 +73,11 @@ pub fn run(
     config_path: Option<&Path>,
     no_color: bool,
 ) -> anyhow::Result<()> {
-    let theme = Theme::resolve(config.general.color_theme(), no_color);
+    let theme = Theme::resolve(
+        config.general.color_theme(),
+        no_color,
+        config.general.look(),
+    );
 
     let mut terminal = ratatui::init();
     let result = (|| {
@@ -663,6 +667,7 @@ fn run_loop(
             Action::HideExec => app.hide_exec(),
             Action::CloseLog => app.close_log(),
             Action::ToggleHelp => app.toggle_help(),
+            Action::NextLook => app.next_look(),
             Action::ToggleAuto => app.toggle_auto(),
             Action::AutoWarning(yes) => {
                 app.answer_auto_warning(yes && draw::auto_warning_fits(area))

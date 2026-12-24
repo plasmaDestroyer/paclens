@@ -11,7 +11,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 
-use crate::config::ColorTheme;
+use crate::config::{ColorTheme, Look};
 use crate::glyphs::{ASCII, Glyphs, UNICODE};
 
 /// ASCII box-drawing set for the no-color path.
@@ -51,18 +51,78 @@ pub struct Theme {
     pub selected: Style,
     /// The table header row.
     pub header: Style,
+    /// The title of an inner pane.
+    pub pane_title: Style,
+    /// A key in a hint line.
+    pub key: Style,
+    /// The border of the pane the keys go to.
+    pub focus: Style,
+    pub look: Look,
 }
 
 impl Theme {
     /// Pick a theme from the config value and the `--no-color` flag. `--no-color`
     /// always wins, as does `color_theme = "none"`. `dark` and `light` are one
     /// palette: ANSI named colours, resolved by the terminal's own scheme.
-    pub fn resolve(theme: ColorTheme, no_color: bool) -> Self {
+    /// `look` needs colour, so the no-color path ignores it.
+    pub fn resolve(theme: ColorTheme, no_color: bool, look: Look) -> Self {
         if no_color || theme == ColorTheme::None {
             Self::none()
         } else {
-            Self::dark()
+            Self::dark().with_look(look)
         }
+    }
+
+    /// The colour palette, dressed as `look` (#39).
+    pub fn with_look(self, look: Look) -> Self {
+        let mut t = Theme {
+            look,
+            ..Self::dark()
+        };
+        if look >= Look::Color {
+            t.key = Style::new().fg(Color::Cyan);
+        }
+        if look >= Look::Solid {
+            // Reversed, so the text is the terminal's own background: black
+            // on a hue cannot be read in many light schemes. Not dim, which
+            // the border around a title would pass on.
+            let filled = Style::new()
+                .add_modifier(Modifier::REVERSED)
+                .remove_modifier(Modifier::DIM);
+            t.title = filled.fg(Color::Blue).add_modifier(Modifier::BOLD);
+            t.pane_title = filled;
+            t.selected = filled.fg(Color::Cyan).add_modifier(Modifier::BOLD);
+        }
+        t
+    }
+
+    /// Does this theme carry colour at all? Without it there are no looks.
+    pub fn has_looks(&self) -> bool {
+        self.success.fg.is_some()
+    }
+
+    /// The colour that names a source, so its rows are recognised before they
+    /// are read. Mid tones, legible on dark and on light; none of them is one
+    /// of the four that carry a meaning.
+    pub fn source(&self, id: &str) -> Style {
+        if self.look < Look::Color {
+            return Style::new();
+        }
+        let hue = match id {
+            "pacman" => 33,
+            "aur" => 135,
+            "flatpak" => 37,
+            "cargo" => 173,
+            "rustup" => 137,
+            "brew" => 179,
+            "uv" => 99,
+            "pipx" => 67,
+            "gobin" => 74,
+            "npm" => 168,
+            "fwupd" => 103,
+            _ => return Style::new(),
+        };
+        Style::new().fg(Color::Indexed(hue))
     }
 
     /// The colour palette.
@@ -85,6 +145,12 @@ impl Theme {
             header: Style::new()
                 .add_modifier(Modifier::BOLD)
                 .add_modifier(Modifier::DIM),
+            pane_title: Style::new()
+                .add_modifier(Modifier::BOLD)
+                .add_modifier(Modifier::DIM),
+            key: Style::new().add_modifier(Modifier::BOLD),
+            focus: Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            look: Look::Plain,
         }
     }
 
@@ -102,6 +168,10 @@ impl Theme {
             border: Style::new(),
             selected: Style::new().add_modifier(Modifier::REVERSED),
             header: Style::new().add_modifier(Modifier::BOLD),
+            pane_title: Style::new().add_modifier(Modifier::BOLD),
+            key: Style::new().add_modifier(Modifier::BOLD),
+            focus: Style::new().add_modifier(Modifier::REVERSED),
+            look: Look::Plain,
         }
     }
 }
@@ -116,27 +186,36 @@ mod tests {
 
     #[test]
     fn no_color_flag_forces_the_ascii_path_over_any_theme() {
-        assert_eq!(Theme::resolve(ColorTheme::Dark, true).glyphs.available, "*");
         assert_eq!(
-            Theme::resolve(ColorTheme::Light, true).glyphs.available,
+            Theme::resolve(ColorTheme::Dark, true, Look::Solid)
+                .glyphs
+                .available,
+            "*"
+        );
+        assert_eq!(
+            Theme::resolve(ColorTheme::Light, true, Look::Plain)
+                .glyphs
+                .available,
             "*"
         );
     }
 
     #[test]
     fn none_theme_value_uses_the_ascii_path() {
-        let t = Theme::resolve(ColorTheme::None, false);
+        let t = Theme::resolve(ColorTheme::None, false, Look::Solid);
         assert_eq!(t.glyphs.available, "*");
         assert_eq!(t.border_set.top_left, "+");
     }
 
     #[test]
     fn colored_themes_use_unicode() {
-        let t = Theme::resolve(ColorTheme::Dark, false);
+        let t = Theme::resolve(ColorTheme::Dark, false, Look::Plain);
         assert_eq!(t.glyphs.available, "●");
         assert_eq!(t.border_set.top_left, border::ROUNDED.top_left);
         assert_eq!(
-            Theme::resolve(ColorTheme::Light, false).glyphs.available,
+            Theme::resolve(ColorTheme::Light, false, Look::Plain)
+                .glyphs
+                .available,
             "●"
         );
     }
@@ -162,6 +241,31 @@ mod tests {
         assert_ne!(t.success.fg, t.selected.fg);
         assert_ne!(t.error.fg, t.accent.fg);
         assert_ne!(t.error.fg, t.success.fg);
+    }
+
+    #[test]
+    fn a_source_has_its_own_hue_only_from_the_color_look_up() {
+        let ids = [
+            "pacman", "aur", "flatpak", "cargo", "rustup", "brew", "uv", "pipx", "gobin", "npm",
+            "fwupd",
+        ];
+        assert_eq!(Theme::dark().source("aur").fg, None);
+        assert_eq!(Theme::none().source("aur").fg, None);
+        for look in [Look::Color, Look::Bars, Look::Solid] {
+            let t = Theme::dark().with_look(look);
+            let hues: std::collections::HashSet<_> = ids.iter().map(|i| t.source(i).fg).collect();
+            assert_eq!(hues.len(), ids.len(), "one each");
+            assert!(!hues.contains(&None));
+        }
+    }
+
+    #[test]
+    fn a_filled_style_never_names_its_text_colour() {
+        let t = Theme::dark().with_look(Look::Solid);
+        for style in [t.title, t.pane_title, t.selected] {
+            assert!(style.add_modifier.contains(Modifier::REVERSED));
+            assert_eq!(style.bg, None, "it would fix the text to one scheme");
+        }
     }
 
     #[test]

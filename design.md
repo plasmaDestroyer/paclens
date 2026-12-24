@@ -2614,6 +2614,15 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | Four looks to live with: plain, color, bars, solid (#39)
+           | The owner picks a look by using it, so all four ship. `v` goes
+           | round them for one run, `general.look` keeps one. Default plain.
+           | Each adds to the one before. color: a hue per source and only
+           | the changed part of a version in the accent. bars: a bar only
+           | where two real numbers exist (scan counts, reclaimable cache,
+           | size against the largest). solid: filled titles and row.
+           | A look changes no words. Without colours there are none.
+
 2026-12-24 | Cleanup and removal get keys, one item at a time (#42 #48)
            | Replaces "no action keys" (2026-07-11). `R` works only with the
            | why report open, in the package list and on an orphan. It needs

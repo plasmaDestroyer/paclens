@@ -58,6 +58,8 @@ pub enum Action {
     ToggleHold,
     /// Package list → show the rebuild command, then run it (#35).
     Rebuild,
+    /// Try the next look, for this run (#39).
+    NextLook,
     /// Remove the package whose why report is open (#48).
     Remove,
     /// Cleanup → clean pacman's cache, or the AUR helper's (#42).
@@ -93,13 +95,15 @@ pub enum Action {
 }
 
 /// Keys that mean the same on every ordinary screen, checked before the
-/// screen's own map: `?` opens the key reference and `L` the update log.
+/// screen's own map: `?` opens the key reference, `L` the update log, and
+/// `v` tries the next look (#39).
 /// Not in the filter input, where both are characters to type, nor in the
 /// console, where every key belongs to the running command.
 pub fn map_global_key(key: KeyEvent) -> Option<Action> {
     match key.code {
         KeyCode::Char('?') => Some(Action::ToggleHelp),
         KeyCode::Char('L') => Some(Action::OpenLog),
+        KeyCode::Char('v') => Some(Action::NextLook),
         _ => None,
     }
 }

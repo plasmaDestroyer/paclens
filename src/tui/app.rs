@@ -860,6 +860,37 @@ impl App {
         self.phases.insert(id, (phase, std::time::Instant::now()));
     }
 
+    /// Try the next look for this run; the config keeps one (#39).
+    pub fn next_look(&mut self) {
+        if !self.theme.has_looks() {
+            self.set_flash("looks need colors, and they are off");
+            return;
+        }
+        let look = self.theme.look.next();
+        self.theme = Theme::dark().with_look(look);
+        let name = look.name();
+        self.set_flash(format!(
+            "look: {name} (to keep it: look = \"{name}\" under [general])"
+        ));
+    }
+
+    /// How far a source still out has come, when both numbers are real.
+    pub fn phase_ratio(&self, id: &SourceId) -> Option<(usize, usize)> {
+        use crate::scanner::Phase;
+        match self.phases.get(id)?.0 {
+            Phase::Reading(n) => Some((n, self.last_read())).filter(|(n, all)| n <= all),
+            Phase::Measuring(done, all) => Some((done, all)),
+            Phase::Checking => None,
+        }
+    }
+
+    /// Packages `pacman -Qi` listed last time; the AUR's are among them.
+    fn last_read(&self) -> usize {
+        let alpm = [SourceId::pacman(), SourceId::aur()];
+        let packages = self.scan.packages.iter();
+        packages.filter(|p| alpm.contains(&p.source_id)).count()
+    }
+
     /// What a source still out is doing, in at most `width` columns. A number
     /// that does not fit is left out, never cut short.
     pub fn phase_label(&self, id: &SourceId, width: usize) -> String {
@@ -870,14 +901,9 @@ impl App {
         };
         let label = match phase {
             Some(Phase::Reading(n)) => {
-                // `pacman -Qi` lists the AUR's packages too. The last scan's
-                // count is only a guide, so it goes once it is passed.
-                let last = self
-                    .scan
-                    .packages
-                    .iter()
-                    .filter(|p| p.source_id == SourceId::pacman() || p.source_id == SourceId::aur())
-                    .count();
+                // The last scan's count is only a guide, so it goes once it
+                // is passed.
+                let last = self.last_read();
                 if *n <= last {
                     format!("read {n}/{last}")
                 } else {

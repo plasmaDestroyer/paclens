@@ -14,6 +14,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Padding, Paragraph, Row, Table, TableState};
 
+use crate::config::Look;
 use crate::format::relative_time;
 use crate::tui::app::{App, MatchField as PkgMatchField, Screen};
 use crate::tui::theme::Theme;
@@ -92,6 +93,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("enter", "look closer"),
             ("esc", "back"),
             ("L", "update log"),
+            ("v", "next look"),
             ("?", "this list"),
             ("q", "quit"),
         ],
@@ -163,7 +165,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
                 lines.push(Line::styled(*screen, theme.header));
                 for (key, what) in *keys {
                     lines.push(Line::from(vec![
-                        Span::styled(format!("{key:10}"), theme.title),
+                        Span::styled(format!("{key:10}"), theme.key),
                         Span::styled(*what, theme.primary),
                     ]));
                 }
@@ -266,11 +268,7 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
     let block = Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set)
-        .border_style(if running {
-            theme.selected
-        } else {
-            theme.border
-        })
+        .border_style(if running { theme.focus } else { theme.border })
         .title(Span::styled(title, theme.title))
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
@@ -558,7 +556,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
 
     let sources_focused = app.dash_focus() == crate::tui::app::DashPane::Sources;
     let sources_pane = subpane(theme, " sources ").border_style(if sources_focused {
-        theme.selected
+        theme.focus
     } else {
         theme.border
     });
@@ -684,7 +682,7 @@ fn keys_line(theme: &Theme, pairs: &[(&str, &str)]) -> Line<'static> {
                 theme.dim,
             ));
         }
-        spans.push(Span::styled((*key).to_string(), theme.title));
+        spans.push(Span::styled((*key).to_string(), theme.key));
         spans.push(Span::styled(format!(" {label}"), theme.dim));
     }
     Line::from(spans)
@@ -805,8 +803,41 @@ fn subpane(theme: &Theme, title: &'static str) -> Block<'static> {
         .borders(Borders::ALL)
         .border_set(theme.border_set)
         .border_style(theme.border)
-        .title(Span::styled(title, theme.header))
+        .title(Span::styled(title, theme.pane_title))
         .padding(Padding::horizontal(1))
+}
+
+/// `part` of `whole` as a thin bar of `width` columns, in half steps. Any
+/// part shows, and only the whole fills it (design §3).
+fn ratio_bar(style: Style, rest: Style, part: u64, whole: u64, width: usize) -> Vec<Span<'static>> {
+    let steps = width * 2;
+    let filled = (u128::from(part) * steps as u128 / u128::from(whole.max(1))) as usize;
+    let filled = match part {
+        0 => 0,
+        _ if part >= whole => steps,
+        _ => filled.clamp(1, steps - 1),
+    };
+    let half = if filled % 2 == 1 { "╸" } else { "" };
+    let empty = width - filled.div_ceil(2);
+    vec![
+        Span::styled(format!("{}{half}", "━".repeat(filled / 2)), style),
+        Span::styled("─".repeat(empty), rest),
+    ]
+}
+
+/// How much of the start of `new` is unchanged from `old`, in bytes, ending
+/// where a version part does: `1.92.0` to `1.93.0` keeps `1.`.
+fn same_version_start(old: &str, new: &str) -> usize {
+    let mut kept = 0;
+    for ((i, a), b) in new.char_indices().zip(old.chars()) {
+        if a != b {
+            break;
+        }
+        if !a.is_alphanumeric() {
+            kept = i + a.len_utf8();
+        }
+    }
+    kept
 }
 
 /// Width of an attention row's label; the bullet and its space add two.
@@ -945,11 +976,18 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App, plan: &crate::mo
         .pacman_cache_reclaimable_bytes
         .filter(|r| *r > 0)
     {
-        found.push(kv(
-            "cache",
-            format!("{} reclaimable", crate::format::human_bytes(r)),
-            theme.primary,
-        ));
+        let value = format!("{} reclaimable", crate::format::human_bytes(r));
+        let room = (inner.width as usize).saturating_sub(KV_LABEL + 2 + value.len() + 1);
+        let mut line = kv("cache", value, theme.primary);
+        if let Some(all) = app.scan().cache_sizes.pacman_cache_bytes
+            && theme.look >= Look::Bars
+            && room >= 6
+        {
+            let mut bar = ratio_bar(theme.primary, theme.dim, r, all, room.min(10));
+            bar.push(Span::raw(" "));
+            line.spans.splice(2..2, bar);
+        }
+        found.push(line);
     }
     let overlaps = app.overlaps().len();
     if overlaps > 0 {
@@ -996,6 +1034,14 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App, plan: &crate::mo
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// A title about one source, in that source's colour where it has one.
+fn source_title(theme: &Theme, title: Style, id: Option<&str>) -> Style {
+    match id.and_then(|id| theme.source(id).fg) {
+        Some(hue) => title.fg(hue).remove_modifier(Modifier::DIM),
+        None => title,
+    }
+}
+
 /// Pending-updates pane: grouped per source, capped per group.
 fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
@@ -1013,12 +1059,11 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
     let pane = Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set)
-        .border_style(if focused {
-            theme.selected
-        } else {
-            theme.border
-        })
-        .title(Span::styled(title, theme.header))
+        .border_style(if focused { theme.focus } else { theme.border })
+        .title(Span::styled(
+            title,
+            source_title(theme, theme.pane_title, source.map(|s| s.id.as_str())),
+        ))
         .padding(Padding::horizontal(1));
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
@@ -1086,10 +1131,20 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
         } else {
             u.package_name.clone()
         };
-        let new_version = if u.available_version.is_empty() {
-            Span::styled("?", theme.dim)
+        // From the color look up, only what changed is in the accent.
+        let kept = if theme.look >= Look::Color {
+            same_version_start(&u.current_version, &u.available_version)
         } else {
-            Span::styled(u.available_version.clone(), theme.accent)
+            0
+        };
+        let (same, changed) = u.available_version.split_at(kept);
+        let new_version = if u.available_version.is_empty() {
+            vec![Span::styled("?", theme.dim)]
+        } else {
+            vec![
+                Span::styled(same.to_string(), theme.primary),
+                Span::styled(changed.to_string(), theme.accent),
+            ]
         };
         let mut spans = vec![
             Span::styled(format!("{name:name_w$}"), theme.primary),
@@ -1106,7 +1161,7 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
             },
             theme.dim,
         ));
-        spans.push(new_version);
+        spans.extend(new_version);
         lines.push(Line::from(spans));
     }
     let below = lines
@@ -1401,17 +1456,34 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
                         // Dot and word breathe together — one glowing cell, not a
                         // glowing dot beside a static label. Nothing moves across
                         // the screen, which is what the spinners did wrong.
-                        Line::from(Span::styled(
-                            format!(
-                                "{} {}",
-                                app.spinner(),
-                                app.phase_label(
-                                    &crate::model::SourceId(r.id.clone()),
-                                    status_w as usize - 2,
-                                )
-                            ),
-                            theme.accent,
-                        ))
+                        let id = crate::model::SourceId(r.id.clone());
+                        let ratio = app
+                            .phase_ratio(&id)
+                            .filter(|(_, all)| theme.look >= Look::Bars && *all > 0);
+                        if let Some((done, all)) = ratio {
+                            let mut spans =
+                                vec![Span::styled(format!("{} ", app.spinner()), theme.accent)];
+                            spans.extend(ratio_bar(
+                                theme.accent,
+                                theme.dim,
+                                done as u64,
+                                all as u64,
+                                6,
+                            ));
+                            // Rounded down: 100% only when it is all of it.
+                            let percent = format!(" {:>3}%", done * 100 / all);
+                            spans.push(Span::styled(percent, theme.accent));
+                            Line::from(spans)
+                        } else {
+                            Line::from(Span::styled(
+                                format!(
+                                    "{} {}",
+                                    app.spinner(),
+                                    app.phase_label(&id, status_w as usize - 2)
+                                ),
+                                theme.accent,
+                            ))
+                        }
                     }
                     // The scan gave up before this source answered. `unchecked`
                     // rather than `last scan`: what is wrong is that this run
@@ -1445,7 +1517,15 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
             let name_style = if r.enabled == Some(false) {
                 theme.dim
             } else {
-                theme.primary
+                theme.primary.patch(theme.source(&r.id))
+            };
+            // A filled row is one colour from edge to edge.
+            let filled = selected && theme.look >= Look::Solid;
+            let row_style = if filled { theme.selected } else { Style::new() };
+            let status = if filled {
+                Line::from(status.spans.into_iter().map(mark).collect::<Vec<_>>())
+            } else {
+                status
             };
             if compact {
                 let marker = if failed || (!app.is_scanning() && unfinished) {
@@ -1467,6 +1547,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
                     Cell::from(Line::from(mark(installed)).alignment(Alignment::Right)),
                     Cell::from(Line::from(mark(updates)).alignment(Alignment::Right)),
                 ])
+                .style(row_style)
             } else {
                 Row::new(vec![
                     Cell::from(mark(toggle)),
@@ -1475,6 +1556,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
                     Cell::from(Line::from(mark(updates)).alignment(Alignment::Right)),
                     Cell::from(status),
                 ])
+                .style(row_style)
             }
         })
         .collect();
@@ -1814,7 +1896,7 @@ fn render_migrate_pane(
         .borders(Borders::ALL)
         .border_set(theme.border_set)
         .border_style(theme.border)
-        .title(Span::styled(title, theme.header))
+        .title(Span::styled(title, theme.pane_title))
         .padding(Padding::horizontal(1));
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
@@ -1995,11 +2077,8 @@ fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
 fn render_transaction_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let focused = app.history_focus() == crate::tui::app::HistoryPane::Transactions;
-    let pane = subpane(theme, " runs ").border_style(if focused {
-        theme.selected
-    } else {
-        theme.border
-    });
+    let pane =
+        subpane(theme, " runs ").border_style(if focused { theme.focus } else { theme.border });
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
 
@@ -2053,11 +2132,7 @@ fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App) {
     let pane = Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set)
-        .border_style(if focused {
-            theme.selected
-        } else {
-            theme.border
-        })
+        .border_style(if focused { theme.focus } else { theme.border })
         .title(Span::styled(
             match history::run_started(run) {
                 Some(at) => format!(" {} ", at.format("%Y-%m-%d %H:%M")),
@@ -2768,12 +2843,13 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let source = app.pkg_source().map(|s| s.to_string()).unwrap_or_default();
     let title = format!(" paclens · {source} · {} packages ", app.pkg_total());
+    let title_style = source_title(theme, theme.title, Some(&source));
     // panel() wants 'static; build the block by hand for the dynamic title.
     let block = Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set)
         .border_style(theme.border)
-        .title(Span::styled(title, theme.title))
+        .title(Span::styled(title, title_style))
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -2912,6 +2988,8 @@ struct PkgGeometry {
     table_w: u16,
     /// VERSION and SIZE do not fit; the table shows name and reason only.
     narrow: bool,
+    /// Columns of a bar before SIZE, relative to the largest; 0 for none.
+    bar_w: u16,
 }
 
 /// `available` is the whole area the table and pane share. Stacked, the table
@@ -2919,7 +2997,17 @@ struct PkgGeometry {
 /// the pane the rest, up to the pane's cap.
 fn pkg_geometry(app: &App, available: u16, pane: bool, bias: i16) -> PkgGeometry {
     let kind_col = app.pkg_source_is_flatpak();
-    let fixed = fixed_columns_width(kind_col) + app.theme.glyphs.pointer.chars().count() as u16;
+    // Only with room to spare: a bar never costs a column.
+    let bar_w = if app.theme.look >= Look::Bars && available >= 110 {
+        6
+    } else {
+        0
+    };
+    let gap = if bar_w > 0 { 1 } else { 0 };
+    let fixed = fixed_columns_width(kind_col)
+        + bar_w
+        + gap
+        + app.theme.glyphs.pointer.chars().count() as u16;
     let narrow = fixed + 12 > if pane { available / 3 * 2 } else { available };
     if narrow {
         let table_w = if pane { available / 2 } else { available };
@@ -2927,6 +3015,7 @@ fn pkg_geometry(app: &App, available: u16, pane: bool, bias: i16) -> PkgGeometry
             name_w: table_w.saturating_sub(12).max(12),
             table_w,
             narrow,
+            bar_w: 0,
         };
     }
 
@@ -2945,6 +3034,7 @@ fn pkg_geometry(app: &App, available: u16, pane: bool, bias: i16) -> PkgGeometry
         name_w: table_w.saturating_sub(fixed).max(12),
         table_w,
         narrow,
+        bar_w,
     }
 }
 
@@ -2995,6 +3085,11 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
     // fact about the package either way. Under a filter the accent would
     // compete with the match highlighting.
     let accent_pending = app.pkg_filter().is_empty();
+    let largest = rows.iter().filter_map(|row| match row {
+        crate::tui::app::PkgRow::Pkg(p) => p.size_bytes,
+        crate::tui::app::PkgRow::Header(..) => None,
+    });
+    let largest = largest.max().unwrap_or(0);
     let body: Vec<Row> = rows
         .iter()
         .map(|row| {
@@ -3059,9 +3154,21 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
                 };
                 cells.push(Cell::from(kind));
             }
+            let mut sized = Vec::new();
+            if let (Some(b), true) = (p.size_bytes, geo.bar_w > 0) {
+                // The list is one source, so its bars wear that hue; the track
+                // stays empty, or every row would draw a line.
+                let hue = theme.source(p.source_id.as_str());
+                sized = ratio_bar(hue, theme.dim, b, largest, geo.bar_w as usize);
+                sized[1].content = " ".repeat(sized[1].content.chars().count()).into();
+            }
+            sized.push(Span::raw(" ".repeat(
+                (usize::from(geo.bar_w > 0) + 10).saturating_sub(size.width()),
+            )));
+            sized.push(size);
             cells.extend([
                 Cell::from(reason),
-                Cell::from(Line::from(size).alignment(Alignment::Right)),
+                Cell::from(Line::from(sized).alignment(Alignment::Right)),
             ]);
             Row::new(cells)
         })
@@ -3074,7 +3181,8 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
         if kind_col {
             w.push(Constraint::Length(7));
         }
-        w.extend([Constraint::Length(10), Constraint::Length(10)]);
+        let bar = geo.bar_w + u16::from(geo.bar_w > 0);
+        w.extend([Constraint::Length(10), Constraint::Length(10 + bar)]);
         w
     };
     let table = Table::new(body, widths)
@@ -5407,6 +5515,88 @@ mod tests {
         assert!(render(&app, 80, 24).contains("glibc-1-1-any.pkg.tar.zst"));
         app.back_packages();
         assert_eq!(app.input_mode(), crate::tui::app::InputMode::Packages);
+    }
+
+    #[test]
+    fn a_ratio_bar_is_full_only_for_all_of_it() {
+        let cells = |part, whole| {
+            let bar = ratio_bar(Style::new(), Style::new(), part, whole, 6);
+            let text: String = bar.iter().map(|s| s.content.as_ref()).collect();
+            assert_eq!(text.chars().count(), 6);
+            text
+        };
+        assert_eq!(cells(0, 10), "──────");
+        assert_eq!(cells(1, 1000), "╸─────", "something is not nothing");
+        assert_eq!(cells(5, 10), "━━━───");
+        assert_eq!(cells(999, 1000), "━━━━━╸", "not done yet");
+        assert_eq!(cells(10, 10), "━━━━━━");
+        assert_eq!(cells(0, 0), "──────");
+    }
+
+    #[test]
+    fn a_version_keeps_the_parts_that_did_not_change() {
+        for (old, new, same) in [
+            ("1.92.0-1", "1.93.0-1", "1."),
+            ("3.12.1-2", "3.12.1-3", "3.12.1-"),
+            ("1:1.0", "2:1.0", ""),
+            ("1.2", "1.20", "1."),
+            ("", "1.0", ""),
+            ("1.0-é1", "1.0-é2", "1.0-"),
+        ] {
+            assert_eq!(&new[..same_version_start(old, new)], same, "{old} {new}");
+        }
+    }
+
+    #[test]
+    fn a_look_changes_the_dress_and_not_the_facts() {
+        let mut app = pkg_app();
+        for screen in 0..3 {
+            match screen {
+                0 => app.back_packages(),
+                1 => app.open_packages(),
+                _ => app.open_cleanup(),
+            }
+            for (w, h) in [(80, 24), (130, 34)] {
+                app.theme = Theme::dark();
+                let plain = render(&app, w, h);
+                for look in Look::ALL {
+                    app.theme = Theme::dark().with_look(look);
+                    let bare = |s: &str| {
+                        s.replace(['━', '╸', '─'], "")
+                            .split_whitespace()
+                            .collect::<String>()
+                    };
+                    let text = render(&app, w, h);
+                    assert_eq!(bare(&text), bare(&plain), "{look:?} {w}x{h}\n{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_look_key_goes_round_and_needs_colors() {
+        let mut app = pkg_app();
+        app.next_look();
+        assert!(app.flash().unwrap().contains("need colors"));
+        app.theme = Theme::dark();
+        for name in ["color", "bars", "solid", "plain"] {
+            app.next_look();
+            let flash = app.flash().unwrap();
+            assert!(flash.contains(&format!("look = \"{name}\"")), "{flash}");
+            assert_eq!(app.theme.look.name(), name);
+        }
+    }
+
+    #[test]
+    fn a_scan_that_counts_gets_a_bar_and_percent_in_the_bars_look() {
+        let mut app = mid_scan_after(&[], true);
+        app.theme = Theme::dark().with_look(Look::Bars);
+        app.set_phase(SourceId::pacman(), crate::scanner::Phase::Reading(812));
+        let text = render(&app, 130, 34);
+        assert!(text.contains("━━╸───  44%"), "812 of 1840:\n{text}");
+        app.set_phase(SourceId::pacman(), crate::scanner::Phase::Checking);
+        let text = render(&app, 130, 34);
+        assert!(text.contains("checking"), "no number, no bar:\n{text}");
     }
 
     #[test]
