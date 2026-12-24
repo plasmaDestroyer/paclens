@@ -24,8 +24,8 @@ pub struct Mode {
     pub auto: Option<PathBuf>,
     /// The commands and nothing else: no view, no `sudo -v` first, no report.
     pub raw: bool,
-    /// Offer to restart services once everything went well.
-    pub restart: bool,
+    /// The run ends by restarting the quiet helpers instead of asking.
+    pub restarts: bool,
 }
 
 pub fn run(
@@ -49,7 +49,7 @@ pub fn run(
         parallel,
         auto,
         raw,
-        restart,
+        restarts,
     } = mode;
     let parallel = (parallel || config.update.parallel) && !raw;
     let (only, picks) = crate::cli::filter::parse_targets(targets)?;
@@ -79,7 +79,10 @@ pub fn run(
     let tool = executor::sudo::detect(config);
     let plan = planner::plan_full_upgrade(&scan, |id| filter.allows(id));
     let plan = planner::only_packages(plan, &scan, &picks)?;
-    let plan = planner::with_hooks(plan, &config.update, tool);
+    let mut plan = planner::with_hooks(plan, &config.update, tool);
+    if restarts {
+        plan = planner::with_restarts(plan, tool);
+    }
 
     if plan
         .steps
@@ -127,12 +130,11 @@ pub fn run(
         }
         full_auto::hold_interrupt();
     }
-    execute_flow(config, &plan, parallel, auto, styles)?;
-    if restart {
-        println!();
-        super::restart::run(config, &[], stdin_is_tty, styles)?;
-    }
-    Ok(())
+    let before = scanner::Before::now();
+    let report = execute_flow(config, &plan, parallel, auto, styles)?;
+    // Whatever else failed: what pacman changed is changed.
+    let after = super::restart::after_update(config, &before, !restarts, styles);
+    outcome(&report, &config.update).and(after)
 }
 
 /// Where the named apps are installed, so only those installations are
@@ -251,7 +253,7 @@ fn execute_flow(
     parallel: bool,
     auto: Option<PathBuf>,
     styles: &Styles,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<ExecutionReport> {
     let mut update = config.update.clone();
     // A second password prompt would strand a hands-free run.
     update.sudo_loop |= auto.is_some();
@@ -287,8 +289,7 @@ fn execute_flow(
 
     println!();
     print!("{}", render_report(&report, &config.update, styles));
-
-    outcome(&report, &config.update)
+    Ok(report)
 }
 
 /// The run's exit: an ignored source's failure is in the report, never in the

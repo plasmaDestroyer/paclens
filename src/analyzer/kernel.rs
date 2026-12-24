@@ -9,6 +9,8 @@
 //! `/proc/sys/kernel/osrelease` and whether the modules directory still
 //! exists, and nothing here touches the system.
 
+use chrono::{DateTime, FixedOffset};
+
 use crate::model::Package;
 
 /// What the running kernel is, as the scanner found it.
@@ -20,6 +22,92 @@ pub struct RunningKernel {
     /// running kernel's modules are already gone — the upgrade happened and
     /// anything not yet loaded cannot load.
     pub modules_present: bool,
+    /// Upgraded since this boot, and only a reboot swaps the running copy:
+    /// the booted kernel's package and [`only_a_reboot_swaps`].
+    #[serde(default)]
+    pub updated: Vec<String>,
+}
+
+/// Core packages whose old version keeps running until the machine restarts.
+/// Not Mesa, Wayland or Xorg: logging out and in is enough for those.
+fn only_a_reboot_swaps(name: &str, nvidia: bool) -> bool {
+    matches!(
+        name,
+        "systemd" | "glibc" | "dbus" | "dbus-broker" | "intel-ucode" | "amd-ucode"
+    ) || name.starts_with("linux-firmware")
+        // The library refuses to talk to the older module that is loaded.
+        || nvidia && name.starts_with("nvidia-") && name.ends_with("utils")
+}
+
+/// The packages of [`RunningKernel::updated`], read from the end of
+/// `pacman.log` back to `boot`.
+pub fn updated_since(
+    log: &str,
+    boot: DateTime<FixedOffset>,
+    release: &str,
+    nvidia: bool,
+) -> Vec<String> {
+    let kernel = booted_package_name(release);
+    let mut out: Vec<String> = Vec::new();
+    for line in log.lines().rev() {
+        let Some((stamp, rest)) = line.strip_prefix('[').and_then(|l| l.split_once("] ")) else {
+            continue;
+        };
+        let Ok(at) = DateTime::parse_from_str(stamp, "%Y-%m-%dT%H:%M:%S%z") else {
+            continue;
+        };
+        if at < boot {
+            break;
+        }
+        let change = rest
+            .strip_prefix("[ALPM] upgraded ")
+            .or_else(|| rest.strip_prefix("[ALPM] downgraded "));
+        let Some(name) = change.and_then(|r| r.split(' ').next()) else {
+            continue;
+        };
+        if name != kernel && !only_a_reboot_swaps(name, nvidia) {
+            continue;
+        }
+        // Split into a dozen packages that are always upgraded together.
+        let name = if name.starts_with("linux-firmware") {
+            "linux-firmware"
+        } else {
+            name
+        };
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// When this boot began: `btime` (epoch seconds) from `/proc/stat` text.
+pub fn boot_time(stat: &str) -> Option<DateTime<FixedOffset>> {
+    let secs = stat.lines().find_map(|l| l.strip_prefix("btime "))?;
+    let at = DateTime::from_timestamp(secs.trim().parse().ok()?, 0)?;
+    Some(at.fixed_offset())
+}
+
+impl RunningKernel {
+    /// An upgrade took the running kernel's modules away. A service that
+    /// needs one not loaded yet cannot start again before the reboot.
+    pub fn modules_gone(&self) -> bool {
+        !self.modules_present && self.updated.contains(&booted_package_name(&self.release))
+    }
+
+    /// What to say right after an update, when a reboot is due.
+    pub fn due(&self) -> Option<String> {
+        if self.updated.is_empty() {
+            return None;
+        }
+        let names = self.updated.join(", ");
+        Some(if self.modules_gone() {
+            format!("Reboot needed: {names} upgraded, and the running kernel's modules are gone")
+        } else {
+            format!("Reboot recommended: {names} upgraded, the old version runs until then")
+        })
+    }
 }
 
 /// The verdict. `Unknown` carries why, because a kernel this cannot identify
@@ -38,6 +126,8 @@ pub enum RebootStatus {
         package: String,
         modules_gone: bool,
     },
+    /// The kernel is fine, but these run in their old version until a reboot.
+    Recommended { packages: Vec<String> },
     /// A running kernel this cannot match against anything installed, and
     /// why. A finding: something is odd about this machine's kernels.
     Unknown { reason: String },
@@ -105,6 +195,26 @@ fn booted_package_name(release: &str) -> String {
 
 /// Compare what is running against what is installed.
 pub fn reboot_status(kernel: Option<&RunningKernel>, packages: &[Package]) -> RebootStatus {
+    let status = kernel_status(kernel, packages);
+    let Some(kernel) = kernel.filter(|_| !status.is_required()) else {
+        return status;
+    };
+    // Its own version was just compared, and matches.
+    let booted = booted_package_name(&kernel.release);
+    let core: Vec<String> = kernel
+        .updated
+        .iter()
+        .filter(|n| **n != booted)
+        .cloned()
+        .collect();
+    if core.is_empty() {
+        status
+    } else {
+        RebootStatus::Recommended { packages: core }
+    }
+}
+
+fn kernel_status(kernel: Option<&RunningKernel>, packages: &[Package]) -> RebootStatus {
     let Some(kernel) = kernel else {
         return RebootStatus::NotRecorded;
     };
@@ -152,12 +262,16 @@ impl RebootStatus {
             } else {
                 format!("required (running {running}, installed {installed})")
             }),
+            RebootStatus::Recommended { packages } => Some(format!(
+                "recommended ({} upgraded since this boot)",
+                packages.join(", ")
+            )),
             RebootStatus::Unknown { reason } => Some(format!("unknown ({reason})")),
             RebootStatus::NotRecorded => None,
         }
     }
 
-    /// The dashboard's version. The system pane has ~26 columns for a value,
+    /// The dashboard's version. At 80 columns a value has 20,
     /// which the full sentence does not fit — and a truncated sentence says
     /// less than a short one. Both live here so the two surfaces cannot drift
     /// apart in what they claim, only in how much room they have to say it.
@@ -166,11 +280,17 @@ impl RebootStatus {
             RebootStatus::UpToDate { .. } => None,
             RebootStatus::Required {
                 modules_gone: true, ..
-            } => Some("required · modules gone"),
+            } => Some("due · modules gone"),
             RebootStatus::Required { .. } => Some("required"),
+            RebootStatus::Recommended { .. } => Some("recommended"),
             RebootStatus::Unknown { .. } => Some("unknown"),
             RebootStatus::NotRecorded => None,
         }
+    }
+
+    /// Worth the reader's eye: required or recommended.
+    pub fn is_due(&self) -> bool {
+        self.is_required() || matches!(self, RebootStatus::Recommended { .. })
     }
 
     pub fn is_required(&self) -> bool {
@@ -210,6 +330,7 @@ mod tests {
         RunningKernel {
             release: release.to_string(),
             modules_present: true,
+            updated: Vec::new(),
         }
     }
 
@@ -308,11 +429,77 @@ mod tests {
         let kernel = RunningKernel {
             release: "6.16.8-arch1-1".to_string(),
             modules_present: false,
+            updated: Vec::new(),
         };
         match reboot_status(Some(&kernel), &pkgs) {
             RebootStatus::Required { modules_gone, .. } => assert!(modules_gone),
             other => panic!("expected Required, got {other:?}"),
         }
+    }
+
+    const LOG: &str = "\
+[2026-12-24T08:00:00+0530] [ALPM] upgraded systemd (259-1 -> 260-1)
+[2026-12-24T10:00:00+0530] [ALPM] upgraded linux-lts (6.18.1-1 -> 6.18.2-1)
+[2026-12-24T10:00:00+0530] [ALPM] upgraded linux-firmware-intel (1-1 -> 2-1)
+[2026-12-24T10:00:01+0530] [ALPM] upgraded linux-firmware (1-1 -> 2-1)
+[2026-12-24T10:00:01+0530] [ALPM] upgraded mesa (1-1 -> 2-1)
+[2026-12-24T10:00:02+0530] [ALPM] installed dbus-broker (1-1)
+[2026-12-24T10:00:02+0530] [ALPM] upgraded glibc (2.42-1 -> 2.43-1)
+half a line
+[2026-12-24T10:00:02+0530] [ALPM] upgraded nvidia-utils (1-1 -> 2-1)
+";
+
+    fn since_nine(release: &str, nvidia: bool) -> Vec<String> {
+        let boot = DateTime::parse_from_rfc3339("2026-12-24T09:00:00+05:30").unwrap();
+        updated_since(LOG, boot, release, nvidia)
+    }
+
+    #[test]
+    fn core_packages_upgraded_since_the_boot_are_named_once() {
+        // systemd came before the boot, lts is not the kernel that runs, Mesa
+        // needs no reboot, and a first install replaces nothing.
+        let zen = "7.3.9-zen1-1-zen";
+        assert_eq!(since_nine(zen, false), ["linux-firmware", "glibc"]);
+        assert_eq!(
+            since_nine(zen, true),
+            ["linux-firmware", "glibc", "nvidia-utils"]
+        );
+        assert_eq!(since_nine("6.18.1-1-lts", false)[0], "linux-lts");
+    }
+
+    #[test]
+    fn a_core_upgrade_recommends_a_reboot_and_a_kernel_one_outranks_it() {
+        let mut kernel = running("7.2.2-1-cachyos");
+        assert_eq!(kernel.due(), None);
+        kernel.updated = vec!["glibc".into()];
+        let same = [kernel_pkg("linux-cachyos", "7.2.2-1")];
+        let status = reboot_status(Some(&kernel), &same);
+        assert!(status.is_due() && !status.is_required());
+        assert_eq!(status.label(), Some("recommended"));
+        assert!(status.note().is_some_and(|n| n.contains("glibc")));
+        assert!(
+            kernel
+                .due()
+                .is_some_and(|n| n.contains("recommended: glibc"))
+        );
+
+        let newer = [kernel_pkg("linux-cachyos", "7.2.3-1")];
+        assert!(reboot_status(Some(&kernel), &newer).is_required());
+
+        // No modules folder at all, as in a container, is not an upgrade.
+        kernel.modules_present = false;
+        assert!(!kernel.modules_gone());
+        kernel.updated.push("linux-cachyos".into());
+        assert!(kernel.modules_gone());
+        assert!(kernel.due().is_some_and(|n| n.contains("needed")));
+    }
+
+    #[test]
+    fn boot_time_reads_btime_and_nothing_else() {
+        let stat = "cpu  1 2 3\nbtime 1794941665\nprocesses 9\n";
+        assert_eq!(boot_time(stat).map(|t| t.timestamp()), Some(1_794_941_665));
+        assert_eq!(boot_time("cpu 1 2 3\n"), None);
+        assert_eq!(boot_time("btime soon\n"), None);
     }
 
     #[test]
@@ -355,7 +542,7 @@ mod tests {
             gone.note().is_some_and(|n| n.contains("modules are gone")),
             "the stronger case must say so"
         );
-        assert_eq!(gone.label(), Some("required · modules gone"));
+        assert_eq!(gone.label(), Some("due · modules gone"));
     }
 
     #[test]

@@ -22,7 +22,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use crate::config::Config;
+use crate::config::{Config, schema::RestartServices};
 use crate::executor::{self, UpdateLog};
 use crate::model::ScanResult;
 use crate::planner;
@@ -238,6 +238,7 @@ fn run_loop(
     let decorate = app.theme.glyphs == crate::glyphs::UNICODE && std::io::stdout().is_terminal();
     let mut title = RunTitle::default();
     let mut exec_session: Option<exec::ExecSession> = None;
+    let mut before: Option<scanner::Before> = None;
     loop {
         // The scrolloff math needs the package table's viewport; only the
         // loop may mutate, so it feeds the size in before every draw.
@@ -313,6 +314,11 @@ fn run_loop(
                     Ok(exec::ExecEvent::Bytes(bytes)) => app.exec_feed(&bytes),
                     Ok(exec::ExecEvent::Done(report)) => {
                         app.exec_feed(b"\r\n\x1b[2mdone\x1b[0m\r\n");
+                        if let Some(before) = before.take()
+                            && before.packages_changed()
+                        {
+                            after_update(app, &before, &config.update);
+                        }
                         app.exec_finish(report);
                         exec_session = None;
                         // Hidden: nobody is looking at the console to
@@ -466,7 +472,11 @@ fn run_loop(
             Action::OpenRestart if app.exec_hidden() => {
                 app.set_flash("an update is running - restart services after it");
             }
+            Action::OpenRestart if app.exec_is_done() && !app.restart_ready => {
+                finish_exec(app, &mut job, config)
+            }
             Action::OpenRestart => {
+                finish_exec(app, &mut job, config);
                 let (units, kept) = scanner::restartable_units();
                 let system = app.privilege_tool().is_some()
                     && crate::providers::binary_on_path("checkservices");
@@ -668,6 +678,7 @@ fn run_loop(
                     let mut update = config.update.clone();
                     // A second password prompt would strand a hands-free run.
                     update.sudo_loop |= app.auto();
+                    before = Some(scanner::Before::now());
                     app.start_exec(rows, cols, app::ExecKind::Update);
                     exec_session = Some(exec::start(
                         plan,
@@ -803,6 +814,30 @@ fn commands_line(plan: &crate::model::ActionPlan, tool: Option<&str>) -> String 
         }
     });
     shown.collect::<Vec<_>>().join(" && ")
+}
+
+/// The end of an update that changed packages, in its console: a reboot that
+/// is due now, and the services `S` can restart.
+fn after_update(app: &mut App, before: &scanner::Before, update: &crate::config::schema::Update) {
+    let mut say = |color: u8, line: String| {
+        app.exec_feed(format!("\r\n\x1b[{color}m{line}\x1b[0m\r\n").as_bytes())
+    };
+    if let Some(kernel) = scanner::read_running_kernel()
+        && let Some(note) = kernel.due()
+    {
+        say(33, note.clone());
+        if before.reboot_is_new(&kernel) {
+            executor::full_auto::notify_reboot(update, &note);
+        }
+    }
+    let services = scanner::restartable_units().0.len();
+    if services > 0 && update.restart_services() != RestartServices::Never {
+        say(
+            33,
+            format!("{services} services still run the old files: S restarts the ones you pick"),
+        );
+        app.restart_ready = true;
+    }
 }
 
 /// Close a finished console: every console lands on a refreshing screen — no

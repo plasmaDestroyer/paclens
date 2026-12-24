@@ -46,7 +46,7 @@ pub fn run(package: Option<&str>, limit: usize, styles: &Styles) -> Result<()> {
     let cut = std::fs::metadata(PACMAN_LOG).is_ok_and(|m| m.len() > TAIL_BYTES);
     let boot = std::fs::read_to_string("/proc/stat")
         .ok()
-        .and_then(|t| boot_time(&t));
+        .and_then(|t| crate::analyzer::kernel::boot_time(&t));
     let sessions = crate::executor::UpdateLog::default_dir()
         .map(|dir| read_sessions(&dir, boot))
         .unwrap_or_default();
@@ -84,13 +84,6 @@ fn read_sessions(dir: &Path, boot: Option<chrono::DateTime<chrono::FixedOffset>>
         .collect();
     sessions::mark_crossing(&mut all, boot);
     all
-}
-
-/// When this boot began: `btime` (epoch seconds) from `/proc/stat` text.
-fn boot_time(stat: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
-    let secs = stat.lines().find_map(|l| l.strip_prefix("btime "))?;
-    let at = chrono::DateTime::from_timestamp(secs.trim().parse().ok()?, 0)?;
-    Some(at.fixed_offset())
 }
 
 /// The line a session gets on its own, claiming no history row.
@@ -636,14 +629,6 @@ mod tests {
         assert!(got.iter().all(Session::trusted), "{got:?}");
         assert!(read_sessions(&dir.join("missing"), None).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn boot_time_reads_btime_and_nothing_else() {
-        let stat = "cpu  1 2 3\nbtime 1794941665\nprocesses 9\n";
-        assert_eq!(boot_time(stat).map(|t| t.timestamp()), Some(1_794_941_665));
-        assert_eq!(boot_time("cpu 1 2 3\n"), None);
-        assert_eq!(boot_time("btime soon\n"), None);
     }
 
     #[test]

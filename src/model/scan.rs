@@ -41,7 +41,8 @@ use super::{Package, PendingUpdate, Source};
 /// v23: preserve named Flatpak installations.
 /// v24: separate inventory and ownership failures from update failures.
 /// v25: size estimates and filesystem samples for listed pacman upgrades.
-pub const SCHEMA_VERSION: u32 = 26;
+/// v27: core packages upgraded since the boot.
+pub const SCHEMA_VERSION: u32 = 27;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeEstimate {

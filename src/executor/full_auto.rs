@@ -27,6 +27,7 @@ pub fn warning(paru: bool, sudo: bool) -> Vec<&'static str> {
     }
     if sudo {
         lines.push("sudo stays unlocked until the run ends, for anything running as you.");
+        lines.push("At the end a few system helpers may be restarted.");
     }
     lines.extend([
         "",
@@ -105,16 +106,36 @@ pub fn log_line(asker: &str) -> String {
     format!("{asker} asked \"Proceed with installation? [Y/n]\", full auto answered y")
 }
 
-/// Best effort, and off this thread: the terminal says it too.
 pub fn notify_waiting() {
-    std::thread::spawn(|| {
+    notify(&["The update is waiting for your answer"]);
+}
+
+/// A reboot is due since this update. Nothing where a distribution's own hook
+/// (cachyos-reboot-required, eos-reboot-recommended) already says so.
+pub fn notify_reboot(
+    update: &crate::config::schema::Update,
+    note: &str,
+) -> Option<std::thread::JoinHandle<()>> {
+    let hooked = ["/usr/share/libalpm/hooks", "/etc/pacman.d/hooks"]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.flatten())
+        .any(|e| e.file_name().to_string_lossy().contains("-reboot-re"));
+    (update.notify_reboot && !hooked)
+        .then(|| notify(&["--icon=system-reboot", "--urgency=critical", note]))
+}
+
+/// Best effort, and off this thread: the terminal says it too.
+fn notify(args: &[&str]) -> std::thread::JoinHandle<()> {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    std::thread::spawn(move || {
         let _ = std::process::Command::new("timeout")
-            .args(["5", "notify-send", "paclens"])
-            .arg("The update is waiting for your answer")
+            .args(["5", "notify-send", "--app-name=paclens", "paclens"])
+            .args(args)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
-    });
+    })
 }
 
 #[cfg(test)]

@@ -467,6 +467,8 @@ pub struct App {
     pub(super) finding: usize,
     pub(super) review_later: bool,
     review_pending: bool,
+    /// The finished update left services to restart: its console offers `S`.
+    pub restart_ready: bool,
     pub(super) aur_notice: Option<String>,
     pub(super) aur_holds: std::collections::BTreeSet<String>,
     moved_on: bool,
@@ -670,6 +672,7 @@ impl App {
             finding: 0,
             review_later: false,
             review_pending: false,
+            restart_ready: false,
             aur_notice: None,
             aur_holds: Default::default(),
             moved_on: false,
@@ -1370,8 +1373,15 @@ impl App {
     // --- cleanup screen ---
     pub fn findings(&self) -> Vec<String> {
         let mut items = Vec::new();
-        if self.reboot_status().is_required() {
-            items.push("Reboot required after kernel upgrade".into());
+        match self.reboot_status() {
+            crate::analyzer::RebootStatus::Recommended { packages } => items.push(format!(
+                "Reboot recommended: {} upgraded",
+                packages.join(", ")
+            )),
+            status if status.is_required() => {
+                items.push("Reboot required after kernel upgrade".into())
+            }
+            _ => {}
         }
         for unit in self.stale_units() {
             let name = crate::format::display_command(&[unit.unit]);
@@ -1585,7 +1595,13 @@ impl App {
             ]);
             step.targets.retain(|n| !self.aur_holds.contains(n));
         }
-        planner::with_hooks(plan, &self.opts.update, self.privilege_tool())
+        let tool = self.privilege_tool();
+        let plan = planner::with_hooks(plan, &self.opts.update, tool);
+        if self.opts.update.restarts_itself(self.auto) {
+            planner::with_restarts(plan, tool)
+        } else {
+            plan
+        }
     }
 
     pub fn sudo_interval(&self) -> Option<std::time::Duration> {
@@ -1641,6 +1657,14 @@ impl App {
 
     /// Units running against files an upgrade replaced (#4). Inferred, and
     /// only what this user could see.
+    /// How many of them `S` can restart, and how many are apps to reopen.
+    pub fn stale_counts(&self) -> (usize, usize) {
+        let units = self.stale_units();
+        let services = units.iter().filter(|u| u.restart_command().is_some());
+        let services = services.count();
+        (services, units.len() - services)
+    }
+
     pub fn stale_units(&self) -> Vec<crate::analyzer::StaleUnit> {
         crate::analyzer::stale_units(&self.scan.stale_processes)
     }
@@ -1774,6 +1798,7 @@ impl App {
     }
     /// Open the console with a vt100 screen matching the pty size.
     pub fn start_exec(&mut self, rows: u16, cols: u16, kind: ExecKind) {
+        self.restart_ready = false;
         self.review_pending = false;
         self.review_later = false;
         self.moved_on = false;
@@ -3288,6 +3313,17 @@ mod tests {
                 .all(|s| s.source_id == SourceId::flatpak())
         );
         assert!(!plan.is_empty());
+    }
+
+    #[test]
+    fn full_auto_shows_the_restart_step_in_its_plan() {
+        let mut app = app();
+        let last = |app: &App| app.update_plan().steps.last().map(|s| s.label.clone());
+        assert_ne!(last(&app).as_deref(), Some("restart services"));
+        app.answer_auto_warning(true);
+        assert_eq!(last(&app).as_deref(), Some("restart services"));
+        app.opts.update.restart_services = "never".into();
+        assert_ne!(last(&app).as_deref(), Some("restart services"));
     }
 
     #[test]

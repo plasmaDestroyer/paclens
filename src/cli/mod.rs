@@ -126,10 +126,6 @@ pub enum Command {
         /// live view, no password up front, no report.
         #[arg(long, conflicts_with_all = ["dry_run", "parallel", "auto"])]
         raw: bool,
-        /// After a clean run, list the services still running replaced files
-        /// and ask which to restart, as `paclens restart` does.
-        #[arg(long, conflicts_with_all = ["dry_run", "raw"])]
-        restart_services: bool,
         /// Set by `--auto` on the run it starts.
         #[arg(long, hide = true, value_name = "FILE")]
         auto_session: Option<std::path::PathBuf>,
@@ -147,6 +143,10 @@ pub enum Command {
         /// Restart just these, without asking.
         #[arg(value_name = "UNIT")]
         units: Vec<String>,
+        /// The last step of a full auto update: restart the few system
+        /// helpers nobody notices, name the rest.
+        #[arg(long, hide = true, conflicts_with = "units")]
+        auto: bool,
     },
     /// Explain why a package is installed and what removing it affects.
     Why {
@@ -320,14 +320,19 @@ pub fn run() -> ExitCode {
             update::rebuild(&config, &packages, std::io::stdin().is_terminal()),
             &err_styles,
         ),
-        Command::Restart { units } => {
+        Command::Restart { units, auto } => {
             let styles = Styles::resolve(
                 cli.no_color,
                 config.general.color_theme(),
                 std::io::stdout().is_terminal(),
             );
-            let tty = std::io::stdin().is_terminal();
-            report(restart::run(&config, &units, tty, &styles), &err_styles)
+            let done = if auto {
+                restart::auto(&config, &styles)
+            } else {
+                let tty = std::io::stdin().is_terminal();
+                restart::run(&config, &units, tty, &styles)
+            };
+            report(done, &err_styles)
         }
         Command::Status {
             check: true,
@@ -363,7 +368,6 @@ pub fn run() -> ExitCode {
             parallel,
             auto,
             raw,
-            restart_services,
             auto_session,
         } => {
             let stdin_is_tty = std::io::stdin().is_terminal();
@@ -384,6 +388,10 @@ pub fn run() -> ExitCode {
                     err_styles.warn("warning:")
                 );
             }
+            // A preview shows the step too, without the relay above.
+            let full_auto =
+                auto_session.is_some() || dry_run && (auto || config.update.auto_answer);
+            let restarts = config.update.restarts_itself(full_auto) && !raw;
             let out_styles = Styles::resolve(
                 cli.no_color,
                 config.general.color_theme(),
@@ -399,7 +407,7 @@ pub fn run() -> ExitCode {
                         parallel,
                         auto: auto_session,
                         raw,
-                        restart: restart_services,
+                        restarts,
                     },
                     stdin_is_tty,
                     &out_styles,

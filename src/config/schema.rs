@@ -109,12 +109,31 @@ pub struct Update {
     /// Sources whose failed step is still shown, marked ignored, but does not
     /// fail the run (#23). Never pacman: see [`Update::ignores`].
     pub ignore_failures: Vec<String>,
+    /// What an update does about services still running replaced files. See
+    /// [`RestartServices`].
+    pub restart_services: String,
+    /// One desktop notification when an update makes a reboot due.
+    pub notify_reboot: bool,
 }
 
 impl Update {
     /// Validated layout, falling back to the default on an invalid value.
     pub fn layout(&self) -> Layout {
         Layout::parse(&self.layout).unwrap_or_default()
+    }
+
+    /// Validated `restart_services`, falling back to the default.
+    pub fn restart_services(&self) -> RestartServices {
+        RestartServices::parse(&self.restart_services).unwrap_or_default()
+    }
+
+    /// Does a run restart the quiet helpers itself, as its last step?
+    pub fn restarts_itself(&self, full_auto: bool) -> bool {
+        match self.restart_services() {
+            RestartServices::Auto => true,
+            RestartServices::Ask => full_auto,
+            RestartServices::Never => false,
+        }
     }
 
     /// Validated motif, falling back to the default on an invalid value.
@@ -166,6 +185,8 @@ impl Default for Update {
             layout: "lands".to_string(),
             motif: "subtle".to_string(),
             ignore_failures: Vec::new(),
+            restart_services: "ask".to_string(),
+            notify_reboot: true,
         }
     }
 }
@@ -382,6 +403,28 @@ impl Layout {
     }
 }
 
+/// What an update does about services still running replaced files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RestartServices {
+    /// Ask at the end; full auto, with nobody to ask, does what `Auto` does.
+    #[default]
+    Ask,
+    /// Restart the quiet system helpers unasked, and name the rest.
+    Auto,
+    Never,
+}
+
+impl RestartServices {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ask" => Some(Self::Ask),
+            "auto" => Some(Self::Auto),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
 /// Look of the TUI (#39).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Look {
@@ -541,6 +584,12 @@ impl Config {
                 self.update.motif
             ));
         }
+        if RestartServices::parse(&self.update.restart_services).is_none() {
+            warnings.push(format!(
+                "update.restart_services: invalid value {:?}, using default \"ask\"",
+                self.update.restart_services
+            ));
+        }
         for id in &self.update.ignore_failures {
             if id == "pacman" {
                 warnings.push(
@@ -579,6 +628,20 @@ mod tests {
             color_theme: theme.to_string(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn restarts_are_asked_about_and_only_full_auto_goes_ahead() {
+        let mut c = Config::default();
+        assert!(!c.update.restarts_itself(false) && c.update.restarts_itself(true));
+        c.update.restart_services = "never".into();
+        assert!(!c.update.restarts_itself(true));
+        c.update.restart_services = "auto".into();
+        assert!(c.update.restarts_itself(false));
+        assert!(c.validation_warnings().is_empty());
+        c.update.restart_services = "always".into();
+        assert!(!c.update.restarts_itself(false), "a typo asks");
+        assert!(c.validation_warnings()[0].contains("restart_services"));
     }
 
     #[test]

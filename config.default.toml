@@ -244,6 +244,17 @@ layout = "lands"
 # Motif on top of the layout: subtle | arcade (chosen by trial, #81).
 motif = "subtle"
 
+# Services still running files an update replaced: ask | auto | never.
+# ask: `paclens update` asks at the end; the dashboard shows them, `S` picks.
+# auto: a few system helpers nobody notices (upower, systemd-resolved, ...) are
+# restarted without asking, the rest is named. Full auto does this under "ask"
+# too. Never yours, and never while a new kernel waits for its reboot.
+restart_services = "ask"
+
+# A desktop notification when an update makes a reboot due: a new kernel,
+# systemd, glibc, dbus, microcode, firmware or nvidia driver.
+notify_reboot = true
+
 # Sources whose failure should not fail the run (#23): the failed step still
 # shows, marked ignored, in the report, the dashboard and the log, but
 # `paclens update` exits 0 if nothing else failed. Ids: aur, flatpak, cargo,

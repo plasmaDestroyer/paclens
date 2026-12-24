@@ -417,7 +417,7 @@ fn render_status_since(
     let reboot = crate::analyzer::reboot_status(scan.kernel.as_ref(), &scan.packages);
     if let Some(note) = reboot.note() {
         let line = format!("  reboot {note}");
-        out.push_str(&if reboot.is_required() {
+        out.push_str(&if reboot.is_due() {
             s.summary_updates(&line)
         } else {
             s.dim(&line)
@@ -1140,6 +1140,7 @@ mod tests {
         scan.kernel = Some(RunningKernel {
             release: "7.2.2-1-cachyos".to_string(),
             modules_present: true,
+            updated: Vec::new(),
         });
         let out = render_status(&scan, &ascii_styles());
         assert!(out.contains("reboot required"), "reboot missing:\n{out}");

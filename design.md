@@ -2614,15 +2614,35 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | After an update: which services, and is a reboot due (user request)
+           | Both only when the run changed pacman's database, whatever else
+           | failed. arch-update and cachy-update ask with a numbered list of
+           | system services; ours has forty with the user's own, so one line
+           | comes first: `y` the quiet helpers, `p` the list, enter nothing.
+           | Never after a transaction that did not complete.
+           | Unasked restarts (full auto, `restart_services = "auto"`): only a
+           | short list of system helpers that hold no connection, job or
+           | window. needrestart restarts all but a list; a daemon it does not
+           | know is then a guess, so ours is the other way round. Never the
+           | user's own services. Not when the running kernel's modules are
+           | gone: a service that needs one would stay down until the reboot.
+           | It is `paclens restart --auto`, shown in the plan, run last as a
+           | post-hook, so the shell and the dashboard cannot differ.
+           | sudo lists the system's own by name only where it is unlocked.
+           | Reboot: besides the kernel, core packages upgraded since the boot
+           | by pacman's log. So it clears itself, and upgrades made outside
+           | paclens count. Not Mesa, Wayland or Xorg, which the distributions'
+           | hooks include: logging out is enough. One notification, when a
+           | run makes it due, and none where such a hook is installed.
+
 2026-12-24 | Services can be restarted from paclens (user request)
-           | `S`, `paclens restart`, `update --restart-services` (only after
-           | a clean run). Nothing is picked beforehand: a stale service can
-           | be the app you work in. Left out, by name: whatever would end
-           | the session or paclens itself, and apps that are no service, to
-           | be reopened by hand. The list is read live, since a scan can
-           | predate the update. System services cannot be read
-           | without root, so they are one entry that runs `sudo
-           | checkservices`, which lists them and asks for itself.
+           | `S` or `paclens restart`. Nothing is picked beforehand: a stale
+           | service can be the app you work in. Left out, by name: whatever
+           | would end the session or paclens itself, and apps that are no
+           | service, to be reopened by hand. The list is read live, since a
+           | scan can predate the update. Where the system's cannot be listed
+           | they are one entry that runs `sudo checkservices`, which lists
+           | them and asks for itself.
 
 2026-12-24 | The wheel scrolls what is under it (user request)
            | Every pane and the run console, which keeps 5000 lines. `l`

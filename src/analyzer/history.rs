@@ -315,6 +315,13 @@ pub fn grouped<'a>(events: &[&'a PackageEvent]) -> Vec<(EventKind, Vec<&'a Packa
         .collect()
 }
 
+/// Did pacman's last transaction run to its end? A failed or interrupted one
+/// leaves the system between two versions, where nothing should be restarted.
+pub fn last_transaction_finished(log: &str) -> bool {
+    let last = |line: &str| Some(line.split_once("[ALPM] transaction ")?.1 == "completed");
+    log.lines().rev().find_map(last).unwrap_or(true)
+}
+
 /// Every event for one package, newest first — the answer to "when did this
 /// arrive, and how often has it moved since".
 pub fn package_history<'a>(transactions: &'a [Transaction], name: &str) -> Vec<&'a PackageEvent> {
@@ -357,6 +364,20 @@ mod tests {
     /// Captured from a real machine's `/var/log/pacman.log`.
     const RECENT: &str = include_str!("../../tests/fixtures/pacman-log/recent.log");
     const REMOVAL: &str = include_str!("../../tests/fixtures/pacman-log/removal.log");
+
+    #[test]
+    fn an_unfinished_transaction_is_told_from_a_finished_one() {
+        let log = |end: &str| format!("[t] [ALPM] transaction started\n[t] [ALPM] {end}\n[t] x\n");
+        assert!(last_transaction_finished(&log("transaction completed")));
+        for end in [
+            "transaction failed",
+            "transaction interrupted",
+            "upgraded a",
+        ] {
+            assert!(!last_transaction_finished(&log(end)), "{end}");
+        }
+        assert!(last_transaction_finished(""));
+    }
 
     #[test]
     fn grouping_puts_the_rare_kinds_first_and_sorts_within_a_group() {

@@ -107,6 +107,63 @@ pub fn system_check_command() -> Vec<String> {
     command
 }
 
+/// The same search, only listing what it found.
+pub fn system_list_command() -> Vec<String> {
+    let mut command = system_check_command();
+    command.extend(["-L", "-R"].map(String::from));
+    command
+}
+
+/// The services in what [`system_list_command`] printed: one quoted name a line.
+pub fn parse_system_list(text: &str) -> Vec<StaleUnit> {
+    let mut units: Vec<StaleUnit> = Vec::new();
+    for line in text.lines() {
+        let quoted = line
+            .trim()
+            .strip_prefix('\'')
+            .and_then(|l| l.strip_suffix('\''));
+        let Some(name) = quoted.filter(|n| n.ends_with(".service")) else {
+            continue;
+        };
+        if units.iter().all(|u| u.unit != name) {
+            units.push(StaleUnit {
+                unit: name.to_string(),
+                scope: UnitScope::System,
+                processes: Vec::new(),
+                files: Vec::new(),
+                session_critical: is_session_critical(name),
+            });
+        }
+    }
+    units
+}
+
+/// System helpers that hold no connection, job or window: they come back
+/// within a second and nobody notices. The only ones restarted without a
+/// person picking them, so a service not named here waits for one.
+const QUIET_HELPERS: &[&str] = &[
+    "accounts-daemon.service",
+    "avahi-daemon.service",
+    "colord.service",
+    "switcheroo-control.service",
+    "systemd-hostnamed.service",
+    "systemd-journald.service",
+    "systemd-localed.service",
+    "systemd-oomd.service",
+    "systemd-resolved.service",
+    "systemd-timedated.service",
+    "systemd-timesyncd.service",
+    "systemd-udevd.service",
+    "systemd-userdbd.service",
+    "upower.service",
+];
+
+/// Can this one be restarted without asking? Never a service of the user's
+/// own session: it can be the app they work in, or their sound.
+pub fn is_quiet_helper(unit: &StaleUnit) -> bool {
+    unit.scope == UnitScope::System && QUIET_HELPERS.contains(&unit.unit.as_str())
+}
+
 /// The units `pid` and everything that started it run in, given each process's
 /// parent and cgroup. Restarting one would end the run that asked for it.
 pub fn own_units(mut pid: u32, read: impl Fn(u32) -> Option<(u32, String)>) -> Vec<String> {
@@ -385,6 +442,28 @@ mod tests {
         assert!(!is_session_critical("lynx.service"));
         let check = system_check_command().join(" ");
         assert!(check.contains("-i sddm.service -i"), "{check}");
+    }
+
+    #[test]
+    fn the_system_list_is_read_and_only_quiet_helpers_go_unasked() {
+        let text = "\x1b[1m:: Services with broken maps files\nFound: 3\n\
+            -------8<-------------------------------8<---------\n\
+            'upower.service'\n'docker.service'\n'user@1000.service'\n'upower.service'\n\
+            -------8<-------------------------------8<---------\n";
+        let units = parse_system_list(text);
+        let names: Vec<_> = units.iter().map(|u| u.unit.as_str()).collect();
+        assert_eq!(
+            names,
+            ["upower.service", "docker.service", "user@1000.service"]
+        );
+        assert!(units[2].session_critical);
+        let quiet: Vec<_> = units.iter().map(is_quiet_helper).collect();
+        assert_eq!(quiet, [true, false, false]);
+        let yours = StaleUnit {
+            scope: UnitScope::User,
+            ..units[0].clone()
+        };
+        assert!(!is_quiet_helper(&yours));
     }
 
     #[test]

@@ -222,7 +222,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
 
 /// Can the whole warning be read here? Its `y` counts only then.
 pub fn auto_warning_fits(area: Rect) -> bool {
-    area.width >= 70 && area.height >= 17
+    area.width >= 70 && area.height >= 18
 }
 
 /// What full auto gives up, shown every time it is turned on (#27, design §4).
@@ -249,12 +249,12 @@ fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
     ]);
     if !auto_warning_fits(area) {
         text = vec![
-            Line::from("Make the terminal at least 70x17 to read what full auto does."),
+            Line::from("Make the terminal at least 70x18 to read what full auto does."),
             Line::default(),
             keys_line(theme, &[("any key", "back")]),
         ];
     }
-    let rect = centered(area, 70.min(area.width), 17.min(area.height));
+    let rect = centered(area, 70.min(area.width), 18.min(area.height));
     let block = panel(theme, " turn on full auto? ");
     let inner = block.inner(rect);
     frame.render_widget(ratatui::widgets::Clear, area);
@@ -328,19 +328,13 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
             ],
         )
     } else {
-        keys_line(
-            theme,
-            &[
-                (
-                    if app.hold_console() { "F2" } else { "any key" },
-                    "back to the dashboard",
-                ),
-                (
-                    &format!("{}/{}", theme.glyphs.up, theme.glyphs.down),
-                    "scroll",
-                ),
-            ],
-        )
+        let arrows = format!("{}/{}", theme.glyphs.up, theme.glyphs.down);
+        let back = if app.hold_console() { "F2" } else { "any key" };
+        let mut keys = vec![(back, "back to the dashboard"), (&arrows, "scroll")];
+        if app.restart_ready {
+            keys.insert(0, ("S", "restart services"));
+        }
+        keys_line(theme, &keys)
     };
     frame.render_widget(Paragraph::new(footer), chunks[1]);
 }
@@ -1183,16 +1177,31 @@ fn attention_lines(app: &App, plan: &crate::model::ActionPlan, width: u16) -> Ve
     }
     let reboot = app.reboot_status();
     if let Some(label) = reboot.label() {
-        let style = if reboot.is_required() {
+        let style = if reboot.is_due() {
             theme.accent
         } else {
             theme.dim
         };
         found.push(kv("reboot", label.into(), style));
     }
-    let stale = app.stale_units().len();
-    if stale > 0 {
-        found.push(kv("services", format!("{stale} stale [S]"), theme.accent));
+    match app.stale_counts() {
+        (0, 0) => {}
+        (0, apps) => found.push(kv(
+            "services",
+            format!("{apps} app{} to reopen", if apps == 1 { "" } else { "s" }),
+            theme.dim,
+        )),
+        (services, _) => {
+            let bullet = theme.glyphs.bullet;
+            let mut line = kv(
+                "services",
+                format!("{services} stale {bullet} "),
+                theme.accent,
+            );
+            line.push_span(Span::styled("S", theme.key));
+            line.push_span(Span::styled(" restart", theme.accent));
+            found.push(line);
+        }
     }
     // `-Syu` skips these silently, every time (#78).
     let stranded = app.stranded_count();
@@ -4846,11 +4855,11 @@ mod tests {
         for part in ["turn on full auto?", "sudo stays unlocked", "y turn on"] {
             assert!(text.contains(part), "{part}: {text}");
         }
-        assert!(auto_warning_fits(Rect::new(0, 0, 70, 17)));
-        assert!(render(&app, 70, 17).contains("y turn on"), "all of it");
-        for (w, h) in [(69, 24), (80, 16)] {
+        assert!(auto_warning_fits(Rect::new(0, 0, 70, 18)));
+        assert!(render(&app, 70, 18).contains("y turn on"), "all of it");
+        for (w, h) in [(69, 24), (80, 17)] {
             assert!(!auto_warning_fits(Rect::new(0, 0, w, h)));
-            assert!(render(&app, w, h).contains("at least 70x17"));
+            assert!(render(&app, w, h).contains("at least 70x18"));
         }
         app.answer_auto_warning(true);
         for (w, h) in [(80, 24), (140, 40), (40, 10), (39, 10)] {
@@ -5407,6 +5416,7 @@ mod tests {
         s.kernel = Some(RunningKernel {
             release: "7.2.2-1-cachyos".to_string(),
             modules_present: false,
+            updated: Vec::new(),
         });
         let mut app = App::new(s, Theme::none(), AppOptions::test());
         let text = render(&app, 100, 24);
@@ -5466,6 +5476,40 @@ mod tests {
     }
 
     #[test]
+    fn stale_services_name_the_key_and_apps_are_told_apart() {
+        let stale = |unit: &str| crate::analyzer::services::StaleProcess {
+            pid: 1,
+            comm: "x".into(),
+            unit: Some(unit.into()),
+            scope: Some(crate::analyzer::services::UnitScope::User),
+            file: "/usr/lib/x".into(),
+        };
+        let mut s = scan_with(Vec::new());
+        s.stale_processes = vec![stale("a.service"), stale("app-b.scope")];
+        let app = App::new(s.clone(), Theme::none(), AppOptions::test());
+        let text = render(&app, 80, 24);
+        assert!(text.contains("1 stale - S restart"), "{text}");
+        s.stale_processes.remove(0);
+        let app = App::new(s, Theme::none(), AppOptions::test());
+        assert!(render(&app, 80, 24).contains("1 app to reopen"));
+    }
+
+    #[test]
+    fn a_finished_update_offers_the_restart_key_only_when_there_is_something() {
+        let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
+        app.start_exec(21, 76, crate::tui::app::ExecKind::Update);
+        app.exec_finish(crate::executor::ExecutionReport {
+            steps: Vec::new(),
+            log_path: "x".into(),
+        });
+        assert!(!render(&app, 80, 24).contains("S restart services"));
+        app.restart_ready = true;
+        let text = render(&app, 80, 24);
+        assert!(text.contains("S restart services"), "{text}");
+        assert!(text.contains("back to the dashboard"), "{text}");
+    }
+
+    #[test]
     fn the_system_pane_reports_a_kernel_that_needs_a_reboot() {
         use crate::analyzer::kernel::RunningKernel;
         let mut s = scan_with(Vec::new());
@@ -5475,12 +5519,13 @@ mod tests {
         s.kernel = Some(RunningKernel {
             release: "7.2.2-1-cachyos".to_string(),
             modules_present: false,
+            updated: Vec::new(),
         });
         let app = App::new(s.clone(), Theme::none(), AppOptions::test());
         let text = render(&app, 100, 24);
         assert!(text.contains("reboot"), "no reboot row:\n{text}");
         assert!(
-            text.contains("required - modules gone"),
+            text.contains("due - modules gone"),
             "the stronger case must reach the pane:\n{text}"
         );
 
@@ -6782,6 +6827,7 @@ mod tests {
         scan.kernel = Some(RunningKernel {
             release: "7.2.2-1-cachyos".into(),
             modules_present: false,
+            updated: Vec::new(),
         });
         scan.stale_processes.push(StaleProcess {
             pid: 2,

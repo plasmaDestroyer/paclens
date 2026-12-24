@@ -115,11 +115,15 @@ pub fn staleness(
     config: &Config,
     config_path: Option<&Path>,
 ) -> Option<&'static str> {
+    // A reboot is what the scan may have asked for.
+    if super::boot_time().is_some_and(|boot| boot > scan.scanned_at) {
+        return Some("the machine was restarted");
+    }
     staleness_with(
         scan,
         config.general.cache_ttl,
         Utc::now(),
-        mtime(Path::new(PACMAN_DB_DIR)),
+        pacman_db_mtime(),
         // ponytail: the two files reflector / rate-mirrors write; a mirror
         // list Included from elsewhere waits for the TTL.
         MIRROR_FILES
@@ -167,6 +171,11 @@ fn staleness_with(
         return Some("config changed");
     }
     None
+}
+
+/// Moves with every package installed, upgraded or removed.
+pub fn pacman_db_mtime() -> Option<SystemTime> {
+    mtime(Path::new(PACMAN_DB_DIR))
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {

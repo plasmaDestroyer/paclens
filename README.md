@@ -148,6 +148,17 @@ detection and the update step go away.
 | `v` | dashboard and lists | cycle `plain` (rounded panes), `bars` (open sections and comparisons), `solid` (filled headings and selection). Save a favourite with `look` under `[general]` |
 | `q` | everywhere | quit |
 
+After an update that changed packages, `paclens update` asks about services
+still running the old files: `y` restarts a few system helpers nobody notices,
+`p` lets you pick, `enter` leaves it. Full auto restarts only those helpers and
+names the rest. It never touches your own services, and with a new kernel it
+leaves everything to the reboot. `restart_services` under `[update]` is `ask`,
+`auto` or `never`.
+
+When an update replaces the running kernel, systemd, glibc, dbus, microcode,
+firmware or the nvidia driver, paclens says a reboot is due, on the dashboard
+too, with one desktop notification (`notify_reboot = false` turns that off).
+
 `plain` is the default. With `bars`, compare pending counts against the
 largest exact count and package sizes against the largest in the list.
 During a scan, only measured work gets a bar. A run shows how many steps
@@ -170,7 +181,6 @@ paclens cleanup           # one line per finding; --all for the lists
 paclens update --auto     # answers "Proceed with installation?" for you, after a warning
 paclens update --parallel # flatpak, cargo and the like run beside pacman (`update.parallel` for always, dashboard too)
 paclens restart           # services still running replaced files: pick which to restart
-paclens update --restart-services  # the same question once the update went well
 paclens why firefox       # why is this installed, what breaks without it
 paclens overlaps          # Flatpak/native duplicates with tradeoffs
 paclens migrate firefox         # where both sides keep data + the steps

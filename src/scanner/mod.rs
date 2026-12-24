@@ -88,16 +88,21 @@ fn find_stale_processes() -> (Vec<crate::analyzer::services::StaleProcess>, bool
     (out, checked)
 }
 
-/// Services of this user that can be restarted now, read live since a scan
-/// can predate the update; and the names of the stale ones left out, because
-/// a restart would end the session or paclens itself, or they are apps.
-pub fn restartable_units() -> (Vec<crate::analyzer::StaleUnit>, Vec<String>) {
-    let own = crate::analyzer::services::own_units(std::process::id(), |pid| {
+/// The units paclens itself runs inside.
+pub fn own_units() -> Vec<String> {
+    crate::analyzer::services::own_units(std::process::id(), |pid| {
         let read = |file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}")).ok();
         let status = read("status")?;
         let parent = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
         Some((parent.trim().parse().ok()?, read("cgroup")?))
-    });
+    })
+}
+
+/// Services of this user that can be restarted now, read live since a scan
+/// can predate the update; and the names of the stale ones left out, because
+/// a restart would end the session or paclens itself, or they are apps.
+pub fn restartable_units() -> (Vec<crate::analyzer::StaleUnit>, Vec<String>) {
+    let own = own_units();
     let (units, kept): (Vec<_>, Vec<_>) = crate::analyzer::stale_units(&find_stale_processes().0)
         .into_iter()
         .partition(|u| u.restart_command().is_some() && !own.contains(&u.unit));
@@ -335,16 +340,58 @@ fn find_pacfiles(dirs: &[String]) -> (Vec<crate::analyzer::pacfiles::PacFile>, b
 /// The running kernel, as two facts read from the system. Whether they add up
 /// to "reboot required" is the analyzer's call (P5) — this only measures, the
 /// way it measures cache sizes.
-fn read_running_kernel() -> Option<crate::analyzer::kernel::RunningKernel> {
+pub fn read_running_kernel() -> Option<crate::analyzer::kernel::RunningKernel> {
     let release = std::fs::read_to_string(OSRELEASE).ok()?.trim().to_string();
     if release.is_empty() {
         return None;
     }
     let modules_present = Path::new(MODULES_DIR).join(&release).is_dir();
+    // An unreadable log or boot time finds nothing rather than guessing.
+    let updated = boot_time()
+        .map(|boot| {
+            let nvidia = Path::new("/sys/module/nvidia").is_dir();
+            crate::analyzer::kernel::updated_since(&pacman_log(), boot, &release, nvidia)
+        })
+        .unwrap_or_default();
     Some(crate::analyzer::kernel::RunningKernel {
         release,
         modules_present,
+        updated,
     })
+}
+
+pub fn boot_time() -> Option<DateTime<chrono::FixedOffset>> {
+    crate::analyzer::kernel::boot_time(&std::fs::read_to_string("/proc/stat").ok()?)
+}
+
+/// The end of pacman's log, or nothing when it cannot be read.
+pub fn pacman_log() -> String {
+    use crate::cli::history::{PACMAN_LOG, TAIL_BYTES, read_tail};
+    read_tail(Path::new(PACMAN_LOG), TAIL_BYTES).unwrap_or_default()
+}
+
+/// What a run is compared with once it is over: did it change packages, and
+/// is a reboot due that was not before?
+#[derive(PartialEq, Eq)]
+pub struct Before {
+    db: Option<std::time::SystemTime>,
+    updated: Vec<String>,
+}
+
+impl Before {
+    pub fn now() -> Self {
+        Self {
+            db: cache::pacman_db_mtime(),
+            updated: read_running_kernel().map_or_else(Vec::new, |k| k.updated),
+        }
+    }
+    pub fn packages_changed(&self) -> bool {
+        self.db != cache::pacman_db_mtime()
+    }
+    /// Does this run make a reboot due? One that already was is old news.
+    pub fn reboot_is_new(&self, kernel: &crate::analyzer::kernel::RunningKernel) -> bool {
+        !kernel.updated.is_empty() && kernel.updated != self.updated
+    }
 }
 
 /// Who holds pacman's lock, read live (#5). Never part of a scan: a lock lasts

@@ -341,7 +341,8 @@ pub fn map_prompt_key(key: KeyEvent) -> Action {
 /// Execution console key map. While the command runs, EVERY key passes
 /// through to the pty — Ctrl-C included (it interrupts the child, exactly
 /// like a terminal; quitting the TUI mid-update is not on offer). When
-/// `done`, F2 dismisses held output, otherwise any key. Ctrl-C quits again.
+/// `done`, `S` goes on to the services, F2 dismisses held output, otherwise
+/// any key. Ctrl-C quits again.
 pub fn map_exec_key(key: KeyEvent, done: bool, hold: bool) -> Action {
     // While it runs the plain keys are the tool's: a pager needs them.
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -355,6 +356,9 @@ pub fn map_exec_key(key: KeyEvent, done: bool, hold: bool) -> Action {
     if done {
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             return Action::Quit;
+        }
+        if key.code == KeyCode::Char('S') {
+            return Action::OpenRestart;
         }
         if hold && key.code != KeyCode::F(2) {
             return Action::Ignore;
@@ -763,6 +767,10 @@ mod tests {
         // Ctrl-C too: it must interrupt the CHILD, not the TUI.
         let ctrl_c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(map_exec_key(ctrl_c, false, false), Action::ExecKey(ctrl_c));
+        for hold in [true, false] {
+            let s = map_exec_key(plain(KeyCode::Char('S')), true, hold);
+            assert_eq!(s, Action::OpenRestart);
+        }
         // Done: any key returns to the dashboard.
         assert_eq!(
             map_exec_key(plain(KeyCode::Char('x')), true, false),
