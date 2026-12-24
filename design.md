@@ -2614,6 +2614,24 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | Full auto in the shell: `paclens update --auto` (#27)
+           | Asked for by the user; replaces "TUI only" in the entry below.
+           | The flag shows the same warning and needs a `y`; `auto_answer`
+           | in the config skips it, as on the dashboard. Without a terminal
+           | on both ends it is off, and says so.
+           | The helper used to get the user's own terminal, where nothing
+           | can type for them. So the run starts itself again on a pty and
+           | passes everything through: the view, hooks, `--parallel` and
+           | the one sudo prompt stay as they were. A shared session (#82)
+           | was refused for paru: less and sudo read /dev/tty and would
+           | fight the passthrough for keys. pacman's question is answered
+           | by its view, the helper's by the outer side, both by the rules
+           | below. The run says which kind of step it is in, so a hook's
+           | question stays the user's. ^C waits for the helper to clean up,
+           | because the run leads the session and its death hangs up.
+           | The marker is a line at each pacman and AUR step, the view's
+           | header, and the window title.
+
 2026-12-23 | Full auto answers one question, from the program that asks (#27)
            | Supersedes the decision of 2026-12-22 below. Off by default.
            | `a` warns first and lasts for the session; `auto_answer` in the
@@ -2631,9 +2649,8 @@ YYYY-MM-DD | no --noconfirm for pacman
            | paru asks for itself only when its config skips PKGBUILD review,
            | which the warning names. With `NewsOnUpgrade` it asks the same
            | words after Arch news, so there paru's question stays manual.
-           | It implies the sudo loop, and the warning says so. TUI only:
-           | `paclens update` gives the helper the real terminal, with no
-           | pty to answer on.
+           | It implies the sudo loop, and the warning says so. TUI only
+           | (superseded 2026-12-24).
 
 2026-12-22 | Show manual prompt hints, defer automatic answers (#27)
            | A downloader can write a convincing table before pacman asks.

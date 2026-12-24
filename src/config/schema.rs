@@ -81,7 +81,8 @@ pub struct Scan {
 #[serde(default)]
 pub struct Update {
     /// Start with full auto on (#27): routine prompts are answered. Off by
-    /// default; the dashboard's `a` turns it on for one session.
+    /// default; the dashboard's `a` turns it on for one session, and
+    /// `update --auto` for one run.
     pub auto_answer: bool,
     pub hold_console: bool,
     pub pre_commands: Vec<String>,

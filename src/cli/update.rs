@@ -5,12 +5,16 @@
 //! The plan is built by the shared `crate::planner` and executed by the shared
 //! `crate::executor`, so the CLI and the TUI can never disagree (P5).
 
+use std::io::Write;
+use std::path::PathBuf;
+
 use crate::cli::style::Styles;
 use crate::config::Config;
-use crate::executor::{self, ExecutionReport, StepStatus, UpdateLog};
+use crate::executor::{self, ExecutionReport, StepStatus, UpdateLog, full_auto};
 use crate::model::ActionPlan;
 use crate::providers::SystemCommandRunner;
 use crate::update_view::live::ViewRunner;
+use crate::update_view::render::wrap_words;
 use crate::{planner, scanner};
 
 pub fn run(
@@ -18,6 +22,7 @@ pub fn run(
     dry_run: bool,
     filter: &crate::cli::filter::SourceFilter,
     parallel: bool,
+    auto: Option<PathBuf>,
     stdin_is_tty: bool,
     styles: &Styles,
 ) -> anyhow::Result<()> {
@@ -83,7 +88,37 @@ pub fn run(
     if let Some(why) = blocked {
         anyhow::bail!("nothing ran: {why}");
     }
-    execute_flow(config, &plan, parallel, styles)
+    if auto.is_some() {
+        if !config.update.auto_answer && !accept_full_auto(&plan, tool)? {
+            println!("nothing ran");
+            return Ok(());
+        }
+        full_auto::hold_interrupt();
+    }
+    execute_flow(config, &plan, parallel, auto, styles)
+}
+
+/// The warning, and the yes it needs (design §4); `auto_answer` in the config
+/// is that yes given once for all.
+fn accept_full_auto(plan: &ActionPlan, tool: Option<&str>) -> anyhow::Result<bool> {
+    let (cols, _) = crossterm::terminal::size().unwrap_or((80, 24));
+    let paru = plan
+        .steps
+        .iter()
+        .any(|s| s.command.first().is_some_and(|c| c == "paru"));
+    for line in full_auto::warning(paru, executor::sudo::worth_priming(plan, tool)) {
+        // Whole words, whatever the width.
+        match line {
+            "" => println!(),
+            line => wrap_words(line, usize::from(cols))
+                .iter()
+                .for_each(|row| println!("{row}")),
+        }
+    }
+    println!("To skip this question: auto_answer = true under [update].\n");
+    print!("Turn on full auto for this run? [y/N] ");
+    std::io::stdout().flush()?;
+    Ok(super::migrate::accepts(&super::migrate::read_answer()?))
 }
 
 /// The execute half of a bare `paclens update`: one sudo prompt, run, report.
@@ -91,9 +126,13 @@ fn execute_flow(
     config: &Config,
     plan: &ActionPlan,
     parallel: bool,
+    auto: Option<PathBuf>,
     styles: &Styles,
 ) -> anyhow::Result<()> {
-    let sudo_loop = config.update.loop_interval();
+    let mut update = config.update.clone();
+    // A second password prompt would strand a hands-free run.
+    update.sudo_loop |= auto.is_some();
+    let sudo_loop = update.loop_interval();
     let tool = executor::sudo::detect();
 
     // A warm timestamp only once there is one to keep warm (#24).
@@ -108,7 +147,10 @@ fn execute_flow(
     // The pacman step runs under the live view, on its own pty; every other
     // step keeps the terminal as before (#82).
     let runner = ViewRunner {
-        opts: crate::cli::pacman::view_options(config, styles, primed),
+        opts: crate::update_view::live::ViewOptions {
+            auto,
+            ..crate::cli::pacman::view_options(config, styles, primed)
+        },
     };
     let mut log = UpdateLog::open_default()?;
     let report = if parallel {

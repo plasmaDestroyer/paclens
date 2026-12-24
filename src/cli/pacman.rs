@@ -67,6 +67,7 @@ pub(crate) fn view_options(config: &Config, styles: &Styles, primed: bool) -> Vi
         log: PathBuf::from(PACMAN_LOG),
         transcript_dir: cache_dir().ok(),
         primed,
+        auto: None,
     }
 }
 

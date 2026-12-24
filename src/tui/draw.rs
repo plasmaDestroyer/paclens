@@ -184,29 +184,24 @@ pub fn auto_warning_fits(area: Rect) -> bool {
 /// What full auto gives up, shown every time it is turned on (#27, design §4).
 fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let mut text = vec![
-        Line::from(
-            "Updates will run without you: \"Proceed with installation?\" from pacman and paru is answered yes.",
-        ),
-        Line::from("You give up the last look at what gets installed."),
-    ];
-    if app.scan().aur_helper.helper() == Some(crate::providers::aur::AurHelper::Paru) {
-        text.push(Line::from(
-            "If paru is set to skip review, new AUR build scripts run unseen.",
-        ));
-    }
-    if app.privilege_tool() == Some("sudo") {
-        text.push(Line::from(
-            "sudo stays unlocked until the run ends, for anything running as you.",
-        ));
-    }
+    let mut text: Vec<Line> = crate::executor::full_auto::warning(
+        app.scan().aur_helper.helper() == Some(crate::providers::aur::AurHelper::Paru),
+        app.privilege_tool() == Some("sudo"),
+    )
+    .into_iter()
+    .map(Line::from)
+    .collect();
     text.extend([
         Line::default(),
-        Line::from("It still stops for you when a package is replaced or removed, for keys, providers, PKGBUILD review and passwords."),
+        Line::styled(
+            "On until you quit paclens. To keep it on: auto_answer = true under [update].",
+            theme.dim,
+        ),
         Line::default(),
-        Line::styled("On until you quit paclens. To keep it on: auto_answer = true under [update].", theme.dim),
-        Line::default(),
-        keys_line(theme, &[("y", "turn on"), ("any other key", "leave it off")]),
+        keys_line(
+            theme,
+            &[("y", "turn on"), ("any other key", "leave it off")],
+        ),
     ]);
     if !auto_warning_fits(area) {
         text = vec![

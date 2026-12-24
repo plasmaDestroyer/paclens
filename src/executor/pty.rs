@@ -46,10 +46,23 @@ impl Pty {
 /// Spawn `argv` on a fresh `rows`×`cols` pty (clamped to at least 2×20).
 /// The child leads a new session with the pty as its terminal.
 pub fn spawn(argv: &[String], rows: u16, cols: u16) -> anyhow::Result<Pty> {
+    spawn_in(argv, rows, cols, None)
+}
+
+/// [`spawn`] in `dir`; without one the command starts in the home directory.
+pub fn spawn_in(
+    argv: &[String],
+    rows: u16,
+    cols: u16,
+    dir: Option<std::path::PathBuf>,
+) -> anyhow::Result<Pty> {
     let (program, args) = argv.split_first().ok_or_else(|| anyhow!("empty command"))?;
     let pair = open(rows, cols)?;
     let mut cmd = CommandBuilder::new(program);
     cmd.args(args);
+    if let Some(dir) = dir {
+        cmd.cwd(dir);
+    }
     let child = pair
         .slave
         .spawn_command(cmd)

@@ -2191,7 +2191,7 @@ fn package_at(run: &Run, at: usize) -> Option<String> {
 
 /// `t` broken at spaces into lines of at most `w` columns, each after the
 /// first indented two; a word longer than a line stands alone.
-fn wrap_words(t: &str, w: usize) -> Vec<String> {
+pub(crate) fn wrap_words(t: &str, w: usize) -> Vec<String> {
     if t.width() <= w || w < 20 {
         return vec![t.to_string()];
     }

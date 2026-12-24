@@ -12,6 +12,7 @@
 //! [`StepRunner`] trait is the testing seam, mirroring the providers'
 //! `CommandRunner`.
 
+pub mod full_auto;
 mod log;
 pub mod pty;
 pub mod sudo;

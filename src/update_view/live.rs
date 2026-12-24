@@ -23,7 +23,8 @@ use crate::cli::style::Styles;
 use crate::config::{Layout, Motif};
 use crate::executor::pty::{exit_code, mute_eof, reap, signal, spawn, spawn_shared};
 use crate::executor::sudo::{self, CANDIDATES};
-use crate::executor::{InteractiveRunner, StepRunner};
+use crate::executor::{InteractiveRunner, StepRunner, UpdateLog, full_auto};
+use crate::providers::aur::AurHelper;
 use crate::tui::input::encode_key;
 
 use super::log_line::{LineBuffer, classify_log};
@@ -71,6 +72,9 @@ pub struct ViewOptions {
     /// `sudo` step shares our session so it finds that timestamp, and the
     /// run asks for one password, not two (#82).
     pub primed: bool,
+    /// Full auto is on (#27): the `--auto-session` file that says which kind
+    /// of step runs. pacman's routine question is answered here.
+    pub auto: Option<PathBuf>,
 }
 
 /// Runs pacman transactions under the live view, every other step as the
@@ -81,11 +85,30 @@ pub struct ViewRunner {
 
 impl StepRunner for ViewRunner {
     fn run(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
-        if is_pacman_transaction(argv) {
+        let pacman = is_pacman_transaction(argv);
+        if let Some(file) = &self.opts.auto {
+            full_auto::stop_if_interrupted();
+            let helper = argv.first().is_some_and(|p| AurHelper::parse(p).is_some());
+            if pacman || helper {
+                println!("{}", self.opts.styles.warn("full auto on"));
+                let kind = if pacman {
+                    full_auto::VIEW
+                } else {
+                    full_auto::HELPER
+                };
+                let _ = fs::write(file, kind);
+            }
+        }
+        let result = if pacman {
             run(argv, &self.opts, &mut io::stdout())
         } else {
             InteractiveRunner.run(argv)
+        };
+        if let Some(file) = &self.opts.auto {
+            let _ = fs::remove_file(file);
+            full_auto::stop_if_interrupted();
         }
+        result
     }
 
     fn run_captured(&self, argv: &[String]) -> anyhow::Result<(Option<i32>, String)> {
@@ -223,7 +246,11 @@ pub fn run(
     let start = Instant::now();
     let mut last_bytes = start;
     let mut settler = Settler::new(cols);
-    let mut model = Run::new(&command, medians, opts.installed.clone());
+    let shown = match opts.auto {
+        Some(_) => format!("{command} {} full auto on", opts.styles.bullet()),
+        None => command.clone(),
+    };
+    let mut model = Run::new(&shown, medians, opts.installed.clone());
     let mut painter = Painter::new(live, rows, cols);
     // The painter hides the cursor; this shows it again on any way out.
     // Lazy: an eager guard would drop at once and write to stdout in plain mode.
@@ -233,6 +260,8 @@ pub fn run(
     }
     // The question pacman waits on, kept while an answer is typed after it.
     let mut asked = String::new();
+    // Full auto looked at that question, and told the user about it.
+    let (mut judged, mut notified) = (false, false);
     let status = loop {
         let now = start.elapsed();
         while let Ok(bytes) = rx.try_recv() {
@@ -268,6 +297,28 @@ pub fn run(
             asked = partial.clone();
         } else if !answering(&partial, &asked) {
             asked.clear();
+        }
+        if asked.is_empty() {
+            (judged, notified) = (false, false);
+        } else if opts.auto.is_some() {
+            if !judged && last_bytes.elapsed() >= full_auto::QUIET {
+                judged = true;
+                if full_auto::routine_asker(partial.trim_end()) == Some("pacman")
+                    && input
+                        .pid
+                        .is_some_and(|p| full_auto::may_answer(p, "pacman"))
+                {
+                    if let Ok(mut log) = UpdateLog::open_default() {
+                        log.line(&full_auto::log_line("pacman"));
+                    }
+                    input.send(full_auto::YES)?;
+                    notified = true;
+                }
+            }
+            if !notified && last_bytes.elapsed() >= full_auto::NOBODY_CAME {
+                notified = true;
+                full_auto::notify_waiting();
+            }
         }
         let idle = (!asked.is_empty())
             .then(|| question_rows(&partial, settler.tail(20.min(usize::from(rows / 2)))));
@@ -709,6 +760,7 @@ mod tests {
             log,
             transcript_dir: Some(dir.clone()),
             primed: false,
+            auto: None,
         };
         (o, dir)
     }

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use crate::analyzer::{self, DepGraph, WhyReport};
 use crate::config::{Config, ExtraMapping, MinConfidence};
-use crate::executor::ExecutionReport;
+use crate::executor::{ExecutionReport, full_auto};
 use crate::fuzzy;
 use crate::model::{ActionPlan, Package, PendingUpdate, ScanResult, Source, SourceId, summarize};
 use crate::model::{Direction, MigrationReport, OverlapCandidate};
@@ -180,6 +180,87 @@ pub struct ExecView {
     typed: bool,
     pub parser: vt100::Parser,
     pub done: Option<ExecutionReport>,
+}
+
+impl ExecView {
+    pub fn new(rows: u16, cols: u16) -> Self {
+        Self {
+            waiting: None,
+            notified: false,
+            quiet_since: std::time::Instant::now(),
+            typed: false,
+            parser: vt100::Parser::new(rows.max(2), cols.max(20), 0),
+            done: None,
+        }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        let row = self.parser.screen().cursor_position().0;
+        self.parser.process(bytes);
+        self.quiet_since = std::time::Instant::now();
+        if self.parser.screen().cursor_position().0 != row || bytes.contains(&b'\n') {
+            self.typed = false;
+            self.waiting = None;
+            self.notified = false;
+        }
+    }
+
+    pub fn manual_input(&mut self) {
+        self.typed = true;
+        self.waiting = None;
+    }
+
+    /// A quiet screen suggests that input is needed: say so. With full auto
+    /// on, a routine question gives back the program to answer instead; the
+    /// session still checks that it is the one waiting (#27).
+    pub fn check_prompt(&mut self, now: std::time::Instant, auto: bool) -> Option<&'static str> {
+        if self.done.is_some()
+            || self.typed
+            || self.waiting.is_some()
+            || now.saturating_duration_since(self.quiet_since) < full_auto::QUIET
+        {
+            return None;
+        }
+        let screen = self.parser.screen();
+        let row = screen.cursor_position().0;
+        let line = screen
+            .rows(0, screen.size().1)
+            .nth(usize::from(row))
+            .unwrap_or_default();
+        let line = line.trim_end();
+        if auto
+            && !screen.alternate_screen()
+            && let Some(asker) = full_auto::routine_asker(line)
+        {
+            self.typed = true; // once; the echoed answer moves the cursor on
+            return Some(asker);
+        }
+        self.waiting = if screen.alternate_screen() || line.ends_with("(END)") {
+            Some("review or pager")
+        } else if line.ends_with("[Y/n]") || line.ends_with("[y/N]") {
+            Some("confirm manually")
+        } else if crate::update_view::screen_line::may_be_question(line) {
+            Some("possible prompt")
+        } else {
+            None
+        };
+        None
+    }
+
+    /// The session could not tell who asked: the question is the user's.
+    pub fn leave_prompt(&mut self) {
+        self.waiting = Some("confirm manually");
+    }
+
+    /// Full auto stopped at a question ten seconds ago and nobody came: true
+    /// once per question, for the desktop notification.
+    pub fn should_notify(&mut self, now: std::time::Instant) -> bool {
+        let due = self.waiting.is_some()
+            && !self.notified
+            && now.saturating_duration_since(self.quiet_since) >= full_auto::NOBODY_CAME;
+        self.notified |= due;
+        due
+    }
 }
 
 /// One source's row in the dashboard table — a view-model derived from the scan.
@@ -1452,14 +1533,7 @@ impl App {
         self.moved_on = false;
         self.exec_hidden = false;
         self.exec_kind = kind;
-        self.exec = Some(ExecView {
-            waiting: None,
-            notified: false,
-            quiet_since: std::time::Instant::now(),
-            typed: false,
-            parser: vt100::Parser::new(rows.max(2), cols.max(20), 0),
-            done: None,
-        });
+        self.exec = Some(ExecView::new(rows, cols));
     }
     pub fn exec_kind(&self) -> ExecKind {
         self.exec_kind
@@ -1467,80 +1541,26 @@ impl App {
     /// Feed a chunk of raw pty output into the console's screen.
     pub fn exec_feed(&mut self, bytes: &[u8]) {
         if let Some(view) = &mut self.exec {
-            let row = view.parser.screen().cursor_position().0;
-            view.parser.process(bytes);
-            view.quiet_since = std::time::Instant::now();
-            if view.parser.screen().cursor_position().0 != row || bytes.contains(&b'\n') {
-                view.typed = false;
-                view.waiting = None;
-                view.notified = false;
-            }
+            view.feed(bytes);
         }
     }
     pub fn manual_input(&mut self) {
-        if let Some(v) = &mut self.exec {
-            v.typed = true;
-            v.waiting = None;
+        if let Some(view) = &mut self.exec {
+            view.manual_input();
         }
     }
-
-    /// A quiet screen suggests that input is needed: say so. With full auto
-    /// on, a routine question gives back the program to answer instead; the
-    /// session still checks that it is the one waiting (#27).
+    /// See [`ExecView::check_prompt`]. Full auto answers updates only.
     pub fn check_prompt(&mut self, now: std::time::Instant) -> Option<&'static str> {
         let auto = self.auto && self.exec_kind == ExecKind::Update;
-        let v = self.exec.as_mut()?;
-        if v.done.is_some()
-            || v.typed
-            || v.waiting.is_some()
-            || now.saturating_duration_since(v.quiet_since) < std::time::Duration::from_millis(600)
-        {
-            return None;
-        }
-        let screen = v.parser.screen();
-        let row = screen.cursor_position().0;
-        let line = screen
-            .rows(0, screen.size().1)
-            .nth(usize::from(row))
-            .unwrap_or_default();
-        let line = line.trim_end();
-        if auto
-            && !screen.alternate_screen()
-            && let Some(asker) = super::exec::routine_asker(line)
-        {
-            v.typed = true; // once; the echoed answer moves the cursor on
-            return Some(asker);
-        }
-        v.waiting = if screen.alternate_screen() || line.ends_with("(END)") {
-            Some("review or pager")
-        } else if line.ends_with("[Y/n]") || line.ends_with("[y/N]") {
-            Some("confirm manually")
-        } else if crate::update_view::screen_line::may_be_question(line) {
-            Some("possible prompt")
-        } else {
-            None
-        };
-        None
+        self.exec.as_mut()?.check_prompt(now, auto)
     }
-    /// The session could not tell who asked: the question is the user's.
     pub fn leave_prompt(&mut self) {
-        if let Some(v) = &mut self.exec {
-            v.waiting = Some("confirm manually");
+        if let Some(view) = &mut self.exec {
+            view.leave_prompt();
         }
     }
-    /// Full auto stopped at a question ten seconds ago and nobody came: true
-    /// once per question, for the desktop notification.
     pub fn should_notify(&mut self, now: std::time::Instant) -> bool {
-        let auto = self.auto;
-        self.exec.as_mut().is_some_and(|v| {
-            let due = auto
-                && v.waiting.is_some()
-                && !v.notified
-                && now.saturating_duration_since(v.quiet_since)
-                    >= std::time::Duration::from_secs(10);
-            v.notified |= due;
-            due
-        })
+        self.auto && self.exec.as_mut().is_some_and(|v| v.should_notify(now))
     }
 
     pub fn exec_finish(&mut self, report: ExecutionReport) {

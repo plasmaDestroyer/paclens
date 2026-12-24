@@ -158,14 +158,14 @@ fn execute_flow(
     Ok(())
 }
 
-fn read_answer() -> anyhow::Result<String> {
+pub(super) fn read_answer() -> anyhow::Result<String> {
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     Ok(answer)
 }
 
 /// Does this answer to `[y/N]` mean yes? Default is no.
-fn accepts(answer: &str) -> bool {
+pub(super) fn accepts(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 

@@ -1044,6 +1044,14 @@ fn drive_tui(
     home: &std::path::Path,
     steps: &[(&str, &str)],
 ) -> anyhow::Result<(Vec<u8>, portable_pty::ExitStatus)> {
+    drive(home, &[], steps)
+}
+
+fn drive(
+    home: &std::path::Path,
+    args: &[&str],
+    steps: &[(&str, &str)],
+) -> anyhow::Result<(Vec<u8>, portable_pty::ExitStatus)> {
     use std::{
         io::{Read, Write},
         sync::mpsc,
@@ -1055,6 +1063,7 @@ fn drive_tui(
         ..Default::default()
     })?;
     let mut cmd = portable_pty::CommandBuilder::new(BIN);
+    cmd.args(args);
     cmd.env_clear();
     cmd.env("TERM", "xterm-256color");
     cmd.env("HOME", home);
@@ -1077,7 +1086,7 @@ fn drive_tui(
     });
     let mut screen = vt100::Parser::new(30, 110, 0);
     let mut raw = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(20);
     for (expected, key) in steps {
         while !screen.screen().contents().contains(expected) {
             let Ok(bytes) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1198,6 +1207,133 @@ esac"#,
             .is_ok_and(|t| t.contains("pacman asked") && t.contains("answered y"))
     });
     assert!(found, "no answer in the log");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// The same in the shell: pacman under its view and paru on the terminal are
+/// both answered, while hooks, a replacement and paru's review are not (#27).
+#[test]
+fn shell_full_auto_answers_pacman_and_paru_only() -> anyhow::Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = sandbox("shell-full-auto");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin)?;
+    symlink("/bin/bash", bin.join("bash"))?;
+    for (name, body) in [
+        // `-v` primes or refreshes; `-n` alone goes in front of a command.
+        (
+            "sudo",
+            "[ \"$1\" = -n ] && shift\n[ \"$1\" = -v ] && exit 0\n\"$@\"\nexit $?",
+        ),
+        (
+            "pacman",
+            r#"ask() { printf ':: Proceed with installation? [Y/n] '; }
+case "$1" in
+hook) ask; read -r -t 1.5 a; echo "$2=[$a]" ;;
+-Syu)
+  printf ':: Replace a with extra/b? [Y/n] '; read -r one
+  ask; read -r two
+  echo "replace=$one proceed=$two" ;;
+-U) ask; read -r a; echo "nested=$a" ;;
+-Q*) exit 0 ;;
+*) exit 1 ;;
+esac"#,
+        ),
+        (
+            "paru",
+            r#"[ "$1" = -Syu ] || exit 0
+printf ':: Proceed to review? [Y/n]: '; read -r one
+printf ':: Proceed with installation? [Y/n]: '; read -r two
+sudo pacman -U x
+echo "review=$one paru=$two""#,
+        ),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/bash\n{body}\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(
+        config.join("config.toml"),
+        "[update]\npre_commands = [\"pacman hook pre\"]\npost_commands = [\"pacman hook post\"]\n",
+    )?;
+    let (raw, status) = drive(
+        &home,
+        &["update", "--auto"],
+        &[
+            ("Turn on full auto for this run? [y/N]", "y\r"),
+            ("pre=[]", ""),
+            ("Replace a with extra/b?", "n\r"),
+            ("Proceed to review?", "n\r"),
+            ("nested=y", ""),
+            ("review=n paru=y", ""),
+            ("post=[]", ""),
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&raw);
+    assert!(status.success(), "{text}");
+    let files = walk(&home);
+    let read = |end: &str| -> String {
+        let of = files.iter().filter(|p| p.to_string_lossy().ends_with(end));
+        of.filter_map(|p| std::fs::read_to_string(p).ok()).collect()
+    };
+    let transcript = read("pacman-last.out");
+    assert!(transcript.contains("replace=n proceed=y"), "{transcript}");
+    let log = read(".log");
+    assert_eq!(log.matches("pacman asked").count(), 2, "{log}");
+    assert_eq!(log.matches("paru asked").count(), 1, "{log}");
+    assert!(
+        !files.iter().any(|p| p.to_string_lossy().contains(".auto-")),
+        "the step file is gone"
+    );
+
+    // Anything but yes runs nothing.
+    let (raw, status) = drive(
+        &home,
+        &["update", "--auto"],
+        &[
+            ("Turn on full auto for this run? [y/N]", "\r"),
+            ("nothing ran", ""),
+        ],
+    )?;
+    assert!(status.success());
+    assert!(!String::from_utf8_lossy(&raw).contains("pre="));
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// ^C in the helper ends a full auto run like any other, but only once the
+/// helper has cleaned up after itself (#27).
+#[test]
+fn ctrl_c_in_the_helper_waits_for_it_and_stops_the_run() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox("shell-full-auto-int");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin)?;
+    // Without a pacman there is no AUR source.
+    std::os::unix::fs::symlink("/usr/bin/true", bin.join("pacman"))?;
+    let paru = bin.join("paru");
+    std::fs::write(
+        &paru,
+        "#!/bin/bash\n[ \"$1\" = -Syu ] || exit 0\ntrap '/usr/bin/sleep 0.5; echo cleaned > \"$HOME/cleaned\"; exit 1' INT\necho building\n/usr/bin/sleep 15\n",
+    )?;
+    std::fs::set_permissions(paru, std::fs::Permissions::from_mode(0o755))?;
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(
+        config.join("config.toml"),
+        "[update]\nauto_answer = true\npost_commands = [\"echo > $HOME/post\"]\n",
+    )?;
+    let (_, status) = drive(
+        &home,
+        &["update", "--only", "aur"],
+        &[("full auto on", ""), ("building", "\x03")],
+    )?;
+    assert_eq!(status.exit_code(), 130);
+    assert!(home.join("cleaned").exists(), "hung up while cleaning up");
+    assert!(!home.join("post").exists(), "the run went on");
     std::fs::remove_dir_all(home)?;
     Ok(())
 }

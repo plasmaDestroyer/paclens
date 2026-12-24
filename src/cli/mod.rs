@@ -1,5 +1,6 @@
 //! CLI entry: argument parsing, the init sequence, and subcommand dispatch.
 
+mod auto;
 mod cleanup;
 pub(crate) mod filter;
 pub(crate) mod history;
@@ -97,6 +98,13 @@ pub enum Command {
         /// pacman and the AUR helper take the terminal in turn.
         #[arg(long)]
         parallel: bool,
+        /// Full auto: answer pacman's and paru's "Proceed with installation?"
+        /// with yes, after a warning. Anything else still waits for you.
+        #[arg(long)]
+        auto: bool,
+        /// Set by `--auto` on the run it starts.
+        #[arg(long, hide = true, value_name = "FILE")]
+        auto_session: Option<std::path::PathBuf>,
     },
     /// Explain why a package is installed and what removing it affects.
     Why {
@@ -279,7 +287,26 @@ pub fn run() -> ExitCode {
             dry_run,
             filter,
             parallel,
+            auto,
+            auto_session,
         } => {
+            let stdin_is_tty = std::io::stdin().is_terminal();
+            if (auto || config.update.auto_answer)
+                && !dry_run
+                && auto_session.is_none()
+                && stdin_is_tty
+            {
+                if std::io::stdout().is_terminal() {
+                    return match auto::relay() {
+                        Ok(code) => ExitCode::from(code),
+                        Err(err) => report(Err(err), &err_styles),
+                    };
+                }
+                eprintln!(
+                    "{} full auto is off: the output is not a terminal",
+                    err_styles.warn("warning:")
+                );
+            }
             let out_styles = Styles::resolve(
                 cli.no_color,
                 config.general.color_theme(),
@@ -291,7 +318,8 @@ pub fn run() -> ExitCode {
                     dry_run,
                     &filter,
                     parallel,
-                    std::io::stdin().is_terminal(),
+                    auto_session,
+                    stdin_is_tty,
                     &out_styles,
                 ),
                 &err_styles,
@@ -598,6 +626,7 @@ mod tests {
                 dry_run,
                 filter,
                 parallel,
+                ..
             }) => {
                 assert!(dry_run);
                 assert_eq!(filter.only, ["pacman"], "--source is --only's old name");

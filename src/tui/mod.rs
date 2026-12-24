@@ -6,7 +6,7 @@
 //! UI never blocks on a scan. Scan failures flash
 //! inline — they never take the TUI down.
 
-mod app;
+pub(crate) mod app;
 mod draw;
 mod exec;
 pub(crate) mod input;
@@ -105,10 +105,10 @@ pub fn run(
 }
 
 #[derive(Default)]
-struct RunTitle(bool);
+pub(crate) struct RunTitle(bool);
 
 impl RunTitle {
-    fn set(&mut self, out: &mut impl Write, label: &str) -> std::io::Result<()> {
+    pub(crate) fn set(&mut self, out: &mut impl Write, label: &str) -> std::io::Result<()> {
         if !self.0 {
             self.0 = true;
             write!(out, "\x1b[22;2t")?;
@@ -118,7 +118,7 @@ impl RunTitle {
         out.flush()
     }
 
-    fn restore(&mut self, out: &mut impl Write) {
+    pub(crate) fn restore(&mut self, out: &mut impl Write) {
         if std::mem::take(&mut self.0) {
             let _ = out.write_all(b"\x1b[23;2t");
             let _ = out.flush();
@@ -286,15 +286,7 @@ fn run_loop(
             session.say_yes(asker);
         }
         if app.should_notify(now) {
-            // Best effort, and off this thread: the console says it too.
-            std::thread::spawn(|| {
-                let _ = std::process::Command::new("timeout")
-                    .args(["5", "notify-send", "paclens"])
-                    .arg("The update is waiting for your answer")
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
-            });
+            crate::executor::full_auto::notify_waiting();
         }
 
         // Wait for a key with a timeout so the spinner keeps animating.

@@ -13,7 +13,9 @@
 use std::io::{Read, Write};
 use std::sync::mpsc;
 
-use crate::executor::{self, ExecutionReport, StepReport, StepStatus, UpdateLog, pty, skip_reason};
+use crate::executor::{
+    self, ExecutionReport, StepReport, StepStatus, UpdateLog, full_auto, pty, skip_reason,
+};
 use crate::format::{display_command, sh_quote};
 use crate::model::{ActionPlan, ActionStep};
 
@@ -34,39 +36,6 @@ enum Input {
     Keys(Vec<u8>),
     /// Say yes to the routine question this program is asking (#27).
     Yes(&'static str),
-}
-
-/// The program asking `line`, when it is the one question full auto answers.
-/// The whole line has to match: a replacement, a removal, a key, a provider
-/// or a PKGBUILD review is the user's to answer (design §3, #27).
-pub fn routine_asker(line: &str) -> Option<&'static str> {
-    match line {
-        ":: Proceed with installation? [Y/n]" => Some("pacman"),
-        ":: Proceed with installation? [Y/n]:" => Some("paru"),
-        _ => None,
-    }
-}
-
-/// With `NewsOnUpgrade`, paru asks the same words after printing Arch news,
-/// and nothing on the screen tells the two apart (#27).
-fn paru_may_ask_about_news() -> bool {
-    let user = directories::BaseDirs::new().map(|d| d.config_dir().join("paru/paru.conf"));
-    [
-        std::env::var_os("PARU_CONF").map(Into::into),
-        user,
-        Some("/etc/paru.conf".into()),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|path: std::path::PathBuf| std::fs::read_to_string(path).ok())
-    .any(|conf| sets_news(&conf))
-}
-
-/// An `Include` may set it too, and is not followed: that counts as set.
-fn sets_news(conf: &str) -> bool {
-    conf.lines()
-        .filter_map(|l| l.split(['=', '#']).next())
-        .any(|key| matches!(key.trim(), "NewsOnUpgrade" | "Include"))
 }
 
 /// Handles to a running session: events out, forwarded key bytes in.
@@ -435,17 +404,12 @@ fn run_step<'a>(
                         let pid = pty.child.process_id();
                         // Hooks share the session: their questions are not ours.
                         let ours = current().is_some_and(|step| step.pacman_db);
-                        if !ours
-                            || !pid.is_some_and(|pid| pty::waits_alone(pid, asker))
-                            || (asker == "paru" && paru_may_ask_about_news())
-                        {
+                        if !ours || !pid.is_some_and(|pid| full_auto::may_answer(pid, asker)) {
                             let _ = events.send(ExecEvent::Unanswered);
                             continue;
                         }
-                        log.line(&format!(
-                            "{asker} asked \"Proceed with installation? [Y/n]\", full auto answered y"
-                        ));
-                        b"y\r".to_vec()
+                        log.line(&full_auto::log_line(asker));
+                        full_auto::YES.to_vec()
                     }
                 };
                 if let Some(w) = &mut pty.writer {
@@ -796,13 +760,6 @@ mod tests {
             "{log}"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn paru_news_is_the_users_to_read() {
-        assert!(sets_news("[options]\nPgpFetch\n NewsOnUpgrade\n"));
-        assert!(sets_news("Include = /etc/other.conf"));
-        assert!(!sets_news("[options]\n#NewsOnUpgrade\nSkipReview\n"));
     }
 
     /// The question on the screen is not enough: `sh` is not pacman.
