@@ -525,21 +525,15 @@ fn run_loop(
             },
             Action::Execute if app.exec_hidden() => app.show_exec(),
             Action::Execute => {
-                // u runs directly — the plan view is the confirmation
-                // (user decision 2026-07-08); pacman/sudo prompt for
-                // themselves inside the pty console.
-                // A scan can finish between rendering and key dispatch. Only
-                // hand the executor the exact plan drawn on this frame.
-                let Some(plan) = displayed else {
-                    app.set_flash(if app.scan_settled() {
-                        "show the full plan before updating"
-                    } else {
-                        "still checking for updates — the plan is not complete yet"
-                    });
-                    continue;
-                };
-                if terminal.size().ok() != Some(area.as_size()) || plan != app.update_plan() {
-                    app.set_flash("plan or size changed - review before updating");
+                // The first u shows the commands, the second runs them
+                // (2026-12-24); pacman/sudo prompt for themselves inside the
+                // pty console. Only the exact plan drawn whole on this frame
+                // runs: a changed one is shown again.
+                let plan = app.update_plan();
+                let shown = displayed.as_ref() == Some(&plan)
+                    && terminal.size().ok() == Some(area.as_size());
+                if app.scan_settled() && !shown && armed.as_ref() == Some(&plan) {
+                    app.set_flash("the commands do not fit - enlarge or deselect sources");
                     continue;
                 }
                 let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
@@ -577,6 +571,8 @@ fn run_loop(
                 {
                     // Before pacman fails on it with a terse error (#5).
                     app.set_flash(why);
+                } else if !shown {
+                    app.armed = Some(plan);
                 } else {
                     let (rows, cols) = draw::exec_pty_size(area.width, area.height);
                     let mut update = config.update.clone();

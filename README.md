@@ -122,7 +122,7 @@ detection and the update step go away.
 | `↑/↓` `j/k` | everywhere | move |
 | `←/→` `h/l` | dashboard, history | switch pane focus |
 | `space` | dashboard | toggle a source in/out of the update plan |
-| `u` | dashboard | run the update (pty console; sudo/pacman prompt as usual) |
+| `u` | dashboard | show the commands an update runs, the same key again runs them (pty console; sudo/pacman prompt as usual) |
 | `enter` / `i` | dashboard | open the selected source's package list |
 | `o` / `c` | dashboard | overlap screen / cleanup screen |
 | `H` | dashboard | history screen — what past upgrades changed |

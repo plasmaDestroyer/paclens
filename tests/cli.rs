@@ -1135,6 +1135,8 @@ esac
     let (raw, status) = drive_tui(
         &home,
         &[
+            ("1 source", "u"),
+            ("u again runs", ""),
             ("pipx upgrade-all", "u"),
             ("waiting for you", "y\r"),
             ("update finished", " "),
@@ -1190,6 +1192,8 @@ esac"#,
     drive_tui(
         &home,
         &[
+            ("1 source", "u"),
+            ("u again runs", ""),
             ("sudo pacman -Syu", "u"),
             // The same words from the user's own hook are not answered.
             ("waiting for you", "n\r"),
@@ -1241,6 +1245,8 @@ fn a_failed_run_becomes_a_prompt_in_the_dashboard_and_the_shell() -> anyhow::Res
     let (raw, _) = drive_tui(
         &home,
         &[
+            ("1 source", "u"),
+            ("u again runs", ""),
             ("sudo pacman -Syu", "u"),
             ("update finished", " "),
             ("p for an AI prompt", "p"),

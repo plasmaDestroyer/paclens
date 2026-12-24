@@ -28,7 +28,7 @@ const SIDE_PANE_MIN_WIDTH: u16 = 90;
 /// report, and the width beyond that reads better as table.
 const PANE_MAX_WIDTH: u16 = 64;
 
-/// Only a completely visible dashboard returns a plan for the update key.
+/// Returns the plan whose commands are all on screen: what `u` may run.
 pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
@@ -124,7 +124,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "dashboard",
         &[
-            ("u", "run or reopen update"),
+            ("u", "commands, again to run"),
             ("esc / F2", "hide run / dismiss held"),
             ("space", "toggle a source"),
             ("a", "full auto on / off"),
@@ -556,7 +556,12 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     }
 
     let plan = app.update_plan();
-    let (inner, complete) = draw_commands(frame, inner, app, &plan);
+    // Out of the way until `u` asks for them.
+    let (inner, complete) = if app.armed.as_ref() == Some(&plan) {
+        draw_commands(frame, inner, app, &plan)
+    } else {
+        (inner, false)
+    };
     if inner.width < 56 || inner.height < 14 {
         draw_dashboard_flat(frame, inner, app);
         return complete.then_some(plan);
@@ -636,6 +641,10 @@ fn draw_commands(
         }
         lines.push(Line::from(vec![label, Span::styled(line, body)]));
     };
+    if !plan.is_empty() {
+        let hint = "u again runs these commands, any other key cancels";
+        push("", app.theme.focus, hint);
+    }
     if let Some(line) = app.scan().estimate_line(plan) {
         push("", app.theme.accent, &line);
     }
@@ -4050,7 +4059,7 @@ mod tests {
             "c         cleanup",
             "H         history",
             "L         update log",
-            "u         run or reopen update",
+            "u         commands, again to run",
         ] {
             assert!(text.contains(row), "{row} missing:\n{text}");
         }
@@ -4385,7 +4394,11 @@ mod tests {
         }
         let mut app = App::new(scan.clone(), Theme::none(), AppOptions::test());
         let text = render(&app, 80, 24);
+        assert!(!text.contains("sudo"), "only after u: {text}");
+        app.armed = Some(app.update_plan());
+        let text = render(&app, 80, 24);
         for line in [
+            "u again runs these commands, any other key cancels",
             "root  sudo -v (authenticate)",
             "user  flatpak update --user --noninteractive",
             "root  sudo flatpak update --system --noninteractive",
@@ -4398,8 +4411,13 @@ mod tests {
         assert!(!text.contains("sudo -n -v"));
         app.on_next();
         app.toggle_selected();
+        assert!(
+            !render(&app, 80, 24).contains("u again"),
+            "another plan has to be shown again"
+        );
+        app.armed = Some(app.update_plan());
         assert!(!render(&app, 80, 24).contains("flatpak update"));
-        let app = App::new(
+        let mut app = App::new(
             scan.clone(),
             Theme::none(),
             AppOptions {
@@ -4407,6 +4425,7 @@ mod tests {
                 ..AppOptions::test()
             },
         );
+        app.armed = Some(app.update_plan());
         assert!(
             render(&app, 80, 24)
                 .contains("skip (no privilege tool) flatpak update --installation=office")
@@ -4434,11 +4453,12 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.update.sudo_loop = true;
         config.update.sudo_loop_interval = 90;
-        let app = App::new(
+        let mut app = App::new(
             scan,
             Theme::none(),
             AppOptions::from_config(&config, Some("sudo")),
         );
+        app.armed = Some(app.update_plan());
         let snapshot = |w, h| {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             let mut shown = None;
@@ -4473,12 +4493,13 @@ mod tests {
             "root  sudo -v (authenticate)  sudo -n -v every 90s"
         );
         assert!(text.contains("sh -c 'd=$(go env GOBIN)"));
-        let (shown, text) = snapshot(80, 23);
+        let (shown, text) = snapshot(80, 22);
         assert!(shown.is_none() && text.contains("u blocked"), "{text}");
         assert!(!text.contains(" &"));
         config.update.parallel = true;
         let options = AppOptions::from_config(&config, Some("sudo"));
-        let app = App::new(app.scan().clone(), Theme::none(), options);
+        let mut app = App::new(app.scan().clone(), Theme::none(), options);
+        app.armed = Some(app.update_plan());
         let text = render(&app, 120, 40);
         assert!(text.contains("user  cargo install-update -a &"), "{text}");
         assert!(!text.contains("pacman -Syu &"), "{text}");
@@ -4515,6 +4536,7 @@ mod tests {
         app.on_next();
         app.toggle_hold();
         app.back_packages();
+        app.armed = Some(app.update_plan());
         let text = render(&app, 80, 24);
         assert!(
             text.contains("aur 2 held") && text.contains("paru -Syu --ignore a-bin,b-bin"),
@@ -4721,6 +4743,7 @@ mod tests {
             app.on_next();
         }
         app.back_packages();
+        app.armed = Some(app.update_plan());
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let mut shown = None;
         term.draw(|frame| shown = draw(frame, &app)).unwrap();

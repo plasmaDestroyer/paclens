@@ -2614,6 +2614,19 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | `u` shows the commands, a second `u` runs them (user decision)
+           | The block of commands took a third of the dashboard all day for
+           | one moment's use. Replaces the always-visible preview
+           | (2026-12-21) and "u runs directly" (2026-07-08). Same pattern as
+           | `R`, `p`, `a` and `b`. Still the whole argv, only the plan on
+           | screen runs, any other key cancels, and a changed plan is shown
+           | again.
+
+2026-12-24 | Go: only a build with a module checksum is updated
+           | Since Go 1.24 a local checkout gets a made-up version instead of
+           | `(devel)`, so `@latest` would have overwritten it. The step is
+           | now one pipeline, and a failed install fails it: `; true` hid it.
+
 2026-12-24 | Three looks to live with (#39)
            | `v` cycles them for one run. Keep one with `general.look`.
            | Plain stays the default, with rounded panes. Bars leaves the
