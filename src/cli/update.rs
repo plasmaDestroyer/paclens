@@ -11,18 +11,27 @@ use std::path::PathBuf;
 use crate::cli::style::Styles;
 use crate::config::Config;
 use crate::executor::{self, ExecutionReport, StepStatus, UpdateLog, full_auto};
-use crate::model::ActionPlan;
+use crate::model::{ActionPlan, ScanResult, SourceId};
 use crate::providers::SystemCommandRunner;
 use crate::update_view::live::ViewRunner;
 use crate::update_view::render::wrap_words;
 use crate::{planner, scanner};
 
+/// How the plan runs.
+#[derive(Default)]
+pub struct Mode {
+    pub parallel: bool,
+    pub auto: Option<PathBuf>,
+    /// The commands and nothing else: no view, no `sudo -v` first, no report.
+    pub raw: bool,
+}
+
 pub fn run(
     config: &Config,
     dry_run: bool,
     filter: &crate::cli::filter::SourceFilter,
-    parallel: bool,
-    auto: Option<PathBuf>,
+    targets: &[String],
+    mode: Mode,
     stdin_is_tty: bool,
     styles: &Styles,
 ) -> anyhow::Result<()> {
@@ -34,7 +43,18 @@ pub fn run(
         );
     }
 
-    let parallel = parallel || config.update.parallel;
+    let Mode {
+        parallel,
+        auto,
+        raw,
+    } = mode;
+    let parallel = (parallel || config.update.parallel) && !raw;
+    let (only, picks) = crate::cli::filter::parse_targets(targets)?;
+    let named = crate::cli::filter::SourceFilter {
+        only,
+        ..Default::default()
+    };
+    let filter = if targets.is_empty() { filter } else { &named };
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     // No scan: someone who typed `update` has decided, and checking first
     // means waiting on `checkupdates`, the helper and `flatpak remote-ls` —
@@ -44,23 +64,26 @@ pub fn run(
     let mut scan = scanner::detect_sources(&runner, config);
     let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
     filter.check(&known)?;
-    if filter.allows(&crate::model::SourceId::npm()) {
+    if filter.allows(&SourceId::npm()) {
         scanner::check_npm(&mut scan, &runner);
         if let Some(note) = scan.npm_note() {
             eprintln!("{note}");
         }
     }
-    let tool = executor::sudo::detect();
-    let plan = planner::with_hooks(
-        planner::plan_full_upgrade(&scan, |id| filter.allows(id)),
-        &config.update,
-        tool,
-    );
+    if let Some(apps) = picks.get(&SourceId::flatpak()) {
+        locate_apps(&mut scan, &runner, apps)?;
+    }
+    let tool = executor::sudo::detect(config);
+    let plan = planner::plan_full_upgrade(&scan, |id| filter.allows(id));
+    let plan = planner::only_packages(plan, &scan, &picks)?;
+    let plan = planner::with_hooks(plan, &config.update, tool);
 
     if plan
         .steps
         .iter()
-        .any(|step| step.source_id == crate::model::SourceId::flatpak())
+        .any(|step| step.source_id == SourceId::flatpak())
+        && picks.is_empty()
+        && !raw
     {
         eprintln!(
             "{}",
@@ -89,6 +112,11 @@ pub fn run(
     if let Some(why) = blocked {
         anyhow::bail!("nothing ran: {why}");
     }
+    if raw {
+        let mut log = UpdateLog::open_default()?;
+        let report = executor::execute(&plan, &executor::InteractiveRunner, &mut log, tool);
+        return outcome(&report, &config.update);
+    }
     if auto.is_some() {
         if !config.update.auto_answer && !accept_full_auto(&plan, tool)? {
             println!("nothing ran");
@@ -97,6 +125,92 @@ pub fn run(
         full_auto::hold_interrupt();
     }
     execute_flow(config, &plan, parallel, auto, styles)
+}
+
+/// Where the named apps are installed, so only those installations are
+/// touched. Local, so it costs no network.
+fn locate_apps(
+    scan: &mut ScanResult,
+    runner: &SystemCommandRunner,
+    apps: &[String],
+) -> anyhow::Result<()> {
+    let installed = crate::providers::flatpak::FlatpakProvider::new(runner).scan_installed()?;
+    for app in apps {
+        anyhow::ensure!(
+            installed.iter().any(|p| &p.name == app),
+            "no installed Flatpak has the id {app:?} — `flatpak list` shows them"
+        );
+    }
+    scan.packages
+        .extend(installed.into_iter().filter(|p| apps.contains(&p.name)));
+    for source in &mut scan.sources {
+        if source.id == SourceId::flatpak() {
+            source.last_scanned = Some(scan.scanned_at);
+        }
+    }
+    Ok(())
+}
+
+/// `paclens rebuild`: build installed AUR packages again (#35).
+pub fn rebuild(config: &Config, names: &[String], stdin_is_tty: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        stdin_is_tty,
+        "rebuild needs a terminal for the helper's prompts"
+    );
+    let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
+    let foreign = crate::providers::aur::foreign_names(&runner)?;
+    if let Some(name) = names.iter().find(|n| !foreign.contains(*n)) {
+        anyhow::bail!("{name:?} is not an installed AUR package — `pacman -Qm` lists them");
+    }
+    let helper = crate::providers::aur::detect(&config.general.aur_helper)
+        .helper()
+        .ok_or_else(|| anyhow::anyhow!("no AUR helper found (paru, yay or pikaur)"))?;
+    let plan = planner::plan_rebuild(helper, names);
+    let tool = executor::sudo::detect(config);
+    let lock = scanner::probe_db_lock();
+    if let Some(why) = lock.blocks(&plan).then(|| lock.explain(tool)).flatten() {
+        anyhow::bail!("nothing ran: {why}");
+    }
+    let mut log = UpdateLog::open_default()?;
+    let report = executor::execute(&plan, &executor::InteractiveRunner, &mut log, tool);
+    outcome(&report, &config.update.for_removal())
+}
+
+/// Update what needs no password and asks nothing, for the timer (#88).
+/// `None` when nothing of that kind is pending.
+pub fn unattended(
+    config: &Config,
+    scan: &ScanResult,
+    filter: &crate::cli::filter::SourceFilter,
+) -> anyhow::Result<Option<ExecutionReport>> {
+    let tool = executor::sudo::detect(config);
+    let mut plan = unattended_plan(scan, filter, tool);
+    plan.steps.retain(|s| !s.targets.is_empty());
+    if plan.is_empty() {
+        return Ok(None);
+    }
+    // Your own commands around an update stay around this one: a snapshot
+    // that cannot be taken here stops it.
+    let plan = planner::with_hooks(plan, &config.update, tool);
+    let mut log = UpdateLog::open_default()?;
+    Ok(Some(executor::execute(
+        &plan,
+        &executor::InteractiveRunner,
+        &mut log,
+        tool,
+    )))
+}
+
+/// The steps that can run with nobody there: the same test `--parallel` uses.
+pub fn unattended_plan(
+    scan: &ScanResult,
+    filter: &crate::cli::filter::SourceFilter,
+    tool: Option<&str>,
+) -> ActionPlan {
+    let mut plan = planner::plan_full_upgrade(scan, |id| filter.allows(id));
+    plan.steps
+        .retain(|step| executor::runs_in_background(step, tool));
+    plan
 }
 
 /// The warning, and the yes it needs (design §4); `auto_answer` in the config
@@ -134,7 +248,7 @@ fn execute_flow(
     // A second password prompt would strand a hands-free run.
     update.sudo_loop |= auto.is_some();
     let sudo_loop = update.loop_interval();
-    let tool = executor::sudo::detect();
+    let tool = executor::sudo::detect(config);
 
     // A warm timestamp only once there is one to keep warm (#24).
     let primed = prime_privilege(plan, tool);
@@ -171,7 +285,10 @@ fn execute_flow(
 
 /// The run's exit: an ignored source's failure is in the report, never in the
 /// exit code (#23).
-fn outcome(report: &ExecutionReport, update: &crate::config::schema::Update) -> anyhow::Result<()> {
+pub(super) fn outcome(
+    report: &ExecutionReport,
+    update: &crate::config::schema::Update,
+) -> anyhow::Result<()> {
     let mut errors = Vec::new();
     let failed = report
         .steps
@@ -478,6 +595,8 @@ mod tests {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         }
     }

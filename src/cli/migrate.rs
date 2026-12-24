@@ -60,13 +60,14 @@ pub fn run(
     if !execute {
         return Ok(());
     }
-    execute_flow(&report, candidate, stdin_is_tty, styles)
+    execute_flow(config, &report, candidate, stdin_is_tty, styles)
 }
 
 /// The execution half: plan → confirm → copy → rollback block → offer
 /// the source removal in-flow (user decision 2026-07-14). P4 intact — the
 /// exact commands print before anything runs.
 fn execute_flow(
+    config: &Config,
     report: &MigrationReport,
     candidate: &OverlapCandidate,
     stdin_is_tty: bool,
@@ -120,7 +121,7 @@ fn execute_flow(
     let Some(removal) = planner::plan_removal(report, candidate) else {
         return Ok(());
     };
-    let tool = executor::sudo::detect();
+    let tool = executor::sudo::detect(config);
     let removal_cmd = executor::effective_command(&removal.steps[0], tool).join(" ");
     println!(
         "\n{}",

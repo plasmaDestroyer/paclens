@@ -2614,6 +2614,53 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | The timer has a command, and may update (#88)
+           | `paclens timer on` writes the user units #32 left to copy by
+           | hand, with your PATH and this binary's path in them. It never
+           | touches a unit it did not write. Still no daemon.
+           | `--update` installs on a tick only what `parallel` already runs
+           | beside pacman: steps that need no password and ask nothing,
+           | from sources with something pending. Turning it on prints those
+           | commands, and that is the yes §2 asks for. pacman and the AUR
+           | stay out: nobody is there to answer, and `--noconfirm` is ruled
+           | out (§3). `pre_commands` still run first and still stop it.
+           | A pacman hook was the other way asked for. It runs as root in
+           | the middle of a transaction, so a build or a Flatpak pull there
+           | would run as the wrong user and hold pacman up.
+2026-12-24 | `update` takes sources and packages, and `--raw` (#88)
+           | `update uv:ruff cargo` names a source or packages in one. Not
+           | for pacman or AUR packages: one ahead of the rest is a partial
+           | upgrade (§3). go updates as a whole. A name starting with `-`
+           | is refused, or it would be an option of the tool.
+           | `--raw` drops the view, the `sudo -v` first and the report. It
+           | keeps the hooks, the log and the hold on the AUR helper after a
+           | failed pacman (#85): those are not decoration.
+2026-12-24 | Rebuild an AUR package (#35)
+           | `b` twice in the package list, or `paclens rebuild`. The first
+           | press shows the command and any other key forgets it, since a
+           | list is where keys get pressed by reflex. This adds a second key
+           | that runs something, beside the dashboard's `u` (2026-09-08):
+           | it is one package, never an upgrade. Finding out which packages
+           | need it is not built.
+2026-12-24 | Keep-counts and the privilege tool are yours (#36)
+           | The figure is measured for the command next to it, and the scan
+           | stores both. With fewer kept of uninstalled packages there are
+           | two prunes whose dry runs overlap, so the overlap is measured
+           | and taken off. Defaults do not change: three of everything.
+           | `sudo-rs` and `run0` run only when named, and only sudo is
+           | primed. The AUR helper keeps its own setting.
+2026-12-24 | Orphans that were only needed to build (#34)
+           | Read from the `.SRCINFO` paru and yay keep, so no network. The
+           | label says what an orphan was for; it does not make it safer to
+           | remove. A cleaned clone means no label. pikaur is left out until
+           | its layout is checked.
+2026-12-24 | AUR comments are a link (#33)
+           | They have no API, and a scraped page breaks without warning.
+2026-12-24 | `checking ~2s` (#62)
+           | The time the last check took, shown until this one takes longer.
+           | Text, not a bar: a bar in a 13-column cell adds nothing, and one
+           | that reaches its end while work goes on is ruled out (§3).
+           | A failed check's time is not kept.
 2026-12-24 | A row says what its lane is doing (#61)
            | The dashboard's status cell reads `read 812/1713`, `checking` or
            | `sizes 8/13` while a source is out. Only two things have a real

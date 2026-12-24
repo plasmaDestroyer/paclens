@@ -333,7 +333,11 @@ pub struct App {
     /// animates against.
     scan_started: Option<std::time::Instant>,
     /// What each source still out is doing.
-    phases: std::collections::HashMap<SourceId, crate::scanner::Phase>,
+    phases: std::collections::HashMap<SourceId, (crate::scanner::Phase, std::time::Instant)>,
+    /// The rebuild `b` showed and a second `b` runs (#35).
+    pub rebuild_armed: Option<ActionPlan>,
+    /// How long each check took last time, in ms (#62).
+    usual: std::collections::BTreeMap<String, u64>,
     /// Package list: which source's packages are shown.
     pkg_source: Option<SourceId>,
     /// Package list: cursor over `visible_packages()`.
@@ -382,6 +386,9 @@ pub struct App {
     /// Orphan candidates in the current scan (dashboard count + cleanup
     /// screen list). Names only; sizes come off the packages.
     orphans: Vec<String>,
+    /// The orphans that were only needed to build AUR packages, and which
+    /// (#34). They come last in `orphans`.
+    build_only: std::collections::BTreeMap<String, Vec<String>>,
     /// Cleanup screen: cursor over `orphans`.
     cleanup_cursor: usize,
     pub(super) finding: usize,
@@ -432,6 +439,8 @@ pub enum ExecKind {
     Update,
     Migrate,
     Removal,
+    /// One AUR package rebuilt from the package list (#35).
+    Rebuild,
 }
 
 /// Which field a filter query hit. Ordered best-first: the derived `Ord` is
@@ -516,8 +525,9 @@ impl App {
         let enabled = default_toggles(&scan);
         let auto = opts.update.auto_answer;
         let graph = DepGraph::build(&scan);
-        let orphans = graph.orphans_ignoring(&scan, &opts.orphan_ignore);
+        let (orphans, build_only) = orphans_of(&graph, &scan, &opts.orphan_ignore);
         let overlaps = derive_overlaps(&scan, &opts);
+        let usual = scan.check_ms.clone();
         App {
             scan,
             graph,
@@ -533,6 +543,9 @@ impl App {
             carried: std::collections::HashSet::new(),
             scan_started: None,
             phases: Default::default(),
+            usual,
+            rebuild_armed: None,
+            build_only,
             pkg_source: None,
             pkg_cursor: 0,
             why_scroll: None,
@@ -711,6 +724,7 @@ impl App {
             }
             false
         });
+        self.usual.extend(scan.check_ms.clone());
         self.apply_scan(scan);
     }
 
@@ -718,7 +732,7 @@ impl App {
         self.why_scroll = None;
         self.history.take();
         self.graph = DepGraph::build(&scan);
-        self.orphans = self.graph.orphans_ignoring(&scan, &self.opts.orphan_ignore);
+        (self.orphans, self.build_only) = orphans_of(&self.graph, &scan, &self.opts.orphan_ignore);
         self.cleanup_cursor = self
             .cleanup_cursor
             .min(self.orphans.len().saturating_sub(1));
@@ -827,14 +841,18 @@ impl App {
     }
 
     pub fn set_phase(&mut self, id: SourceId, phase: crate::scanner::Phase) {
-        self.phases.insert(id, phase);
+        self.phases.insert(id, (phase, std::time::Instant::now()));
     }
 
     /// What a source still out is doing, in at most `width` columns. A number
     /// that does not fit is left out, never cut short.
     pub fn phase_label(&self, id: &SourceId, width: usize) -> String {
         use crate::scanner::Phase;
-        let label = match self.phases.get(id) {
+        let (phase, since) = match self.phases.get(id) {
+            Some((phase, at)) => (Some(phase), at.elapsed()),
+            None => (None, Default::default()),
+        };
+        let label = match phase {
             Some(Phase::Reading(n)) => {
                 // `pacman -Qi` lists the AUR's packages too. The last scan's
                 // count is only a guide, so it goes once it is passed.
@@ -850,7 +868,14 @@ impl App {
                     format!("read {n}")
                 }
             }
-            Some(Phase::Checking) => "checking".into(),
+            // About how long it took last time, until it takes longer than
+            // that: an estimate nobody is still inside says nothing (#62).
+            Some(Phase::Checking) => match self.usual.get(id.as_str()) {
+                Some(ms) if since.as_millis() < u128::from(*ms) => {
+                    format!("checking ~{}s", ms.div_ceil(1000))
+                }
+                _ => "checking".into(),
+            },
             Some(Phase::Measuring(done, all)) => format!("sizes {done}/{all}"),
             None => "scanning".into(),
         };
@@ -1161,7 +1186,14 @@ impl App {
                 .pacman_cache_reclaimable_bytes
                 .map(crate::format::human_bytes)
                 .unwrap_or_else(|| "unknown".into());
-            self.storage.push(StorageRow{bytes:Some(bytes),label:format!("pacman cache ({reclaim} reclaimable)"),detail:format!("/var/cache/pacman/pkg - {reclaim} reclaimable with paccache -rk3. See cleanup (c).")});
+            self.storage.push(StorageRow {
+                bytes: Some(bytes),
+                label: format!("pacman cache ({reclaim} reclaimable)"),
+                detail: format!(
+                    "/var/cache/pacman/pkg - {reclaim} reclaimable with {}. See cleanup (c).",
+                    cache.paccache
+                ),
+            });
         }
         if let Some(bytes) = cache.aur_cache_bytes {
             self.storage.push(StorageRow {
@@ -1220,8 +1252,9 @@ impl App {
             && n > 0
         {
             items.push(format!(
-                "Cache: {} reclaimable with paccache -rk3",
-                crate::format::human_bytes(n)
+                "Cache: {} reclaimable with {}",
+                crate::format::human_bytes(n),
+                self.scan.cache_sizes.paccache
             ));
         }
         items
@@ -1262,6 +1295,11 @@ impl App {
             .min(self.orphans.len().saturating_sub(1));
         self.cleanup_why = false;
         self.screen = Screen::Cleanup;
+    }
+    /// The AUR packages that needed `orphan` to be built, if that is all it
+    /// was for.
+    pub fn built(&self, orphan: &str) -> Option<&[String]> {
+        self.build_only.get(orphan).map(Vec::as_slice)
     }
     pub fn cleanup_orphans(&self) -> &[String] {
         &self.orphans
@@ -2166,6 +2204,22 @@ impl App {
         }
     }
 
+    /// The plan `b` runs: the selected AUR package, built again (#35).
+    pub fn rebuild_plan(&self) -> Option<ActionPlan> {
+        let p = self.selected_package()?;
+        let helper = self.scan.aur_helper.helper()?;
+        (p.source_id == SourceId::aur())
+            .then(|| crate::planner::plan_rebuild(helper, std::slice::from_ref(&p.name)))
+    }
+
+    pub fn finish_rebuild(&mut self, report: &ExecutionReport) {
+        self.flash = Some(if report.failed() > 0 {
+            "rebuild FAILED (L for the log)".to_string()
+        } else {
+            "rebuilt".to_string()
+        });
+    }
+
     pub fn selected_package(&self) -> Option<&Package> {
         self.visible_packages().get(self.pkg_cursor).copied()
     }
@@ -2316,6 +2370,18 @@ fn scrolloff(offset: usize, cursor: usize, len: usize, viewport: usize) -> usize
     offset.clamp(min, max).min(len - viewport)
 }
 
+/// The orphans, the build-only ones last, and what those were built for.
+fn orphans_of(
+    graph: &DepGraph,
+    scan: &ScanResult,
+    ignore: &[String],
+) -> (Vec<String>, std::collections::BTreeMap<String, Vec<String>>) {
+    let mut orphans = graph.orphans_ignoring(scan, ignore);
+    let build_only = DepGraph::build_only(scan, &orphans);
+    orphans.sort_by_key(|name| build_only.contains_key(name));
+    (orphans, build_only)
+}
+
 /// Detected overlaps at or above the configured confidence floor.
 fn derive_overlaps(scan: &ScanResult, opts: &AppOptions) -> Vec<OverlapCandidate> {
     analyzer::detect_overlaps(scan, &opts.overlap_ignore, &opts.extra_mappings)
@@ -2424,7 +2490,10 @@ mod tests {
             aur_only: Default::default(),
             services_checked: false,
             pacfiles_checked: false,
-            cache_sizes: CacheSizes::default(),
+            cache_sizes: CacheSizes {
+                paccache: "paccache -rk3".into(),
+                ..CacheSizes::default()
+            },
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),
             aur_helper: crate::providers::aur::HelperChoice::Detected(
@@ -2437,6 +2506,8 @@ mod tests {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         }
     }

@@ -33,6 +33,9 @@ pub struct General {
     /// paclens would keep using the yay it wrote down months ago, for no
     /// reason visible from the outside.
     pub aur_helper: String,
+    /// The tool privileged steps run under. Empty means the first of
+    /// [`CANDIDATES`](crate::executor::sudo::CANDIDATES) on `PATH`.
+    pub privilege_command: String,
     pub notifications: Notifications,
     pub log_keep_count: u32,
     pub log_level: String,
@@ -129,7 +132,7 @@ impl Update {
         }
     }
 
-    /// The settings a removal session runs with: the sudo loop, never the
+    /// The settings a removal or a rebuild runs with: the sudo loop, never the
     /// ignore list — a failed removal is a failed removal (#23) — and one
     /// step at a time.
     pub fn for_removal(&self) -> Self {
@@ -206,6 +209,11 @@ pub struct Cleanup {
     /// The diff program the review command suggests. Empty follows
     /// `pacdiff`'s own order: `$DIFFPROG`, then `vimdiff`.
     pub diff_prog: String,
+    /// Cached versions `paccache` keeps of each package (#36).
+    pub keep_old_packages: u32,
+    /// The same for packages no longer installed. More than
+    /// `keep_old_packages` has no effect: that prune covers them too.
+    pub keep_uninstalled_packages: u32,
 }
 
 impl Default for Cleanup {
@@ -215,6 +223,8 @@ impl Default for Cleanup {
             orphan_ignore: Vec::new(),
             config_dirs: vec!["/etc".to_string()],
             diff_prog: String::new(),
+            keep_old_packages: 3,
+            keep_uninstalled_packages: 3,
         }
     }
 }
@@ -224,6 +234,7 @@ impl Default for General {
         Self {
             cache_ttl: 3600,
             aur_helper: String::new(),
+            privilege_command: String::new(),
             notifications: Notifications::Never,
             log_keep_count: 10,
             log_level: "info".to_string(),
@@ -450,6 +461,13 @@ impl Config {
                 self.general.log_level
             ));
         }
+        let tool = self.general.privilege_command.trim();
+        if !tool.is_empty() && !crate::executor::sudo::KNOWN.contains(&tool) {
+            warnings.push(format!(
+                "general.privilege_command: invalid value {tool:?}, using the first of {} found",
+                crate::executor::sudo::CANDIDATES.join(", ")
+            ));
+        }
         if ColorTheme::parse(&self.general.color_theme).is_none() {
             warnings.push(format!(
                 "general.color_theme: invalid value {:?}, using default \"dark\"",
@@ -504,6 +522,19 @@ mod tests {
             color_theme: theme.to_string(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_unknown_privilege_command_is_warned_about() {
+        let warned = |tool: &str| {
+            let mut c = Config::default();
+            c.general.privilege_command = tool.into();
+            c.validation_warnings()
+                .iter()
+                .any(|w| w.contains("privilege_command"))
+        };
+        assert!(warned("please"));
+        assert!(!warned("") && !warned("run0") && !warned("sudo-rs"));
     }
 
     #[test]

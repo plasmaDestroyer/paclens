@@ -41,7 +41,7 @@ use super::{Package, PendingUpdate, Source};
 /// v23: preserve named Flatpak installations.
 /// v24: separate inventory and ownership failures from update failures.
 /// v25: size estimates and filesystem samples for listed pacman upgrades.
-pub const SCHEMA_VERSION: u32 = 25;
+pub const SCHEMA_VERSION: u32 = 26;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeEstimate {
@@ -209,6 +209,13 @@ pub struct ScanResult {
     /// Missing inventory or ownership evidence, independent of update health.
     #[serde(default)]
     pub overlap_failures: std::collections::HashSet<super::SourceId>,
+    /// What each installed AUR package needed only to be built (#34).
+    #[serde(default)]
+    pub build_deps: std::collections::BTreeMap<String, Vec<String>>,
+    /// How long each source's update check took, in ms, for the next scan's
+    /// estimate (#62).
+    #[serde(default)]
+    pub check_ms: std::collections::BTreeMap<String, u64>,
     /// Commands installed more than once, across sources (#18).
     #[serde(default)]
     pub shadows: Vec<crate::analyzer::shadows::Shadow>,
@@ -429,6 +436,8 @@ impl ScanResult {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         }
     }
@@ -438,7 +447,11 @@ impl ScanResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheSizes {
     pub pacman_cache_bytes: Option<u64>,
-    /// What `paccache -rk3` would actually free (its dry run) — the honest
+    /// The `paccache` command the configured keep-counts ask for (#36). Kept
+    /// with the figure measured for it, so the two always match.
+    #[serde(default)]
+    pub paccache: String,
+    /// What [`paccache`](Self::paccache) would actually free (its dry run) — the honest
     /// number next to the total, which is mostly current-version tarballs
     /// (design §3, 2026-07-14). `None` = no paccache.
     #[serde(default)]

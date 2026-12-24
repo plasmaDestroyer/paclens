@@ -61,6 +61,8 @@ pub fn run(
 struct CleanupLists<'a> {
     #[serde(serialize_with = "serialize_orphans")]
     orphans: Vec<(String, Option<u64>)>,
+    /// Orphans only needed to build AUR packages, and which (#34).
+    build_only: std::collections::BTreeMap<String, Vec<String>>,
     unused: Vec<&'a crate::model::Package>,
     largest: Vec<&'a crate::model::Package>,
 }
@@ -108,6 +110,7 @@ fn cleanup_lists<'a>(
             .cmp(&a.size_bytes)
             .then_with(|| a.name.cmp(&b.name))
     });
+    let names: Vec<String> = orphans.iter().map(|(n, _)| n.clone()).collect();
     // Installed size is a package's own files, and no two packages own the
     // same file, so these figures do not overlap (design §3).
     let mut largest: Vec<&crate::model::Package> = scan
@@ -118,6 +121,7 @@ fn cleanup_lists<'a>(
     largest.sort_by_key(|p| std::cmp::Reverse(p.size_bytes));
     CleanupLists {
         orphans,
+        build_only: DepGraph::build_only(scan, &names),
         unused,
         largest,
     }
@@ -185,6 +189,7 @@ fn render_cleanup_with(
     let diff = pacfiles::diff_program(diff_prog, std::env::var("DIFFPROG").ok().as_deref());
     let CleanupLists {
         orphans,
+        build_only,
         unused,
         largest,
     } = cleanup_lists(scan, graph, orphan_ignore);
@@ -208,6 +213,7 @@ fn render_cleanup_with(
                 cache: sizes,
                 helper: scan.aur_helper.helper(),
                 orphans: (orphans.len(), orphan_bytes),
+                build_only: build_only.len(),
                 unused: (unused.len(), unused_bytes),
                 pacfiles: pacfiles.len(),
                 stale: &stale,
@@ -231,7 +237,7 @@ fn render_cleanup_with(
     // nothing carries no command.
     if sizes.pacman_cache_reclaimable_bytes.is_some_and(|b| b > 0) {
         findings += 1;
-        command(&mut out, "paccache -rk3".to_string());
+        command(&mut out, sizes.paccache.clone());
     }
     // Named for the helper in use, not paru. No helper, no figure.
     if let (Some(b), Some(helper)) = (sizes.aur_cache_bytes, scan.aur_helper.helper()) {
@@ -255,16 +261,32 @@ fn render_cleanup_with(
                 human_bytes(orphan_bytes)
             ),
         );
-        let mut names: Vec<String> = orphans
+        let sized = |(n, b): &(String, Option<u64>)| match b {
+            Some(b) => format!("{n} {}", s.dim(&human_bytes(*b))),
+            None => n.clone(),
+        };
+        let (built, other): (Vec<_>, Vec<_>) = orphans
             .iter()
-            .take(limit)
-            .map(|(n, b)| match b {
-                Some(b) => format!("{n} {}", s.dim(&human_bytes(*b))),
-                None => n.clone(),
-            })
-            .collect();
-        names.extend(more(orphans.len()));
-        detail(&mut out, names.join(", "));
+            .partition(|(n, _)| build_only.contains_key(n));
+        if !other.is_empty() {
+            let names: Vec<String> = other.into_iter().map(sized).collect();
+            detail(&mut out, names.join(", "));
+        }
+        // What an AUR build left behind: nothing at runtime needs it (#34).
+        for orphan in built {
+            let users = build_only
+                .get(&orphan.0)
+                .map(|v| v.join(", "))
+                .unwrap_or_default();
+            detail(
+                &mut out,
+                format!(
+                    "{} {}",
+                    sized(orphan),
+                    s.dim(&format!("{} only to build {users}", s.bullet()))
+                ),
+            );
+        }
         // Per item, never batched (design §3): read why, then remove one.
         command(&mut out, "paclens why <name>".to_string());
     }
@@ -422,6 +444,8 @@ struct CompactInput<'a> {
     cache: &'a crate::model::CacheSizes,
     helper: Option<crate::providers::aur::AurHelper>,
     orphans: (usize, u64),
+    /// How many of those were only needed to build AUR packages (#34).
+    build_only: usize,
     unused: (usize, u64),
     pacfiles: usize,
     stale: &'a [crate::analyzer::StaleUnit],
@@ -433,14 +457,23 @@ struct CompactInput<'a> {
 /// that acts on it. Clean findings are left out; `--all` lists everything.
 fn compact_report(c: CompactInput, s: &Styles) -> String {
     let mut rows: Vec<(String, String, String)> = Vec::new();
-    if let Some(b) = c.cache.pacman_cache_bytes {
-        let (value, cmd) = match c.cache.pacman_cache_reclaimable_bytes {
-            Some(r) if r > 0 => (
-                format!("{} {} {} free", human_bytes(b), s.bullet(), human_bytes(r)),
-                "paccache -rk3".to_string(),
+    // The total can be unreadable (pacman's leftover download folders belong
+    // to its sandbox user) while what can be freed is known.
+    let total = c.cache.pacman_cache_bytes.map(human_bytes);
+    let row = match (total, c.cache.pacman_cache_reclaimable_bytes) {
+        (total, Some(r)) if r > 0 => Some((
+            format!(
+                "{} {} {} free",
+                total.as_deref().unwrap_or("size unknown"),
+                s.bullet(),
+                human_bytes(r)
             ),
-            _ => (human_bytes(b), String::new()),
-        };
+            c.cache.paccache.clone(),
+        )),
+        (Some(total), _) => Some((total, String::new())),
+        (None, _) => None,
+    };
+    if let Some((value, cmd)) = row {
         rows.push(("pacman cache".into(), value, cmd));
     }
     if let (Some(b), Some(h)) = (c.cache.aur_cache_bytes, c.helper) {
@@ -458,7 +491,10 @@ fn compact_report(c: CompactInput, s: &Styles) -> String {
                 c.orphans.0,
                 s.bullet(),
                 human_bytes(c.orphans.1)
-            ),
+            ) + &match c.build_only {
+                0 => String::new(),
+                n => format!(" {} {n} build-only", s.bullet()),
+            },
             "paclens why <name>".into(),
         ));
     }
@@ -613,6 +649,8 @@ mod tests {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         }
     }
@@ -758,6 +796,7 @@ mod tests {
             CacheSizes {
                 pacman_cache_bytes: Some(11000),
                 pacman_cache_reclaimable_bytes: Some(0),
+                paccache: "paccache -rk3".into(),
                 ..Default::default()
             },
         );
@@ -804,6 +843,7 @@ mod tests {
             CacheSizes {
                 pacman_cache_bytes: Some(11_000_000_000),
                 pacman_cache_reclaimable_bytes: Some(0),
+                paccache: "paccache -rk3".into(),
                 ..Default::default()
             },
         );
@@ -1032,6 +1072,7 @@ mod tests {
             CacheSizes {
                 pacman_cache_bytes: Some(1000),
                 pacman_cache_reclaimable_bytes: Some(500),
+                paccache: "paccache -rk3".into(),
                 ..Default::default()
             },
         );
@@ -1046,12 +1087,28 @@ mod tests {
     /// `--no-color` output carries no ANSI escapes at all — it is what gets
     /// piped into a file or another program.
     #[test]
+    fn an_unreadable_cache_total_does_not_hide_what_can_be_freed() {
+        let s = scan(
+            Vec::new(),
+            CacheSizes {
+                pacman_cache_reclaimable_bytes: Some(500),
+                paccache: "paccache -rk1 && paccache -ruk0".into(),
+                ..CacheSizes::default()
+            },
+        );
+        let out = render_cleanup_with(&s, &DepGraph::build(&s), &ascii(), "", &[], false);
+        assert!(out.contains("size unknown - 500 B free"), "{out}");
+        assert!(out.contains("paccache -rk1 && paccache -ruk0"), "{out}");
+    }
+
+    #[test]
     fn the_default_report_is_one_line_per_finding_with_its_command() {
         let mut scan = scan(
             Vec::new(),
             CacheSizes {
                 pacman_cache_bytes: Some(1000),
                 pacman_cache_reclaimable_bytes: Some(500),
+                paccache: "paccache -rk3".into(),
                 ..CacheSizes::default()
             },
         );
@@ -1118,6 +1175,7 @@ mod tests {
             CacheSizes {
                 pacman_cache_bytes: Some(1000),
                 pacman_cache_reclaimable_bytes: Some(500),
+                paccache: "paccache -rk3".into(),
                 aur_cache_bytes: Some(50),
             },
         );

@@ -38,18 +38,58 @@ fn notification(scan: &ScanResult, mode: Notifications) -> Option<String> {
     Some(format!("Updates found: {total}{suffix}"))
 }
 
-pub fn background(config: &Config) -> anyhow::Result<()> {
-    let scan = scanner::scan_and_store(
-        &SystemCommandRunner::new(config.scan.provider_timeout_secs),
-        config,
-    )?;
-    if let Some(body) = notification(&scan, config.general.notifications) {
+/// One timer tick. `update` also installs what needs no password and asks
+/// nothing, from the sources it allows (#88).
+pub fn background(config: &Config, update: Option<&SourceFilter>) -> anyhow::Result<()> {
+    let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
+    let mut scan = scanner::scan_and_store(&runner, config)?;
+    let mut report = None;
+    if let Some(filter) = update {
+        let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
+        filter.check(&known)?;
+        report = super::update::unattended(config, &scan, filter)?;
+        if report.is_some() {
+            scan = scanner::scan_and_store(&runner, config)?;
+        }
+    }
+    let body = match (&report, config.general.notifications) {
+        (_, Notifications::Never) => None,
+        (Some(report), mode) => Some(updated_line(report, notification(&scan, mode))),
+        (None, mode) => notification(&scan, mode),
+    };
+    if let Some(body) = body {
         let result = std::process::Command::new("notify-send")
             .args(["paclens", &body])
             .status()?;
         anyhow::ensure!(result.success(), "notify-send failed: {result}");
     }
-    Ok(())
+    match report {
+        Some(report) => super::update::outcome(&report, &config.update),
+        None => Ok(()),
+    }
+}
+
+/// What an unattended update did, then what is still waiting.
+fn updated_line(report: &crate::executor::ExecutionReport, waiting: Option<String>) -> String {
+    use crate::executor::StepStatus;
+    let labels = |want: fn(&StepStatus) -> bool| {
+        let named = report.steps.iter().filter(|s| want(&s.status));
+        named
+            .map(|s| s.label.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let done = labels(|s| *s == StepStatus::Succeeded);
+    let failed = labels(|s| matches!(s, StepStatus::Failed { .. }));
+    let mut lines = Vec::new();
+    if !done.is_empty() {
+        lines.push(format!("Updated: {done}"));
+    }
+    if !failed.is_empty() {
+        lines.push(format!("Failed: {failed}"));
+    }
+    lines.extend(waiting);
+    lines.join("\n")
 }
 
 pub fn run(
@@ -71,7 +111,7 @@ pub fn run(
     .and_then(|log| crate::analyzer::news::last_upgrade(&crate::analyzer::history::parse(&log)));
     // Live, not from the scan: a lock outlives no cache (#5).
     let lock = scanner::probe_db_lock();
-    let tool = crate::executor::sudo::detect();
+    let tool = crate::executor::sudo::detect(config);
     if format == OutputFormat::Json {
         print!("{}", render_json(&scan, since, &lock)?);
         return Ok(());
@@ -562,6 +602,8 @@ mod tests {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         }
     }

@@ -2,6 +2,8 @@
 //! version of the dashboard's `space` toggles — it narrows what a command
 //! looks at, never what a source's own step does (pacman is still `-Syu`).
 
+use std::collections::BTreeMap;
+
 use crate::model::{ScanResult, SourceId};
 
 #[derive(Debug, Clone, Default, clap::Args)]
@@ -20,7 +22,56 @@ pub struct SourceFilter {
     pub disable: Vec<String>,
 }
 
+/// The packages named in each source.
+pub type Picks = BTreeMap<SourceId, Vec<String>>;
+
+/// `paclens update` targets: `flatpak`, or `uv:ruff,black` for packages.
+/// Returns the sources named and the packages picked in them.
+pub fn parse_targets(targets: &[String]) -> anyhow::Result<(Vec<String>, Picks)> {
+    let mut only: Vec<String> = Vec::new();
+    let mut picks = Picks::new();
+    let mut whole: Vec<&str> = Vec::new();
+    for target in targets {
+        let (source, names) = match target.split_once(':') {
+            Some((source, names)) => (source, Some(names)),
+            None => (target.as_str(), None),
+        };
+        if !only.iter().any(|s| s == source) {
+            only.push(source.to_string());
+        }
+        let Some(names) = names else {
+            whole.push(source);
+            continue;
+        };
+        for name in names.split(',') {
+            // It becomes an argument of the tool: never an option to it.
+            anyhow::ensure!(
+                !name.is_empty() && !name.starts_with('-'),
+                "{target:?}: expected SOURCE:PACKAGE,PACKAGE"
+            );
+            picks
+                .entry(SourceId(source.to_string()))
+                .or_default()
+                .push(name.to_string());
+        }
+    }
+    // `uv uv:ruff` asks for all of uv.
+    picks.retain(|id, _| !whole.contains(&id.as_str()));
+    Ok((only, picks))
+}
+
 impl SourceFilter {
+    /// The flags that say the same again, for a command written elsewhere.
+    pub fn to_args(&self) -> Vec<String> {
+        let flag = |name: &str, ids: &[String]| match ids {
+            [] => Vec::new(),
+            ids => vec![name.to_string(), ids.join(",")],
+        };
+        let mut args = flag("--only", &self.only);
+        args.extend(flag("--disable", &self.disable));
+        args
+    }
+
     pub fn allows(&self, id: &SourceId) -> bool {
         if self.only.is_empty() {
             !self.disable.iter().any(|d| d == id.as_str())
@@ -75,6 +126,32 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn targets_name_sources_and_packages() {
+        let (only, picks) = parse_targets(&ids(&["cargo", "uv:ruff,black", "uv:hf"])).unwrap();
+        assert_eq!(only, ["cargo", "uv"]);
+        assert_eq!(picks[&SourceId::uv()], ["ruff", "black", "hf"]);
+        assert_eq!(picks.len(), 1);
+        // All of a source, asked for beside one package of it, is all of it.
+        for order in [["uv", "uv:ruff"], ["uv:ruff", "uv"]] {
+            let (only, picks) = parse_targets(&ids(&order)).unwrap();
+            assert_eq!((only.len(), picks.len()), (1, 0));
+        }
+        for bad in ["uv:", "uv:ruff,", "uv:--all", "cargo:-a"] {
+            assert!(parse_targets(&ids(&[bad])).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn to_args_says_the_same_filter_again() {
+        let filter = SourceFilter {
+            only: ids(&["uv", "cargo"]),
+            disable: Vec::new(),
+        };
+        assert_eq!(filter.to_args(), ["--only", "uv,cargo"]);
+        assert!(SourceFilter::default().to_args().is_empty());
     }
 
     #[test]

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// Ids are flat on purpose. `flatpak-user` and `flatpak-system` used to exist,
 /// and seven production sites asked about them by prefix — which is how a
 /// source's behaviour came to be read out of its name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SourceId(pub String);
 
 impl SourceId {

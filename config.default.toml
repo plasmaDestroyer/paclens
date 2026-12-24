@@ -28,6 +28,13 @@ log_level = "info"
 # (~/.cache/<helper>) and which clean command it suggests.
 aur_helper = ""
 
+# The tool that runs commands needing root: "sudo", "sudo-rs", "doas", "run0"
+# or "pkexec". Empty uses the first of sudo, doas, pkexec it finds. One that is
+# not installed falls back to that search, with a warning. The AUR helper
+# elevates by itself and has its own setting for this.
+# One password for a whole run works with sudo only; the others may ask again.
+privilege_command = ""
+
 # Color theme: "dark", "light", "none"
 # "dark" and "light" are the same palette — it follows your terminal's colors.
 # "none" disables colors and uses ASCII box drawing, as do --no-color and a
@@ -174,6 +181,13 @@ config_dirs = ["/etc"]
 # copiable text, because merging a config is a decision, not a step.
 # Example: diff_prog = "meld"
 diff_prog = ""
+
+# How many versions of each package the suggested paccache command keeps, and
+# how many of a package you no longer have installed. The reclaimable figure is
+# measured for exactly these. Keep some: they are what a downgrade uses.
+# keep_uninstalled_packages above keep_old_packages has no effect.
+keep_old_packages = 3
+keep_uninstalled_packages = 3
 
 
 [update]

@@ -195,10 +195,37 @@ pub fn detect(configured: &str) -> HelperChoice {
     choose(configured, |h| super::binary_on_path(h.bin()))
 }
 
+/// The packages a `.SRCINFO` lists for building and checking only, and the
+/// installed package it belongs to. `None` when none of its packages is
+/// installed or it needs nothing extra. Version bounds are dropped.
+pub fn parse_build_deps(
+    srcinfo: &str,
+    installed: impl Fn(&str) -> bool,
+) -> Option<(String, Vec<String>)> {
+    let fields = || srcinfo.lines().filter_map(|l| l.trim().split_once(" = "));
+    let owner = fields().find(|(key, value)| *key == "pkgname" && installed(value))?;
+    let mut deps: Vec<String> = fields()
+        .filter(|(key, _)| key.starts_with("makedepends") || key.starts_with("checkdepends"))
+        .filter_map(|(_, value)| value.split(['<', '>', '=']).next())
+        .map(|name| name.trim().to_string())
+        .collect();
+    deps.sort();
+    deps.dedup();
+    (!deps.is_empty()).then(|| (owner.1.to_string(), deps))
+}
+
 /// Sync and upgrade repo and AUR packages even when the helper runs alone.
 /// The helper keeps its prompts in the terminal.
 pub fn update_command(helper: AurHelper) -> Vec<String> {
     vec![helper.bin().to_string(), "-Syu".to_string()]
+}
+
+/// Build installed packages again at the same version, for when a library
+/// they link against changed under them (#35). The three helpers share it.
+pub fn rebuild_command(helper: AurHelper, names: &[String]) -> Vec<String> {
+    let mut cmd = vec![helper.bin().into(), "-S".into(), "--rebuild".into()];
+    cmd.extend(names.iter().cloned());
+    cmd
 }
 
 /// Names of foreign (non-repo) packages, via `pacman -Qm`. Needs pacman, not

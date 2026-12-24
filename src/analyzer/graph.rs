@@ -303,6 +303,45 @@ impl DepGraph {
         out
     }
 
+    /// Which of `orphans` an installed AUR package needed only to be built,
+    /// and which packages those are (#34). An orphan has no live dependent, and
+    /// one that an installed package lists as optional is left out: that may be
+    /// what it is used for.
+    pub fn build_only(
+        scan: &ScanResult,
+        orphans: &[String],
+    ) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut out = std::collections::BTreeMap::new();
+        let optional: std::collections::HashSet<&str> = scan
+            .packages
+            .iter()
+            .flat_map(|p| &p.optional_deps)
+            .filter_map(|dep| dep.split([':', '<', '>', '=']).next())
+            .map(str::trim)
+            .collect();
+        for p in &scan.packages {
+            if !orphans.contains(&p.name) || optional.contains(p.name.as_str()) {
+                continue;
+            }
+            let gives = |dep: &String| {
+                *dep == p.name
+                    || p.provides
+                        .iter()
+                        .any(|v| v.split('=').next() == Some(dep.as_str()))
+            };
+            let built: Vec<String> = scan
+                .build_deps
+                .iter()
+                .filter(|(_, deps)| deps.iter().any(gives))
+                .map(|(aur, _)| aur.clone())
+                .collect();
+            if !built.is_empty() {
+                out.insert(p.name.clone(), built);
+            }
+        }
+        out
+    }
+
     /// The orphan candidates this user has not chosen to ignore.
     pub fn orphans_ignoring(&self, scan: &ScanResult, ignore: &[String]) -> Vec<String> {
         self.orphans(scan)
@@ -414,6 +453,8 @@ mod tests {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         }
     }
@@ -531,6 +572,38 @@ mod tests {
             g.orphans_ignoring(&s, &["leafdep".to_string()]),
             vec!["scripter"]
         );
+    }
+
+    #[test]
+    fn build_only_names_the_aur_packages_and_skips_live_dependencies() {
+        let mut s = scan();
+        // `readline` is a build dependency too, but bash runs on it.
+        s.build_deps.insert(
+            "some-git".into(),
+            vec!["leafdep".into(), "readline".into(), "absent".into()],
+        );
+        s.build_deps.insert("other".into(), vec!["leafdep".into()]);
+        let g = DepGraph::build(&s);
+        let orphans = g.orphans(&s);
+        let built = DepGraph::build_only(&s, &orphans);
+        assert_eq!(built.len(), 1, "{built:?}");
+        assert_eq!(built["leafdep"], ["other", "some-git"]);
+        // Optional for something installed: it may be there for that.
+        let mut wanted = s.clone();
+        for p in &mut wanted.packages {
+            if p.name == "bash" {
+                p.optional_deps = vec!["leafdep: extra features".into()];
+            }
+        }
+        assert!(DepGraph::build_only(&wanted, &orphans).is_empty());
+        // Matched by what it provides as well as by name.
+        for p in &mut s.packages {
+            if p.name == "leafdep" {
+                p.provides = vec!["virtual-tool=2".into()];
+            }
+        }
+        s.build_deps = [("x".to_string(), vec!["virtual-tool".to_string()])].into();
+        assert_eq!(DepGraph::build_only(&s, &orphans)["leafdep"], ["x"]);
     }
 
     #[test]

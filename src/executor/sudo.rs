@@ -9,6 +9,10 @@ use std::time::Duration;
 
 pub(crate) const CANDIDATES: [&str; 3] = ["sudo", "doas", "pkexec"];
 
+/// Every tool `general.privilege_command` may name (#36). The last two are
+/// never picked unasked.
+pub(crate) const KNOWN: [&str; 5] = ["sudo", "doas", "pkexec", "sudo-rs", "run0"];
+
 /// Will something in this plan ask for a password? Then one `sudo -v`
 /// before the first step answers it for the whole run (2026-09-21).
 ///
@@ -109,15 +113,24 @@ impl Drop for Keepalive {
     }
 }
 
-/// The first candidate that `available` accepts — the pure core, with the
-/// PATH probe injected for hermetic tests.
-pub fn pick(available: impl Fn(&str) -> bool) -> Option<&'static str> {
-    CANDIDATES.into_iter().find(|tool| available(tool))
+/// The configured tool if it is there, else the first candidate — the pure
+/// core, with the PATH probe injected for hermetic tests.
+pub fn pick(configured: &str, available: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let named = KNOWN.into_iter().find(|t| *t == configured.trim());
+    named
+        .into_iter()
+        .chain(CANDIDATES)
+        .find(|tool| available(tool))
 }
 
-/// Probe PATH for the first available privilege tool.
-pub fn detect() -> Option<&'static str> {
-    pick(crate::providers::binary_on_path)
+/// Probe PATH for the privilege tool to use.
+pub fn detect(config: &crate::config::Config) -> Option<&'static str> {
+    let configured = config.general.privilege_command.trim();
+    let tool = pick(configured, crate::providers::binary_on_path);
+    if !configured.is_empty() && tool != Some(configured) {
+        tracing::warn!(configured, using = ?tool, "configured privilege_command not found");
+    }
+    tool
 }
 
 #[cfg(test)]
@@ -126,10 +139,10 @@ mod tests {
 
     #[test]
     fn picks_in_spec_order() {
-        assert_eq!(pick(|_| true), Some("sudo"));
-        assert_eq!(pick(|t| t != "sudo"), Some("doas"));
-        assert_eq!(pick(|t| t == "pkexec"), Some("pkexec"));
-        assert_eq!(pick(|_| false), None);
+        assert_eq!(pick("", |_| true), Some("sudo"));
+        assert_eq!(pick("", |t| t != "sudo"), Some("doas"));
+        assert_eq!(pick("", |t| t == "pkexec"), Some("pkexec"));
+        assert_eq!(pick("", |_| false), None);
     }
 
     #[test]
@@ -177,9 +190,22 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_tool_wins_only_when_it_is_known_and_there() {
+        assert_eq!(pick("run0", |_| true), Some("run0"));
+        assert_eq!(pick(" doas ", |_| true), Some("doas"));
+        assert_eq!(pick("run0", |t| t != "run0"), Some("sudo"), "not installed");
+        assert_eq!(
+            pick("rm", |_| true),
+            Some("sudo"),
+            "never an unknown program"
+        );
+        assert_eq!(pick("", |t| t == "run0"), None, "run0 only when asked for");
+    }
+
+    #[test]
     fn detect_finds_a_tool_on_a_normal_system() {
         // Dev machines running this suite have at least one of the three;
         // the assertion is only that probing PATH does not panic.
-        let _ = detect();
+        let _ = detect(&crate::config::Config::default());
     }
 }

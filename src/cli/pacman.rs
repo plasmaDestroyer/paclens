@@ -50,7 +50,7 @@ pub fn run(
             opts: view_options(config, styles, false),
         },
         &mut UpdateLog::open_default()?,
-        executor::sudo::detect(),
+        executor::sudo::detect(config),
     );
     outcome(report.steps.first().map(|s| &s.status))
 }

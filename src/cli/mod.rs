@@ -10,6 +10,7 @@ mod overlaps;
 pub(crate) mod pacman;
 mod status;
 pub mod style;
+mod timer;
 pub(crate) mod transcript;
 mod update;
 mod why;
@@ -74,7 +75,19 @@ pub enum Command {
     /// Open the TUI (default when no subcommand is given).
     Ui,
     /// Refresh scan cache once and apply desktop notification preferences.
-    Background,
+    /// What the timer runs.
+    Background {
+        /// Also install updates that need no password and ask nothing.
+        #[arg(long)]
+        update: bool,
+        #[command(flatten)]
+        filter: SourceFilter,
+    },
+    /// Check, or update, on a schedule: a systemd user timer.
+    Timer {
+        #[command(subcommand)]
+        action: timer::TimerCommand,
+    },
     /// Print a dashboard summary to stdout.
     Status {
         /// One line for status bars: the cached update count. Exit 0 up to
@@ -90,6 +103,11 @@ pub enum Command {
     },
     /// Update all sources, or the ones --only / --disable pick.
     Update {
+        /// Only these: a source (`flatpak`), or packages in one
+        /// (`uv:ruff,black`). Not for pacman or AUR packages, which only
+        /// update together.
+        #[arg(value_name = "SOURCE[:PACKAGE,...]", conflicts_with_all = ["only", "disable"])]
+        targets: Vec<String>,
         /// Print the plan without executing anything.
         #[arg(long)]
         dry_run: bool,
@@ -103,9 +121,20 @@ pub enum Command {
         /// with yes, after a warning. Anything else still waits for you.
         #[arg(long)]
         auto: bool,
+        /// Just run every command in this terminal, one after another: no
+        /// live view, no password up front, no report.
+        #[arg(long, conflicts_with_all = ["dry_run", "parallel", "auto"])]
+        raw: bool,
         /// Set by `--auto` on the run it starts.
         #[arg(long, hide = true, value_name = "FILE")]
         auto_session: Option<std::path::PathBuf>,
+    },
+    /// Build installed AUR packages again at the same version, for when a
+    /// library they use changed under them.
+    Rebuild {
+        /// The packages to rebuild.
+        #[arg(required = true, value_name = "PACKAGE")]
+        packages: Vec<String>,
     },
     /// Explain why a package is installed and what removing it affects.
     Why {
@@ -233,7 +262,15 @@ pub fn run() -> ExitCode {
     // design §13 2026-12-21: only commands that change the system refuse to
     // run without a log; everything else carries on with a warning.
     if let Err(err) = logging::init(&config, cli.debug) {
-        if matches!(cli.command, Some(Command::Update { .. } | Command::Pacman)) {
+        if matches!(
+            cli.command,
+            Some(
+                Command::Update { .. }
+                    | Command::Rebuild { .. }
+                    | Command::Background { update: true, .. }
+                    | Command::Pacman
+            )
+        ) {
             eprintln!(
                 "{} failed to initialize logging: {err:#}",
                 err_styles.error("error:")
@@ -261,7 +298,15 @@ pub fn run() -> ExitCode {
             tui::run(&config, cli.refresh, config_path.as_deref(), cli.no_color),
             &err_styles,
         ),
-        Command::Background => report(status::background(&config), &err_styles),
+        Command::Background { update, filter } => report(
+            status::background(&config, update.then_some(&filter)),
+            &err_styles,
+        ),
+        Command::Timer { action } => report(timer::run(&config, &action), &err_styles),
+        Command::Rebuild { packages } => report(
+            update::rebuild(&config, &packages, std::io::stdin().is_terminal()),
+            &err_styles,
+        ),
         Command::Status {
             check: true,
             filter,
@@ -290,15 +335,18 @@ pub fn run() -> ExitCode {
             )
         }
         Command::Update {
+            targets,
             dry_run,
             filter,
             parallel,
             auto,
+            raw,
             auto_session,
         } => {
             let stdin_is_tty = std::io::stdin().is_terminal();
             if (auto || config.update.auto_answer)
                 && !dry_run
+                && !raw
                 && auto_session.is_none()
                 && stdin_is_tty
             {
@@ -323,8 +371,12 @@ pub fn run() -> ExitCode {
                     &config,
                     dry_run,
                     &filter,
-                    parallel,
-                    auto_session,
+                    &targets,
+                    update::Mode {
+                        parallel,
+                        auto: auto_session,
+                        raw,
+                    },
                     stdin_is_tty,
                     &out_styles,
                 ),

@@ -240,6 +240,60 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
     ActionPlan { steps }
 }
 
+/// Rebuild these AUR packages. Never under sudo: the helper builds as you and
+/// elevates for the install itself.
+pub fn plan_rebuild(helper: aur::AurHelper, names: &[String]) -> ActionPlan {
+    ActionPlan {
+        steps: vec![ActionStep {
+            source_id: SourceId::aur(),
+            kind: ActionKind::Update,
+            targets: names.to_vec(),
+            command: aur::rebuild_command(helper, names),
+            label: "aur · rebuild".into(),
+            privileged: false,
+            interactive: true,
+            pacman_db: true,
+            after: None,
+        }],
+    }
+}
+
+/// Narrow each picked source's step to the packages named for it (#88). An
+/// error names a source that only updates as a whole.
+pub fn only_packages(
+    mut plan: ActionPlan,
+    scan: &ScanResult,
+    picks: &std::collections::BTreeMap<SourceId, Vec<String>>,
+) -> anyhow::Result<ActionPlan> {
+    for (id, names) in picks {
+        let kind = scan.sources.iter().find(|s| &s.id == id).map(|s| &s.kind);
+        for step in plan.steps.iter_mut().filter(|s| &s.source_id == id) {
+            match kind {
+                // One package ahead of the rest is a partial upgrade
+                // (design §3).
+                Some(SourceKind::Pacman | SourceKind::Aur) => anyhow::bail!(
+                    "{id} cannot update single packages: a partial upgrade can break the \
+                     system. `paclens update {id}` updates all of them"
+                ),
+                // These end in "everything": `-a`, `--all`.
+                Some(SourceKind::Cargo | SourceKind::Uv) => {
+                    step.command.pop();
+                }
+                Some(SourceKind::Pipx) => {
+                    step.command = vec!["pipx".into(), "upgrade".into()];
+                }
+                Some(
+                    SourceKind::Flatpak | SourceKind::Brew | SourceKind::Rustup | SourceKind::Npm,
+                ) => {}
+                _ => anyhow::bail!("{id} can only be updated as a whole"),
+            }
+            step.command.extend(names.iter().cloned());
+            step.targets.clone_from(names);
+        }
+    }
+    Ok(plan)
+}
+
 /// The pairs a migration would actually copy: from-side exists, not a cache
 /// (regenerates). Shared by the plan builder and [`rollback_lines`] so the
 /// two can never disagree about indices.
@@ -490,6 +544,66 @@ mod tests {
     }
 
     #[test]
+    fn naming_packages_narrows_only_their_own_source() {
+        let mut s = scan();
+        s.sources = vec![
+            source(SourceId::cargo(), SourceKind::Cargo, true),
+            source(SourceId::uv(), SourceKind::Uv, true),
+            source(SourceId::pipx(), SourceKind::Pipx, true),
+            source(SourceId::npm(), SourceKind::Npm, true),
+            source(SourceId::brew(), SourceKind::Brew, true),
+        ];
+        s.npm_prefix = Some(Ok("/p".into()));
+        let picks = |ids: &[SourceId]| {
+            ids.iter()
+                .map(|id| (id.clone(), vec!["a".to_string(), "b".into()]))
+                .collect()
+        };
+        let all = plan_full_upgrade(&s, |_| true);
+        let ids = [
+            SourceId::cargo(),
+            SourceId::uv(),
+            SourceId::pipx(),
+            SourceId::npm(),
+        ];
+        let plan = only_packages(all, &s, &picks(&ids)).unwrap();
+        let commands: Vec<String> = plan.steps.iter().map(|s| s.command.join(" ")).collect();
+        assert_eq!(
+            commands,
+            [
+                "cargo install-update a b",
+                "uv tool upgrade a b",
+                "pipx upgrade a b",
+                "npm update -g --prefix /p a b",
+                "brew upgrade",
+            ]
+        );
+    }
+
+    #[test]
+    fn single_pacman_and_aur_packages_are_refused() {
+        let mut s = scan();
+        s.sources = vec![
+            source(SourceId::pacman(), SourceKind::Pacman, true),
+            source(SourceId::aur(), SourceKind::Aur, true),
+        ];
+        s.aur_helper = crate::providers::aur::HelperChoice::Detected(aur::AurHelper::Paru);
+        for id in [SourceId::pacman(), SourceId::aur()] {
+            let picks = [(id, vec!["linux".to_string()])].into();
+            let err = only_packages(plan_full_upgrade(&s, |_| true), &s, &picks).unwrap_err();
+            assert!(err.to_string().contains("partial upgrade"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_rebuild_is_the_helpers_own_and_never_under_sudo() {
+        let plan = plan_rebuild(aur::AurHelper::Paru, &["foo".into()]);
+        assert_eq!(plan.steps[0].command, ["paru", "-S", "--rebuild", "foo"]);
+        assert!(!plan.requires_sudo());
+        assert!(plan.steps[0].pacman_db, "it waits for the database lock");
+    }
+
+    #[test]
     fn cached_downgrades_never_change_the_update_plan() {
         let mut s = scan();
         let before = plan_full_upgrade(&s, |_| true);
@@ -578,6 +692,8 @@ mod tests {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         }
     }
@@ -860,6 +976,8 @@ mod tests {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         };
         let plan = plan_full_upgrade(&empty, enable_all);

@@ -131,6 +131,7 @@ detection and the update step go away.
 | `enter` | package list | expand why, including cached downgrade advice. Scroll with `j` / `k`, close with `esc` |
 | `/` | package list | fuzzy filter |
 | `s` | package list | cycle sort: size → updates → reason → name |
+| `b` | package list | rebuild an AUR package: shows the command, `b` again runs it |
 | `[` `]` | package list | move the divider between the table and the pane |
 | `enter` | overlaps | migration report for the selected overlap |
 | `d` | overlaps | flip the migration direction |
@@ -149,6 +150,9 @@ paclens update            # sudo once, then every source; the tools ask their ow
 paclens update --dry-run  # print the exact commands instead
 paclens status --format json  # machine output (also why, overlaps, cleanup)
 paclens status --check    # one line for a status bar: 0 up to date, 1 pending, 2 unknown
+paclens update flatpak uv:ruff,black   # these sources, or these packages in one
+paclens update --raw      # just the commands, one after another: no view, no report
+paclens rebuild <aur-package>  # build it again at the same version
 paclens update --disable pacman,aur  # every source but these (--only a,b: just these; status takes both too)
 paclens cleanup           # one line per finding; --all for the lists
 paclens update --auto     # answers "Proceed with installation?" for you, after a warning
@@ -193,19 +197,21 @@ let anything near your package manager.
 
 MIT — see [LICENSE](LICENSE).
 
-### Optional hourly check
-
-The user timer refreshes the scan cache without running an upgrade. It starts
-disabled. Check the service PATH against your interactive PATH first. Set
-`notifications = "on_updates"` or `"always"` in `[general]` for desktop
-messages via `notify-send` (default `"never"`). Checks can use network and
-battery. To install from this checkout and enable for your account:
+### Checks and updates on a timer
 
 ```sh
-cargo install --path .
-install -Dm644 -t ~/.config/systemd/user systemd/user/paclens.service systemd/user/paclens.timer
-systemctl --user daemon-reload
-systemctl --user enable --now paclens.timer
+paclens timer on             # check every hour
+paclens timer on --update    # also install what needs no password
+paclens timer status         # what it runs, and when
+paclens timer off
 ```
 
-Stop with `systemctl --user disable --now paclens.timer`.
+Off until you turn it on. It is a systemd user timer, so nothing stays running
+in between. `--every 1d` changes how often, `--only` and `--disable` choose the
+sources `--update` covers, and the commands are shown when you turn it on.
+
+`--update` runs your own Flatpaks, cargo, rustup, uv, pipx, npm, go and brew.
+pacman and the AUR are never updated this way: they need your password and
+your answers. Set `notifications = "on_updates"` in `[general]` to be told when
+something is waiting. Run `paclens timer on` again after changing your `PATH`
+or moving the binary.

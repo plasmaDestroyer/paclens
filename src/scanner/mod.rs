@@ -870,6 +870,8 @@ fn assemble(
     }
 
     let mut parts = Parts::default();
+    let mut checking: std::collections::HashMap<SourceId, std::time::Instant> = Default::default();
+    let mut check_ms = std::collections::BTreeMap::new();
     // The sources exist from the moment their binaries are found: the first
     // frame the user sees is a dashboard with rows, not a splash.
     let partial = |scan| progress(Progress::Partial(Box::new(scan)));
@@ -1025,7 +1027,7 @@ fn assemble(
         let du_tx = tx.clone();
         let helper = aur_helper.helper();
         s.spawn(move || {
-            let sizes = gather_cache_sizes(runner, lanes.pacman, helper, home_dir);
+            let sizes = gather_cache_sizes(runner, lanes.pacman, helper, home_dir, &config.cleanup);
             let _ = du_tx.send(LaneResult::Sizes(sizes));
         });
 
@@ -1077,8 +1079,29 @@ fn assemble(
         drop(tx);
 
         for message in rx {
+            // The next word from a lane ends its check, and a failed check
+            // says nothing about how long a good one takes.
+            let (id, ok) = match &message {
+                LaneResult::Phase(id, Phase::Measuring(..)) => (Some(id.clone()), true),
+                LaneResult::Pacman(..) => (Some(SourceId::pacman()), true),
+                LaneResult::Flatpak(_) => (Some(SourceId::flatpak()), true),
+                LaneResult::Cargo(..) => (Some(SourceId::cargo()), true),
+                LaneResult::AurUpdates(_) => (Some(SourceId::aur()), true),
+                LaneResult::Error(id, _) => (Some(id.clone()), false),
+                _ => (None, false),
+            };
+            if let Some(id) = id
+                && let Some(started) = checking.remove(&id)
+                && ok
+            {
+                let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                check_ms.insert(id.to_string(), ms);
+            }
             match message {
                 LaneResult::Phase(id, phase) => {
+                    if phase == Phase::Checking {
+                        checking.insert(id.clone(), std::time::Instant::now());
+                    }
                     progress(Progress::Phase(id, phase));
                     continue;
                 }
@@ -1169,6 +1192,13 @@ fn assemble(
     if config.scan.stale_services {
         (scan.stale_processes, scan.services_checked) = find_stale_processes();
     }
+
+    if lanes.aur
+        && let Some((helper, home)) = aur_helper.helper().zip(home_dir)
+    {
+        scan.build_deps = read_build_deps(helper, home, &scan.packages);
+    }
+    scan.check_ms = check_ms;
 
     // Migration-advisory probe. Which paths matter is pure analyzer
     // logic (overlap candidates → their profile-dir pairs); the scanner only
@@ -1446,6 +1476,8 @@ fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         news: Vec::new(),
         mirror: None,
         overlap_failures: parts.inventory_errors.clone(),
+        build_deps: Default::default(),
+        check_ms: Default::default(),
         shadows: Vec::new(),
     }
 }
@@ -1487,19 +1519,35 @@ fn gather_cache_sizes(
     pacman_available: bool,
     aur_helper: Option<aur::AurHelper>,
     home: Option<&Path>,
+    cleanup: &crate::config::schema::Cleanup,
 ) -> CacheSizes {
     let pacman_cache_bytes = pacman_available
         .then(|| runner.run("du", &["-sb", PACMAN_CACHE_DIR]))
         .and_then(Result::ok)
         .filter(|out| out.exit_code == 0)
         .and_then(|out| parse_du_bytes(&out.stdout));
-    // The dry run mirrors the suggested `paccache -rk3`. paccache missing →
-    // command fails → None (the pane shows the total alone).
-    let pacman_cache_reclaimable_bytes = pacman_available
-        .then(|| runner.run("paccache", &["-dk3"]))
-        .and_then(Result::ok)
-        .filter(|out| out.exit_code == 0)
-        .and_then(|out| parse_paccache_saved(&format!("{}\n{}", out.stdout, out.stderr)));
+    // The dry runs mirror the suggested command. paccache missing → command
+    // fails → None (the pane shows the total alone).
+    let saved = |args: &str| {
+        let out = runner.run("paccache", &[args]).ok()?;
+        (out.exit_code == 0)
+            .then(|| parse_paccache_saved(&format!("{}\n{}", out.stdout, out.stderr)))?
+    };
+    let old = cleanup.keep_old_packages;
+    let gone = cleanup.keep_uninstalled_packages;
+    let mut paccache = format!("paccache -rk{old}");
+    let mut pacman_cache_reclaimable_bytes = pacman_available
+        .then(|| saved(&format!("-dk{old}")))
+        .flatten();
+    if gone < old {
+        paccache.push_str(&format!(" && paccache -ruk{gone}"));
+        // The first prune already takes uninstalled packages down to `old`:
+        // count only what the second one adds.
+        pacman_cache_reclaimable_bytes = pacman_cache_reclaimable_bytes.and_then(|all| {
+            let more = saved(&format!("-duk{gone}"))?;
+            Some(all + more.saturating_sub(saved(&format!("-duk{old}"))?))
+        });
+    }
     // All three helpers keep their build cache at `~/.cache/<binary name>`,
     // so the binary name is the directory name. No helper means nothing to
     // measure — an absent number rather than paru's, which would be a figure
@@ -1514,8 +1562,37 @@ fn gather_cache_sizes(
     CacheSizes {
         pacman_cache_bytes,
         pacman_cache_reclaimable_bytes,
+        paccache,
         aur_cache_bytes,
     }
+}
+
+/// What each installed AUR package needed only to be built, from the
+/// `.SRCINFO` the helper kept when it built it (#34). Empty for pikaur, whose
+/// layout has not been checked, and for a package whose clone was cleaned: a
+/// missing file means no label, never a wrong one.
+fn read_build_deps(
+    helper: aur::AurHelper,
+    home: &Path,
+    packages: &[Package],
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let cache = home.join(".cache");
+    let dir = match helper {
+        aur::AurHelper::Paru => cache.join("paru/clone"),
+        aur::AurHelper::Yay => cache.join("yay"),
+        aur::AurHelper::Pikaur => return Default::default(),
+    };
+    let aur = SourceId::aur();
+    let installed: std::collections::HashSet<&str> = packages
+        .iter()
+        .filter(|p| p.source_id == aur)
+        .map(|p| p.name.as_str())
+        .collect();
+    let clones = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    clones
+        .filter_map(|clone| std::fs::read_to_string(clone.path().join(".SRCINFO")).ok())
+        .filter_map(|text| aur::parse_build_deps(&text, |name| installed.contains(name)))
+        .collect()
 }
 
 /// `du -sb <dir>` prints `<bytes>\t<path>`; take the leading byte count.
@@ -2332,7 +2409,7 @@ mod tests {
     #[test]
     fn each_lane_names_its_phases_in_order() {
         let seen = std::sync::Mutex::new(Vec::new());
-        assemble(
+        let scan = assemble(
             &full_runner(),
             &Config::default(),
             Availability {
@@ -2364,6 +2441,9 @@ mod tests {
             matches!(flatpak[1], Phase::Measuring(0, _)),
             "sizes come after the check: {flatpak:?}"
         );
+        // Every check that ended has a time for the next scan to show.
+        assert!(scan.check_ms.contains_key("pacman") && scan.check_ms.contains_key("flatpak"));
+        assert!(!scan.check_ms.contains_key("aur"));
         // No helper, so nobody asked the AUR anything.
         assert!(of(SourceId::aur()).is_empty());
     }
@@ -3029,9 +3109,69 @@ mod tests {
                 &r,
                 true,
                 Some(aur::AurHelper::Paru),
-                Some(Path::new("/home/t"))
+                Some(Path::new("/home/t")),
+                &Default::default(),
             ),
-            CacheSizes::default()
+            CacheSizes {
+                paccache: "paccache -rk3".into(),
+                ..CacheSizes::default()
+            }
         );
+    }
+
+    #[test]
+    fn the_cache_figure_is_measured_for_the_command_it_sits_next_to() {
+        let saved =
+            |n: u32| format!("==> finished dry run: 9 candidates (disk space saved: {n}.00 MiB)");
+        // 100 for everything past two versions, 30 of it from packages that
+        // are gone; dropping those entirely frees 50.
+        let r = MockRunner::new()
+            .with("paccache -dk2", &saved(100), 0)
+            .with("paccache -duk0", &saved(50), 0)
+            .with("paccache -duk2", &saved(30), 0);
+        let sizes = |old, gone| {
+            let cleanup = crate::config::schema::Cleanup {
+                keep_old_packages: old,
+                keep_uninstalled_packages: gone,
+                ..Default::default()
+            };
+            let s = gather_cache_sizes(&r, true, None, None, &cleanup);
+            let mib = s.pacman_cache_reclaimable_bytes.map(|b| b >> 20);
+            (s.paccache, mib)
+        };
+        assert_eq!(
+            sizes(2, 0),
+            ("paccache -rk2 && paccache -ruk0".into(), Some(120))
+        );
+        assert_eq!(sizes(2, 2), ("paccache -rk2".into(), Some(100)));
+        assert_eq!(sizes(2, 9), ("paccache -rk2".into(), Some(100)));
+        // One of the two counts missing is no figure, not half of one.
+        assert_eq!(sizes(2, 1).1, None);
+    }
+
+    #[test]
+    fn build_deps_come_from_the_clones_of_installed_aur_packages() -> std::io::Result<()> {
+        let home = std::env::temp_dir().join(format!("paclens-builddeps-{}", std::process::id()));
+        let info = "pkgbase = foo\n\tmakedepends = cmake>=3\n\tmakedepends_x86_64 = nasm\n\tcheckdepends = bats\n\tdepends = qt6\n\npkgname = foo\n";
+        for (clone, name) in [("foo", "foo"), ("gone", "gone"), ("repo", "repo")] {
+            let dir = home.join(".cache/paru/clone").join(clone);
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(".SRCINFO"), info.replace("foo", name))?;
+        }
+        std::fs::create_dir_all(home.join(".cache/paru/clone/empty"))?;
+        let packages = [
+            flatpak_pkg("foo", "1", SourceId::aur()),
+            flatpak_pkg("repo", "1", SourceId::pacman()),
+        ];
+        let deps = read_build_deps(aur::AurHelper::Paru, &home, &packages);
+        assert_eq!(
+            deps.into_iter().collect::<Vec<_>>(),
+            [(
+                "foo".into(),
+                vec!["bats".into(), "cmake".into(), "nasm".into()]
+            )]
+        );
+        assert!(read_build_deps(aur::AurHelper::Pikaur, &home, &packages).is_empty());
+        std::fs::remove_dir_all(home)
     }
 }

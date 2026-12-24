@@ -22,7 +22,7 @@ use crate::cli::history::{TAIL_BYTES, read_tail};
 use crate::cli::style::Styles;
 use crate::config::{Layout, Motif};
 use crate::executor::pty::{exit_code, mute_eof, reap, signal, spawn, spawn_shared};
-use crate::executor::sudo::{self, CANDIDATES};
+use crate::executor::sudo::{self, KNOWN};
 use crate::executor::{InteractiveRunner, StepRunner, UpdateLog, full_auto};
 use crate::providers::aur::AurHelper;
 use crate::tui::input::encode_key;
@@ -48,7 +48,7 @@ pub const TRANSCRIPT_LOG: &str = "pacman-last.log";
 pub fn is_pacman_transaction(argv: &[String]) -> bool {
     let mut rest = argv.iter();
     let mut program = rest.next();
-    if program.is_some_and(|p| CANDIDATES.contains(&p.as_str())) {
+    if program.is_some_and(|p| KNOWN.contains(&p.as_str())) {
         program = rest.next();
     }
     program.is_some_and(|p| p == "pacman")

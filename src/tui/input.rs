@@ -56,6 +56,8 @@ pub enum Action {
     /// Package list → expand why. Other detail panes toggle.
     ToggleWhy,
     ToggleHold,
+    /// Package list → show the rebuild command, then run it (#35).
+    Rebuild,
     ScrollWhy(i16),
     /// Package list → move the divider: `]` right (a wider table, `+`), `[`
     /// left (a wider pane, `-`). The sign is the pane's, so it reads inverted
@@ -206,6 +208,7 @@ pub fn map_packages_key(key: KeyEvent) -> Action {
         KeyCode::PageUp => Action::PrevPage,
         KeyCode::Enter => Action::ToggleWhy,
         KeyCode::Char(' ') => Action::ToggleHold,
+        KeyCode::Char('b') => Action::Rebuild,
         KeyCode::Char('/') => Action::StartFilter,
         KeyCode::Char('s') | KeyCode::Char('S') => Action::CycleSort,
         KeyCode::Char(']') | KeyCode::Char('>') => Action::ResizePane(-2),

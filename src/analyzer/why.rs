@@ -67,6 +67,9 @@ pub struct WhyDetail {
     /// Source-specific warnings: AUR PKGBUILD review, VCS
     /// build-snapshot versions. Rendered verbatim by the CLI and the TUI.
     pub caveats: Vec<String>,
+    /// The AUR page's comments, where breakage is reported first (#33). A
+    /// link only: the comments are on a web page with no API.
+    pub comments: Option<String>,
     pub downgrades: Vec<super::cached::Downgrade>,
     /// The commands it installs, for a source with no dependency graph —
     /// where they are most of what there is to say (#18).
@@ -276,6 +279,8 @@ pub fn why_package(
         caps,
         runtime: pkg.runtime,
         caveats: caveats_for(pkg),
+        comments: (pkg.source_id == SourceId::aur())
+            .then(|| format!("https://aur.archlinux.org/packages/{}#comments", pkg.name)),
         downgrades: Vec::new(),
         commands: if caps.dependency_graph {
             Vec::new()
@@ -407,6 +412,8 @@ mod tests {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         }
     }

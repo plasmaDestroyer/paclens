@@ -88,7 +88,7 @@ pub fn run(
         let mut app = App::new(
             cached.unwrap_or_else(ScanResult::empty),
             theme,
-            app::AppOptions::from_config(config, executor::sudo::detect()),
+            app::AppOptions::from_config(config, executor::sudo::detect(config)),
         );
         app.set_db_lock(scanner::probe_db_lock());
         let mut job = None;
@@ -338,6 +338,7 @@ fn run_loop(
         let action = read_action(app.input_mode(), app.exec_is_done(), app.hold_console())?;
         // A key press dismisses any flash; handlers set fresh ones below.
         app.clear_flash();
+        let armed = app.rebuild_armed.take();
         if !matches!(
             action,
             Action::Ignore | Action::ExecKey(_) | Action::ExecDismiss | Action::HideExec
@@ -431,6 +432,44 @@ fn run_loop(
             Action::StartFilter => app.start_filter(),
             Action::CycleSort => app.cycle_sort(),
             Action::ToggleHold => app.toggle_hold(),
+            // The first press shows the command, the second runs it. Any
+            // other key in between forgets it.
+            Action::Rebuild if app.exec_hidden() => {
+                app.set_flash("an update is running — u on the dashboard to show it");
+            }
+            Action::Rebuild => match app.rebuild_plan() {
+                None => app.set_flash("only an AUR package can be rebuilt, with a helper"),
+                Some(plan) if armed.as_ref() != Some(&plan) => {
+                    let shown = plan.steps.iter().map(|s| s.command.join(" "));
+                    app.set_flash(format!(
+                        "press b again to run: {}",
+                        shown.collect::<Vec<_>>().join("; ")
+                    ));
+                    app.rebuild_armed = Some(plan);
+                }
+                Some(plan) => {
+                    let tool = app.privilege_tool();
+                    app.set_db_lock(scanner::probe_db_lock());
+                    if let Some(why) = app
+                        .db_lock()
+                        .blocks(&plan)
+                        .then(|| app.db_lock().explain(tool))
+                        .flatten()
+                    {
+                        app.set_flash(why);
+                        continue;
+                    }
+                    let (rows, cols) = draw::exec_pty_size(area.width, area.height);
+                    app.start_exec(rows, cols, app::ExecKind::Rebuild);
+                    exec_session = Some(exec::start(
+                        plan,
+                        tool.map(String::from),
+                        (rows, cols),
+                        None,
+                        config.update.for_removal(),
+                    ));
+                }
+            },
             Action::ToggleWhy => app.toggle_why(),
             Action::ScrollWhy(delta) => {
                 let (_, limit) = draw::expanded_why(app, area);
@@ -654,6 +693,7 @@ fn finish_exec(app: &mut App, job: &mut Option<ScanJob>, config: &Config) {
         app::ExecKind::Update => app.finish_update(&report, &config.update),
         app::ExecKind::Migrate => app.finish_migration(&report),
         app::ExecKind::Removal => app.finish_removal(&report),
+        app::ExecKind::Rebuild => app.finish_rebuild(&report),
     }
 }
 

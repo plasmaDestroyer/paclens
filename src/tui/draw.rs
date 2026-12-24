@@ -117,6 +117,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("enter", "expand why"),
             ("space", "hold AUR package (paru)"),
+            ("b", "rebuild AUR package"),
             ("/", "filter"),
             ("s", "sort"),
             ("[ ]", "move the divider"),
@@ -249,7 +250,14 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
             format!(" waiting for you: {reason} ")
         }
     } else if running {
-        format!(" paclens · updating {} ", app.spinner())
+        let doing = if app.exec_kind() == crate::tui::app::ExecKind::Rebuild {
+            "rebuilding"
+        } else {
+            "updating"
+        };
+        format!(" paclens · {doing} {} ", app.spinner())
+    } else if app.exec_kind() == crate::tui::app::ExecKind::Rebuild {
+        " paclens · rebuild finished ".to_string()
     } else {
         " paclens · update finished ".to_string()
     };
@@ -1829,7 +1837,9 @@ fn render_migrate_pane(
             )),
             None => spans.push(Span::styled("  (not present)", theme.dim)),
         }
-        spans.push(Span::styled(format!("  [{}]", m.confidence), theme.dim));
+        spans.push(Span::styled("  [", theme.dim));
+        spans.push(confidence_span(m.confidence, theme));
+        spans.push(Span::styled("]", theme.dim));
         lines.push(Line::from(spans));
 
         let to_span = if m.kind == PathKind::Cache {
@@ -2312,8 +2322,12 @@ fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
                 Some(b) => Span::styled(crate::format::human_bytes(b), theme.dim),
                 None => Span::styled("—".to_string(), theme.dim),
             };
+            let mut label = vec![Span::styled(name.clone(), theme.primary)];
+            if app.built(name).is_some() {
+                label.push(Span::styled("  build-only", theme.dim));
+            }
             Row::new(vec![
-                Cell::from(Span::styled(name.clone(), theme.primary)),
+                Cell::from(Line::from(label)),
                 Cell::from(Line::from(size).alignment(Alignment::Right)),
             ])
         })
@@ -2331,7 +2345,20 @@ fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
         .highlight_symbol(theme.glyphs.pointer);
     let mut state = TableState::default();
     state.select(Some(app.cleanup_cursor()));
-    frame.render_stateful_widget(table, inner, &mut state);
+    // What the selected one was for, when that was only a build (#34).
+    let built = orphans.get(app.cleanup_cursor()).and_then(|n| app.built(n));
+    let [list, note] = Layout::vertical([
+        Constraint::Min(3),
+        Constraint::Length(u16::from(built.is_some())),
+    ])
+    .areas(inner);
+    if let Some(built) = built {
+        frame.render_widget(
+            Paragraph::new(format!("only to build {}", built.join(", "))).style(theme.accent),
+            note,
+        );
+    }
+    frame.render_stateful_widget(table, list, &mut state);
 }
 
 /// Cache summary + the suggested commands, shown as copiable advisory text.
@@ -2351,8 +2378,8 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
     };
     let sizes = &app.scan().cache_sizes;
     // Honesty rule (design §13, 2026-07-14): the total is mostly the
-    // current-version tarballs paccache never touches — show what a
-    // `paccache -rk3` would actually free next to it.
+    // current-version tarballs paccache never touches — show what the
+    // suggested command would actually free next to it.
     let pacman_cache = match (
         sizes.pacman_cache_bytes,
         sizes.pacman_cache_reclaimable_bytes,
@@ -2495,7 +2522,12 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
     ]);
     // Only suggest what would actually do something.
     if sizes.pacman_cache_reclaimable_bytes != Some(0) {
-        lines.push(Line::from(Span::styled("  paccache -rk3", theme.primary)));
+        for command in sizes.paccache.split(" && ").filter(|c| !c.is_empty()) {
+            lines.push(Line::from(Span::styled(
+                format!("  {command}"),
+                theme.primary,
+            )));
+        }
     }
     if unused_count > 0 {
         lines.push(Line::from(Span::styled(
@@ -2820,6 +2852,9 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
             theme,
             &[("type", "to filter"), ("enter", "apply"), ("esc", "cancel")],
         )
+    } else if let Some(flash) = app.flash() {
+        // The keys come back with the next press, which clears the flash.
+        Line::styled(flash.to_string(), theme.accent)
     } else {
         let hints = [
             (updown.as_str(), "move"),
@@ -3265,6 +3300,9 @@ fn why_pane_lines(
                     Span::styled(caveat.clone(), theme.accent),
                 ]));
             }
+            if let Some(link) = &p.comments {
+                lines.push(kv("comments", link.clone(), theme.dim));
+            }
             if !p.downgrades.is_empty() {
                 lines.push(Line::styled("Downgrade commands (text only)", theme.title));
             }
@@ -3372,7 +3410,9 @@ fn why_pane_lines(
                     },
                     verdict_style,
                 ),
-                Span::styled(format!("  [{}]", p.confidence), theme.dim),
+                Span::styled("  [", theme.dim),
+                confidence_span(p.confidence, theme),
+                Span::styled("]", theme.dim),
             ]));
             lines
         }
@@ -3530,7 +3570,10 @@ mod tests {
             aur_only: Default::default(),
             services_checked: false,
             pacfiles_checked: false,
-            cache_sizes: CacheSizes::default(),
+            cache_sizes: CacheSizes {
+                paccache: "paccache -rk3".into(),
+                ..CacheSizes::default()
+            },
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),
             aur_helper: crate::providers::aur::HelperChoice::Detected(
@@ -3543,6 +3586,8 @@ mod tests {
             news: Vec::new(),
             mirror: None,
             overlap_failures: Default::default(),
+            build_deps: Default::default(),
+            check_ms: Default::default(),
             shadows: Vec::new(),
         }
     }
@@ -4446,6 +4491,36 @@ mod tests {
                 assert!(render(&app, 80, 24).contains("not verified"));
             }
         }
+    }
+
+    #[test]
+    fn the_package_list_shows_a_flash_where_its_keys_were() {
+        let mut app = App::new(scan_with(vec![]), Theme::none(), AppOptions::test());
+        app.open_packages();
+        let keys = render(&app, 80, 24);
+        assert!(keys.contains("sort"), "{keys}");
+        app.set_flash("press b again to run: paru -S --rebuild foo");
+        let out = render(&app, 80, 24);
+        assert!(out.contains("run: paru -S --rebuild foo"), "{out}");
+        app.clear_flash();
+        assert_eq!(render(&app, 80, 24), keys);
+    }
+
+    #[test]
+    fn only_an_aur_package_has_a_rebuild_plan() {
+        use crate::providers::aur::{AurHelper, HelperChoice};
+        let mut scan = scan_with(vec![]);
+        scan.sources[2].available = true;
+        scan.aur_helper = HelperChoice::Detected(AurHelper::Paru);
+        scan.packages.push(pkg("demo-bin", SourceId::aur()));
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        app.open_packages();
+        assert!(app.rebuild_plan().is_none(), "pacman's own packages");
+        app.back_packages();
+        select_aur(&mut app);
+        app.open_packages();
+        let plan = app.rebuild_plan().expect("an AUR package");
+        assert_eq!(plan.steps[0].command[..3], ["paru", "-S", "--rebuild"]);
     }
 
     #[test]
@@ -6194,6 +6269,20 @@ mod tests {
         assert!(row.contains("read 1841 "), "{row}");
         app.set_phase(SourceId::pacman(), Phase::Checking);
         assert!(status(&app, 120, "pacman").contains("checking"));
+        // With a time from the last scan it says about how long, and stops
+        // saying it once this check takes longer.
+        let mut timed = app.scan().clone();
+        timed.check_ms = [("pacman".to_string(), 1600)].into();
+        let mut app = App::new(timed.clone(), Theme::none(), AppOptions::test());
+        app.set_scanning(true);
+        app.set_phase(SourceId::pacman(), Phase::Checking);
+        assert!(status(&app, 120, "pacman").contains("checking ~2s"));
+        timed.check_ms = [("pacman".to_string(), 0)].into();
+        let mut app = App::new(timed, Theme::none(), AppOptions::test());
+        app.set_scanning(true);
+        app.set_phase(SourceId::pacman(), Phase::Checking);
+        let row = status(&app, 120, "pacman");
+        assert!(row.contains("checking") && !row.contains('~'), "{row}");
         // A new scan starts without the last one's phases.
         app.set_scanning(true);
         assert!(status(&app, 120, "pacman").contains("scanning"));
@@ -6495,6 +6584,15 @@ mod tests {
     }
 
     // --- inline exec console + log viewer ---
+    #[test]
+    fn the_console_says_when_it_is_a_rebuild() {
+        let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
+        app.start_exec(10, 40, ExecKind::Rebuild);
+        let text = render(&app, 90, 20);
+        assert!(text.contains("rebuilding"), "{text}");
+        assert!(!text.contains("updating"), "{text}");
+    }
+
     #[test]
     fn exec_console_renders_the_vt100_screen_and_swaps_footer_when_done() {
         let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());

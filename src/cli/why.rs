@@ -34,7 +34,12 @@ pub fn run(
     )
     .map(|text| analyzer::history::parse(&text))
     .unwrap_or_default();
-    analyzer::cached::annotate(&mut report, &scan, &log, crate::executor::sudo::detect());
+    analyzer::cached::annotate(
+        &mut report,
+        &scan,
+        &log,
+        crate::executor::sudo::detect(config),
+    );
     match &report {
         WhyReport::NotFound {
             package,
@@ -147,6 +152,9 @@ fn render_detail(
     }
     for caveat in &p.caveats {
         out.push_str(&field(s, "caveat", &s.summary_updates(caveat)));
+    }
+    if let Some(link) = &p.comments {
+        out.push_str(&field(s, "comments", &s.dim(link)));
     }
     for archive in &p.downgrades {
         out.push_str(&field(s, "downgrade", &archive.evidence()));
@@ -263,6 +271,7 @@ mod tests {
             caps: crate::model::SourceKind::Pacman.capabilities(),
             runtime: false,
             caveats: Vec::new(),
+            comments: None,
             downgrades: Vec::new(),
             commands: Vec::new(),
             copies: Vec::new(),

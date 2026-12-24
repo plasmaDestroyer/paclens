@@ -785,13 +785,8 @@ fn one_cache_follows_reader_path_and_cwd() {
 #[test]
 fn timer_and_interactive_checks_trace_only_queries_and_publish_complete_scans() {
     use std::os::unix::fs::PermissionsExt;
-    let unit = include_str!("../systemd/user/paclens.service");
-    assert!(unit.contains("RuntimeDirectory=paclens-checkupdates\n"));
-    let db = unit
-        .lines()
-        .find_map(|l| l.strip_prefix("Environment=CHECKUPDATES_DB=%t/"))
-        .expect("runtime database");
-    assert_eq!(db, "paclens-checkupdates");
+    // What the unit `timer on` writes gives checkupdates (src/cli/timer.rs).
+    let db = "paclens-checkupdates";
     let home = sandbox("timer-race");
     assert!(isolated(&home).args(["status", "--check"]).status().is_ok());
     let bin = home.join("bin");
@@ -1467,4 +1462,205 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+/// Executable stubs in `home/bin`.
+fn stubs(home: &Path, tools: &[(&str, &str)]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin)?;
+    for (name, body) in tools {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/bash\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn update_targets_pick_sources_and_packages() -> anyhow::Result<()> {
+    let home = sandbox("targets");
+    let list = "[ \"$1\" = list ] && [ \"$2\" = --app ] && printf 'App\\torg.x.App\\t1\\tstable\\tuser\\n'";
+    stubs(&home, &[("uv", ""), ("pipx", ""), ("flatpak", list)])?;
+    let plan = |args: &[&str]| {
+        let out = run_faked(&home, &[&["update", "--dry-run"], args].concat());
+        let text = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    };
+    let (ok, text) = plan(&["uv:ruff,black", "pipx"]);
+    assert!(ok && text.contains("uv tool upgrade ruff black"), "{text}");
+    assert!(
+        text.contains("pipx upgrade-all") && !text.contains("pacman"),
+        "{text}"
+    );
+    for (target, why) in [
+        ("pacman:linux", "partial upgrade"),
+        ("uv:--all", "expected SOURCE:PACKAGE"),
+        ("nope", "unknown source"),
+        ("flatpak:org.none", "no installed Flatpak"),
+    ] {
+        let (ok, text) = plan(&[target]);
+        assert!(!ok && text.contains(why), "{target}: {text}");
+    }
+    assert!(!plan(&["uv", "--only", "pipx"]).0, "two ways to say it");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn a_raw_update_is_the_commands_and_their_output() -> anyhow::Result<()> {
+    let home = sandbox("raw");
+    let body = "[ \"$1\" = -Syu ] || [ \"$1\" = tool ] || exit 0; echo \"ran $0\" | /usr/bin/sed 's#/.*/##'";
+    stubs(
+        &home,
+        &[("pacman", body), ("sudo", "exec \"$@\""), ("uv", body)],
+    )?;
+    let (raw, status) = drive(
+        &home,
+        &["update", "pacman", "uv", "--raw"],
+        &[("ran uv", "")],
+    )?;
+    let text = String::from_utf8_lossy(&raw);
+    assert!(status.success(), "{text}");
+    assert!(text.contains(":: sudo pacman -Syu"), "{text}");
+    assert!(text.contains("ran pacman"), "{text}");
+    assert!(!text.contains("done"), "a report was printed: {text}");
+    // A failed pacman still holds back the AUR helper (#85), and the exit says so.
+    stubs(
+        &home,
+        &[
+            ("pacman", "[ \"$1\" = -Syu ] && exit 1; exit 0"),
+            ("paru", body),
+        ],
+    )?;
+    let (raw, status) = drive(
+        &home,
+        &["update", "pacman", "aur", "--raw"],
+        &[("failed", "")],
+    )?;
+    assert!(!status.success());
+    assert!(!String::from_utf8_lossy(&raw).contains("ran paru"));
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn a_background_update_never_touches_pacman() -> anyhow::Result<()> {
+    let home = sandbox("background-update");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pipx");
+    let pipx = format!(
+        "case \"$*\" in\n\"list --skip-maintenance --json\") /usr/bin/cat {0}/list.json ;;\n\
+         *--outdated) /usr/bin/cat {0}/old.json ;;\nupgrade-all) echo x >> $HOME/upgraded ;;\nesac",
+        fixtures.display()
+    );
+    stubs(
+        &home,
+        &[
+            ("pipx", &pipx),
+            ("notify-send", "echo \"$2\" >> $HOME/note"),
+        ],
+    )?;
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(
+        config.join("config.toml"),
+        "[general]\nnotifications = \"always\"\n[scan]\narch_news = false\nmirror_check = false\n",
+    )?;
+    let calls = "echo \"$*\" >> $HOME/pacman-calls\n";
+    let out = run_faked_color(&home, &["background"], true, calls);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        !home.join("upgraded").exists(),
+        "it only checks unless asked"
+    );
+    let out = run_faked_color(&home, &["background", "--update"], true, calls);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(home.join("upgraded"))?, "x\n");
+    let calls = std::fs::read_to_string(home.join("pacman-calls"))?;
+    assert!(!calls.contains("-Sy"), "{calls}");
+    let note = std::fs::read_to_string(home.join("note"))?;
+    assert!(note.contains("Updated: pipx"), "{note}");
+    // pacman's update is still waiting, and it says so.
+    assert!(
+        note.lines()
+            .last()
+            .is_some_and(|l| l.contains("Updates found")),
+        "{note}"
+    );
+    // Left out by the filter, nothing runs.
+    let out = run_faked(&home, &["background", "--update", "--disable", "pipx"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(home.join("upgraded"))?, "x\n");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn timer_on_shows_what_it_will_run_and_off_removes_it() -> anyhow::Result<()> {
+    let home = sandbox("timer");
+    stubs(
+        &home,
+        &[
+            ("pipx", ""),
+            ("systemctl", "echo \"$*\" >> $HOME/systemctl"),
+        ],
+    )?;
+    let out = run_faked(
+        &home,
+        &["timer", "on", "--update", "--only", "pipx", "--every", "1d"],
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        text.contains("pipx upgrade-all") && text.contains("notifications"),
+        "{text}"
+    );
+    let units = home.join("config/systemd/user");
+    let service = std::fs::read_to_string(units.join("paclens.service"))?;
+    assert!(
+        service.contains("background --update --only pipx\n"),
+        "{service}"
+    );
+    assert!(
+        service.contains(&format!("PATH={}/bin", home.display())),
+        "{service}"
+    );
+    // pacman alone has nothing that can run unattended.
+    let out = run_faked(&home, &["timer", "on", "--update", "--only", "pacman"]);
+    assert!(!out.status.success());
+    let out = run_faked(&home, &["timer", "off"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!units.join("paclens.service").exists());
+    let calls = std::fs::read_to_string(home.join("systemctl"))?;
+    assert!(calls.contains("--user enable paclens.timer"), "{calls}");
+    assert!(
+        calls.contains("--user disable --now paclens.timer"),
+        "{calls}"
+    );
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn rebuild_runs_the_helper_on_installed_aur_packages_only() -> anyhow::Result<()> {
+    let home = sandbox("rebuild");
+    stubs(
+        &home,
+        &[
+            ("pacman", "[ \"$1\" = -Qm ] && echo 'foo 1-1'"),
+            ("paru", "echo \"paru got $*\""),
+        ],
+    )?;
+    let (raw, status) = drive(&home, &["rebuild", "foo"], &[("paru got", "")])?;
+    let text = String::from_utf8_lossy(&raw);
+    assert!(status.success(), "{text}");
+    assert!(text.contains(":: paru -S --rebuild foo"), "{text}");
+    let (raw, status) = drive(&home, &["rebuild", "bash"], &[("not an installed AUR", "")])?;
+    assert!(!status.success());
+    assert!(!String::from_utf8_lossy(&raw).contains("paru got"));
+    std::fs::remove_dir_all(home)?;
+    Ok(())
 }
