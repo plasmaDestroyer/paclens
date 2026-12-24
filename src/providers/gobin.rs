@@ -3,10 +3,11 @@
 //! state file. Everything lives under `$GOPATH/bin` or `$GOBIN`: never
 //! privileged.
 //!
-//! A binary built from a local checkout carries `(devel)` instead of a
-//! version. It has nothing to compare against, is marked `foreign`, and the
-//! update step leaves it alone rather than replacing it with whatever
-//! `@latest` resolves to.
+//! Only a binary built from a published module carries that module's
+//! checksum. One built from a local checkout has `(devel)`, or since Go 1.24
+//! a made-up version, and no checksum. It has nothing to compare against, is
+//! marked `foreign`, and the update step leaves it alone rather than
+//! replacing it with whatever `@latest` resolves to.
 
 use crate::model::{InstallReason, Package, PendingUpdate, SourceId};
 use crate::providers::{CommandRunner, ProviderError};
@@ -19,7 +20,7 @@ pub struct GoBinary {
     pub bin: String,
     pub path: String,
     pub module: String,
-    /// `None` for a `(devel)` build.
+    /// `None` for a local build.
     pub version: Option<String>,
 }
 
@@ -45,9 +46,9 @@ pub fn parse_version_m(stdout: &str) -> Vec<GoBinary> {
         let cols: Vec<&str> = line.split_whitespace().collect();
         match cols.as_slice() {
             ["path", p, ..] => cur.path = p.to_string(),
-            ["mod", m, v, ..] => {
+            ["mod", m, v, sum @ ..] => {
                 cur.module = m.to_string();
-                cur.version = (*v != "(devel)").then(|| v.to_string());
+                cur.version = (!sum.is_empty()).then(|| v.to_string());
             }
             _ => {}
         }
@@ -146,10 +147,10 @@ fn latest_versions(
 }
 
 /// Reinstall every binary that came from a published module at `@latest`.
-/// One fixed command, because `update` runs without a scan; `(devel)`
-/// builds are skipped so a local checkout is never overwritten.
+/// One fixed command, because `update` runs without a scan; a build without
+/// a checksum (`$4`) is skipped so a local checkout is never overwritten.
 pub fn update_command() -> Vec<String> {
-    let script = r#"d=$(go env GOBIN); [ -n "$d" ] || d="$(go env GOPATH)/bin"; for b in "$d"/*; do set -- $(go version -m "$b" 2>/dev/null | awk '$1=="path"{p=$2} $1=="mod"{v=$3} END{print p, v}'); [ -n "$1" ] && [ "$2" != "(devel)" ] && go install "$1@latest"; done; true"#;
+    let script = r#"d=$(go env GOBIN); go version -m "${d:-$(go env GOPATH)/bin}" | awk '$1=="path"{p=$2} $1=="mod"&&$4{print p"@latest"}' | xargs -rn1 go install"#;
     vec!["sh".to_string(), "-c".to_string(), script.to_string()]
 }
 
@@ -191,11 +192,46 @@ mod tests {
     }
 
     #[test]
-    fn the_update_skips_devel_builds() {
-        let cmd = update_command().join(" ");
-        assert!(cmd.contains("\"(devel)\""), "{cmd}");
-        assert!(cmd.contains("@latest"), "{cmd}");
+    fn a_local_build_with_a_made_up_version_is_still_local() {
+        let b = parse_version_m(
+            "/b/tool: go1.26.3\n\tpath\tx.com/tool\n\tmod\tx.com/tool\tv0.0.0-20261224154517-32028c3ce96e\t\n",
+        );
+        assert_eq!(b[0].version, None);
     }
+
+    /// The real script against a stand-in `go`.
+    #[test]
+    fn the_update_installs_published_builds_and_reports_a_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("paclens-gorun-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = VERSION_M.replace("(devel)", "v0.0.0-2026-abc");
+        std::fs::write(dir.join("list"), list).unwrap();
+        let go = dir.join("go");
+        std::fs::write(
+            &go,
+            "#!/bin/sh\ncd \"${0%/*}\"\ncase \"$1 $2\" in\n'env GOBIN') ;;\n'env GOPATH') echo '/a b';;\n\
+             'version -m') echo \"$3\" >dir; cat list;;\n*) echo \"$*\" >>ran; exit 1;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = update_command();
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let status = std::process::Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .env("PATH", path)
+            .status()
+            .unwrap();
+        let read = |f| std::fs::read_to_string(dir.join(f)).unwrap();
+        assert_eq!(read("dir"), "/a b/bin\n");
+        assert_eq!(read("ran"), "install github.com/Bahaaio/pomo@latest\n");
+        assert!(
+            !status.success(),
+            "a failed install must not look like one that worked"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn timeout_and_failed_partial_output_are_unknown() {
         for code in [i32::MIN, 3] {
