@@ -3509,12 +3509,16 @@ mod tests {
     #[test]
     fn full_auto_shows_the_restart_step_in_its_plan() {
         let mut app = app();
-        let last = |app: &App| app.update_plan().steps.last().map(|s| s.label.clone());
-        assert_ne!(last(&app).as_deref(), Some("restart services"));
+        let after_pacman = |app: &App| {
+            let steps = app.update_plan().steps;
+            let last = steps.iter().rposition(|s| s.pacman_db).unwrap();
+            steps.get(last + 1).map(|s| s.label.clone())
+        };
+        assert_ne!(after_pacman(&app).as_deref(), Some("restart services"));
         app.answer_auto_warning(true);
-        assert_eq!(last(&app).as_deref(), Some("restart services"));
+        assert_eq!(after_pacman(&app).as_deref(), Some("restart services"));
         app.opts.update.restart_services = "never".into();
-        assert_ne!(last(&app).as_deref(), Some("restart services"));
+        assert_ne!(after_pacman(&app).as_deref(), Some("restart services"));
     }
 
     #[test]

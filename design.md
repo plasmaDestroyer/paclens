@@ -2641,8 +2641,10 @@ YYYY-MM-DD | no --noconfirm for pacman
            | know is then a guess, so ours is the other way round. Never the
            | user's own services. Not when the running kernel's modules are
            | gone: a service that needs one would stay down until the reboot.
-           | It is `paclens restart --auto`, shown in the plan, run last as a
-           | post-hook, so the shell and the dashboard cannot differ.
+           | It is `paclens restart --auto`, shown in the plan, run right after
+           | the last step on pacman's db (since 2026-12-25; it was last), so
+           | the shell and the dashboard cannot differ and sudo can be locked
+           | before cargo and the rest build.
            | sudo lists the system's own by name only where it is unlocked.
            | Reboot: besides the kernel, core packages upgraded since the boot
            | by pacman's log. So it clears itself, and upgrades made outside
@@ -2907,6 +2909,12 @@ YYYY-MM-DD | no --noconfirm for pacman
            | the user turns it on. A held name that moves to a repo is
            | pacman's, and -Syu may upgrade it. Holding it there would be a
            | partial upgrade (§3), so the notice names the repo, nothing blocks.
+
+2026-12-25 | The desktop app will use Rune, not GPUI (user decision, #83)
+           | Its window paints in 41 ms against 355, it draws without a GPU,
+           | and it builds 195 packages against 507. The cost: more memory, a
+           | larger binary, and a pre-release git dependency, so no crates.io
+           | release of the app until Rune has one.
 
 2026-12-25 | Updates stay in the dashboard
            | Replaces opening the console on start (2026-07-08). The two

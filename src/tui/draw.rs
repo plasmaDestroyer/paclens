@@ -1269,7 +1269,11 @@ fn command_lines(
         }
         // No row of its own: every source has to fit in 80x24.
         if let Some(step) = lock_after(plan, tool).and_then(|i| plan.steps.get(i)) {
-            auth.push_str(&format!("  {LOCK} after {}", step.source_id.as_str()));
+            let after = match step.kind {
+                crate::model::ActionKind::Restart => "restarts",
+                _ => step.source_id.as_str(),
+            };
+            auth.push_str(&format!("  {LOCK} after {after}"));
         }
         push("root  ", app.theme.accent, &auth);
     }

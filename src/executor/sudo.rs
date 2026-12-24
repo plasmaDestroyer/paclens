@@ -39,7 +39,7 @@ pub fn prime_command() -> Vec<String> {
 /// updates follow. Those can run third-party build scripts in the same
 /// terminal. A hook can need sudo too, whatever it is.
 pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option<usize> {
-    use crate::model::ActionKind::{PostHook, PreHook, Update};
+    use crate::model::ActionKind::{PostHook, PreHook, Restart, Update};
     if !worth_priming(plan, tool) {
         return None;
     }
@@ -48,7 +48,7 @@ pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option
         runs(&st)
             && (st.privileged
                 || st.source_id.as_str() == "aur"
-                || matches!(st.kind, PreHook | PostHook))
+                || matches!(st.kind, PreHook | PostHook | Restart))
     })?;
     plan.steps[last + 1..]
         .iter()
@@ -188,6 +188,11 @@ mod tests {
         assert_eq!(at(vec![pacman(), aur(), cargo()], Some("sudo")), Some(1));
         assert_eq!(at(vec![pacman(), cargo()], Some("sudo")), Some(0));
         assert_eq!(at(vec![pacman(), aur()], Some("sudo")), None, "none after");
+        let restart = || step("post-hook", false, ActionKind::Restart);
+        assert_eq!(
+            at(vec![pacman(), restart(), cargo()], Some("sudo")),
+            Some(1)
+        );
         assert_eq!(at(vec![cargo()], Some("sudo")), None, "never unlocked");
         assert_eq!(at(vec![pacman(), cargo()], Some("doas")), None);
         assert_eq!(

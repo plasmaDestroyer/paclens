@@ -65,21 +65,22 @@ pub fn with_hooks(
     plan
 }
 
-/// End a plan that updates packages with the restart of the quiet helpers
-/// (`paclens restart --auto`, which checks for itself whether it should). It
-/// is a post-hook: last, and no failure of the update.
+/// Restart the quiet helpers once packages are updated (`paclens restart
+/// --auto`, which checks for itself whether it should). Right after the last
+/// step on pacman's db, so sudo can be locked before anything else builds.
+/// Under the post-hook id: no failure of the update.
 pub fn with_restarts(mut plan: ActionPlan, tool: Option<&str>) -> ActionPlan {
     let updates = |s: &ActionStep| s.pacman_db && crate::executor::skip_reason(s, tool).is_none();
-    if !plan.steps.iter().any(updates) {
+    let Some(last) = plan.steps.iter().rposition(updates) else {
         return plan;
-    }
+    };
     // An update can replace this very file; its path stays.
     let program = std::env::current_exe()
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
         .unwrap_or_else(|| "paclens".into());
-    plan.steps.push(ActionStep {
-        kind: ActionKind::PostHook,
+    let restart = ActionStep {
+        kind: ActionKind::Restart,
         source_id: SourceId("post-hook".into()),
         label: "restart services".into(),
         command: vec![program, "restart".into(), "--auto".into()],
@@ -88,7 +89,8 @@ pub fn with_restarts(mut plan: ActionPlan, tool: Option<&str>) -> ActionPlan {
         interactive: true,
         pacman_db: false,
         after: None,
-    });
+    };
+    plan.steps.insert(last + 1, restart);
     plan
 }
 
@@ -723,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_update_of_packages_ends_with_restarts() {
+    fn restarts_follow_the_last_update_of_packages() {
         let step = |id: &str, pacman_db| ActionStep {
             kind: ActionKind::Update,
             source_id: SourceId(id.into()),
@@ -740,11 +742,17 @@ mod tests {
         assert_eq!(with_restarts(one.clone(), Some("sudo")), one);
         let pacman = plan(vec![step("pacman", true)]);
         assert_eq!(with_restarts(pacman.clone(), None), pacman, "it is skipped");
-        let ends = with_restarts(pacman, Some("sudo"));
-        let last = ends.steps.last().unwrap();
-        assert_eq!(last.command[1..], ["restart", "--auto"]);
-        assert!(last.kind == ActionKind::PostHook && !last.privileged);
-        assert_eq!(ends.source_count(), 1);
+        let all = plan(vec![
+            step("pacman", true),
+            step("aur", true),
+            step("cargo", false),
+        ]);
+        let all = with_restarts(all, Some("sudo"));
+        let labels: Vec<_> = all.steps.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, ["pacman", "aur", "restart services", "cargo"]);
+        let restart = &all.steps[2];
+        assert_eq!(restart.command[1..], ["restart", "--auto"]);
+        assert!(restart.kind == ActionKind::Restart && !restart.privileged);
     }
 
     #[test]
