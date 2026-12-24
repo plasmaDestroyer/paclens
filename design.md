@@ -816,7 +816,7 @@ Register the name on crates.io before publishing to AUR — even with a `0.0.1` 
 
 **sudo credential timeout.** Varies by system. `timestamp_timeout = 0` means every sudo call prompts. `NOPASSWD` means no prompt at all. Document both in README.
 
-**TOML cache size.** For a system with ~2000 packages, the TOML cache will be 2-5MB. This is fine for now. If it becomes a bottleneck (measure first), switch to MessagePack.
+**TOML cache size.** For a system with ~2000 packages, the TOML cache is about 1 MB and reads in 8 ms (§13, 2026-12-24).
 
 **Flatpak remote availability.** Campus networks, VPNs, and firewalls can block Flatpak remotes. Always timeout remote calls. Always fall back to cached data. Never block the UI on network.
 
@@ -2613,6 +2613,22 @@ YYYY-MM-DD | no --noconfirm for pacman
            | work. Join all workers before post. Ordinary update failures
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
+
+2026-12-24 | Speed, measured (#40): nothing needs squeezing
+           | Release build, 20 threads, 1737 packages, medians.
+           | First TUI frame from a warm cache 32 ms (target was 200).
+           | `status` 24 ms, `why glibc` 26 ms. Cache 1.1 MB: read 7.7 ms,
+           | write 3.9 ms, so TOML stays (the bar to leave it is 500 ms).
+           | Graph rebuild 0.7 ms. `pacman -Qi` parse 7.6 ms. Frames 0.5 ms
+           | (dashboard) and 2.7 ms (package list) at 200x60.
+           | A full scan takes 4 to 5.6 s, and the TUI does not wait for it.
+           | Not measured: large ~/.var/app folders, none here.
+
+2026-12-24 | The AUR package's check() stays on --release (#76)
+           | From nothing: build 57 s, then test build 36 s with --release
+           | or 40 s with the dev profile, which shares no dependencies.
+           | Turning LTO off through the environment would overwrite the
+           | binary package() installs. No option was faster and safe.
 
 2026-12-24 | The timer has a command, and may update (#88)
            | `paclens timer on` writes the user units #32 left to copy by
