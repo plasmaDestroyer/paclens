@@ -334,8 +334,8 @@ pub struct App {
     scan_started: Option<std::time::Instant>,
     /// What each source still out is doing.
     phases: std::collections::HashMap<SourceId, (crate::scanner::Phase, std::time::Instant)>,
-    /// The rebuild `b` showed and a second `b` runs (#35).
-    pub rebuild_armed: Option<ActionPlan>,
+    /// The plan one key press showed and a second runs (#35, #42, #48).
+    pub armed: Option<ActionPlan>,
     /// How long each check took last time, in ms (#62).
     usual: std::collections::BTreeMap<String, u64>,
     /// Package list: which source's packages are shown.
@@ -441,6 +441,22 @@ pub enum ExecKind {
     Removal,
     /// One AUR package rebuilt from the package list (#35).
     Rebuild,
+    /// One package removed from its why report (#48).
+    Remove,
+    /// One cache cleaned from the cleanup screen (#42).
+    Clean,
+}
+
+impl ExecKind {
+    /// What the console calls it, running and as a noun.
+    pub fn words(self) -> (&'static str, &'static str) {
+        match self {
+            ExecKind::Rebuild => ("rebuilding", "rebuild"),
+            ExecKind::Remove => ("removing", "removal"),
+            ExecKind::Clean => ("cleaning", "cache clean"),
+            ExecKind::Update | ExecKind::Migrate | ExecKind::Removal => ("updating", "update"),
+        }
+    }
 }
 
 /// Which field a filter query hit. Ordered best-first: the derived `Ord` is
@@ -544,7 +560,7 @@ impl App {
             scan_started: None,
             phases: Default::default(),
             usual,
-            rebuild_armed: None,
+            armed: None,
             build_only,
             pkg_source: None,
             pkg_cursor: 0,
@@ -2212,11 +2228,67 @@ impl App {
             .then(|| crate::planner::plan_rebuild(helper, std::slice::from_ref(&p.name)))
     }
 
-    pub fn finish_rebuild(&mut self, report: &ExecutionReport) {
+    /// The plan `R` runs: remove the package whose why report is on screen
+    /// (#48). An error is the reason there is none.
+    pub fn remove_plan(&self) -> Result<ActionPlan, String> {
+        let (pkg, report) = match self.screen {
+            Screen::Packages if self.why_scroll.is_some() => {
+                (self.selected_package(), self.why_report())
+            }
+            Screen::Cleanup if self.cleanup_why => {
+                let name = self.selected_orphan().unwrap_or_default();
+                let alpm = [SourceId::pacman(), SourceId::aur()];
+                let mut packages = self.scan.packages.iter();
+                (
+                    packages.find(|p| p.name == name && alpm.contains(&p.source_id)),
+                    self.cleanup_why_report(),
+                )
+            }
+            Screen::Cleanup => return Err("read why it is there first (enter), then R".into()),
+            _ => return Err("nothing here to remove".into()),
+        };
+        let (Some(pkg), Some(WhyReport::Found(why))) = (pkg, report) else {
+            return Err("no package selected".into());
+        };
+        // An unfinished or failed scan can miss the package that needs it.
+        let failed = |s: &Source| s.id == pkg.source_id && s.scan_error.is_some();
+        if !self.scan_settled()
+            || !self.source_counted(&pkg.source_id)
+            || self.scan.sources.iter().any(failed)
+        {
+            return Err("removal needs a finished scan (r on the dashboard)".into());
+        }
+        crate::planner::plan_remove(&why, pkg)
+    }
+
+    /// The plan `p` runs on the cleanup screen (#42).
+    pub fn clean_pacman_plan(&self) -> Result<ActionPlan, String> {
+        (self.screen == Screen::Cleanup)
+            .then(|| crate::planner::plan_clean_pacman(&self.scan.cache_sizes))
+            .flatten()
+            .ok_or_else(|| "nothing in pacman's cache to clean".into())
+    }
+
+    /// The plan `a` runs on the cleanup screen (#42).
+    pub fn clean_aur_plan(&self) -> Result<ActionPlan, String> {
+        let cached = self.scan.cache_sizes.aur_cache_bytes.unwrap_or(0) > 0;
+        (self.screen == Screen::Cleanup && cached)
+            .then(|| self.scan.aur_helper.helper())
+            .flatten()
+            .map(crate::planner::plan_clean_aur)
+            .ok_or_else(|| "no AUR build files to clean".into())
+    }
+
+    /// Back from a rebuild, removal or cache clean. Answering "no" to the
+    /// tool also ends here, so this does not call it a failure.
+    pub fn finish_one(&mut self, report: &ExecutionReport) {
+        let (_, what) = self.exec_kind.words();
+        self.why_scroll = None;
+        self.cleanup_why = false;
         self.flash = Some(if report.failed() > 0 {
-            "rebuild FAILED (L for the log)".to_string()
+            format!("{what} did not finish (L for the log)")
         } else {
-            "rebuilt".to_string()
+            format!("{what} done")
         });
     }
 
@@ -3595,6 +3667,74 @@ mod tests {
         assert_eq!(app.screen(), Screen::Cleanup);
         app.back_cleanup();
         assert_eq!(app.screen(), Screen::Dashboard);
+    }
+
+    #[test]
+    fn removal_needs_the_open_why_report_and_a_finished_scan() {
+        let mut app = App::new(cleanup_scan(), Theme::none(), AppOptions::test());
+        assert!(app.remove_plan().is_err(), "dashboard");
+        app.open_cleanup();
+        assert!(app.remove_plan().unwrap_err().contains("why"));
+        app.toggle_why();
+        let plan = app.remove_plan().unwrap();
+        assert_eq!(plan.steps[0].command, ["pacman", "-Rns", "orphan1"]);
+        app.set_scanning(true);
+        assert!(app.remove_plan().unwrap_err().contains("finished scan"));
+        app.set_scanning(false);
+        app.scan.sources[0].scan_error = Some("boom".into());
+        assert!(app.remove_plan().is_err(), "a failed scan can miss a user");
+    }
+
+    #[test]
+    fn the_package_list_removes_only_from_the_expanded_report() {
+        let mut app = App::new(cleanup_scan(), Theme::none(), AppOptions::test());
+        app.open_packages();
+        let names: Vec<_> = app
+            .visible_packages()
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        for (i, name) in names.iter().enumerate() {
+            app.pkg_cursor = i;
+            app.why_scroll = None;
+            assert!(app.remove_plan().is_err(), "{name}: the pane is not enough");
+            app.toggle_why();
+            assert_eq!(app.remove_plan().is_ok(), name != "useddep", "{name}");
+        }
+    }
+
+    #[test]
+    fn cache_keys_work_only_on_the_cleanup_screen_with_something_to_clean() {
+        let mut scan = cleanup_scan();
+        scan.cache_sizes.pacman_cache_reclaimable_bytes = Some(7);
+        scan.cache_sizes.paccache = "paccache -rk3".into();
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        app.open_storage();
+        assert!(
+            app.clean_pacman_plan().is_err(),
+            "storage shares the key map"
+        );
+        app.open_cleanup();
+        assert!(app.clean_pacman_plan().is_ok());
+        app.scan.cache_sizes.aur_cache_bytes = Some(0);
+        assert!(app.clean_aur_plan().is_err());
+        app.scan.cache_sizes.pacman_cache_reclaimable_bytes = Some(0);
+        assert!(app.clean_pacman_plan().is_err());
+    }
+
+    #[test]
+    fn a_no_to_the_tool_is_not_called_a_failure() {
+        let mut app = app();
+        app.exec_kind = ExecKind::Remove;
+        let mut report = sample_report();
+        app.finish_one(&report);
+        assert_eq!(app.flash(), Some("removal done"));
+        report.steps[0].status = crate::executor::StepStatus::Failed {
+            detail: "exit 1".into(),
+        };
+        app.finish_one(&report);
+        let flash = app.flash().unwrap().to_string();
+        assert!(flash.starts_with("removal did"), "{flash}");
     }
 
     #[test]

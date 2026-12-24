@@ -125,9 +125,9 @@ a separate plan that only arms after a clean copy that *you* verified.
 paclens tells you they exist and what would clear them. Deleting files it does
 not fully understand is not its job.
 
-*Intended, not yet built:* removal is **unavailable** when the verdict is
-`Unknown` — not discouraged, not behind an extra prompt. If the tool cannot say
-what breaks, it has no business offering to break it.
+Removal is **unavailable** when the verdict is `Unknown` or only inferred — not
+discouraged, not behind an extra prompt. If the tool cannot say what breaks, it
+has no business offering to break it.
 
 ### Numbers
 
@@ -2613,6 +2613,20 @@ YYYY-MM-DD | no --noconfirm for pacman
            | work. Join all workers before post. Ordinary update failures
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
+
+2026-12-24 | Cleanup and removal get keys, one item at a time (#42 #48)
+           | Replaces "no action keys" (2026-07-11). `R` works only with the
+           | why report open, in the package list and on an orphan. It needs
+           | a finished scan and a confirmed "nothing needs it"; otherwise
+           | it says what stops it. Kernels, `base`, boot loaders and
+           | microcode are refused: no package needs them, the machine does.
+           | So is a package with a running program, checked at the key press:
+           | here the graph called the running Hyprland an orphan.
+           | `p` and `a` clean one cache each, with the command the figure
+           | was measured for. First press shows, second runs, any other key
+           | forgets. `pacman -Rns` and flatpak still ask themselves.
+           | Unused runtimes stay text: `--unused` is a group, and which
+           | extensions are in use is inferred.
 
 2026-12-24 | Speed, measured (#40): nothing needs squeezing
            | Release build, 20 threads, 1737 packages, medians.

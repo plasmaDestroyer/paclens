@@ -338,7 +338,7 @@ fn run_loop(
         let action = read_action(app.input_mode(), app.exec_is_done(), app.hold_console())?;
         // A key press dismisses any flash; handlers set fresh ones below.
         app.clear_flash();
-        let armed = app.rebuild_armed.take();
+        let armed = app.armed.take();
         if !matches!(
             action,
             Action::Ignore | Action::ExecKey(_) | Action::ExecDismiss | Action::HideExec
@@ -434,21 +434,48 @@ fn run_loop(
             Action::ToggleHold => app.toggle_hold(),
             // The first press shows the command, the second runs it. Any
             // other key in between forgets it.
-            Action::Rebuild if app.exec_hidden() => {
+            Action::Rebuild | Action::Remove | Action::CleanPacman | Action::CleanAur
+                if app.exec_hidden() =>
+            {
                 app.set_flash("an update is running — u on the dashboard to show it");
             }
-            Action::Rebuild => match app.rebuild_plan() {
-                None => app.set_flash("only an AUR package can be rebuilt, with a helper"),
-                Some(plan) if armed.as_ref() != Some(&plan) => {
-                    let shown = plan.steps.iter().map(|s| s.command.join(" "));
+            Action::Rebuild | Action::Remove | Action::CleanPacman | Action::CleanAur => {
+                let (key, kind, plan) = match action {
+                    Action::Remove => ("R", app::ExecKind::Remove, app.remove_plan()),
+                    Action::CleanPacman => ("p", app::ExecKind::Clean, app.clean_pacman_plan()),
+                    Action::CleanAur => ("a", app::ExecKind::Clean, app.clean_aur_plan()),
+                    _ => (
+                        "b",
+                        app::ExecKind::Rebuild,
+                        app.rebuild_plan().ok_or_else(|| {
+                            "only an AUR package can be rebuilt, with a helper".into()
+                        }),
+                    ),
+                };
+                let tool = app.privilege_tool();
+                let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
+                let running = plan.as_ref().ok().and_then(|p| {
+                    let step = p.steps.first().filter(|_| kind == app::ExecKind::Remove)?;
+                    // Flatpak apps are not in pacman's file lists.
+                    let name = step.targets.first().filter(|_| step.pacman_db)?;
+                    scanner::in_use(&runner, name)
+                });
+                let plan = match running.map_or(plan, Err) {
+                    Ok(plan) => plan,
+                    Err(why) => {
+                        app.set_flash(why);
+                        continue;
+                    }
+                };
+                if plan.requires_sudo() && tool.is_none() {
+                    app.set_flash("no privilege tool found (sudo/doas/pkexec)");
+                } else if armed.as_ref() != Some(&plan) {
                     app.set_flash(format!(
-                        "press b again to run: {}",
-                        shown.collect::<Vec<_>>().join("; ")
+                        "press {key} again to run: {}",
+                        commands_line(&plan, tool)
                     ));
-                    app.rebuild_armed = Some(plan);
-                }
-                Some(plan) => {
-                    let tool = app.privilege_tool();
+                    app.armed = Some(plan);
+                } else {
                     app.set_db_lock(scanner::probe_db_lock());
                     if let Some(why) = app
                         .db_lock()
@@ -460,7 +487,7 @@ fn run_loop(
                         continue;
                     }
                     let (rows, cols) = draw::exec_pty_size(area.width, area.height);
-                    app.start_exec(rows, cols, app::ExecKind::Rebuild);
+                    app.start_exec(rows, cols, kind);
                     exec_session = Some(exec::start(
                         plan,
                         tool.map(String::from),
@@ -469,7 +496,7 @@ fn run_loop(
                         config.update.for_removal(),
                     ));
                 }
-            },
+            }
             Action::ToggleWhy => app.toggle_why(),
             Action::ScrollWhy(delta) => {
                 let (_, limit) = draw::expanded_why(app, area);
@@ -678,6 +705,18 @@ fn run_loop(
     }
 }
 
+/// A plan's commands on one line, as they will run.
+fn commands_line(plan: &crate::model::ActionPlan, tool: Option<&str>) -> String {
+    let shown = plan.steps.iter().map(|s| {
+        let command = crate::format::display_command(&s.command);
+        match tool.filter(|_| s.privileged) {
+            Some(tool) => format!("{tool} {command}"),
+            None => command,
+        }
+    });
+    shown.collect::<Vec<_>>().join(" && ")
+}
+
 /// Close a finished console: every console lands on a refreshing screen — no
 /// result modal (user decision 2026-07-08). Migrations return to the overlap
 /// screen for the verify/remove step.
@@ -693,7 +732,9 @@ fn finish_exec(app: &mut App, job: &mut Option<ScanJob>, config: &Config) {
         app::ExecKind::Update => app.finish_update(&report, &config.update),
         app::ExecKind::Migrate => app.finish_migration(&report),
         app::ExecKind::Removal => app.finish_removal(&report),
-        app::ExecKind::Rebuild => app.finish_rebuild(&report),
+        app::ExecKind::Rebuild | app::ExecKind::Remove | app::ExecKind::Clean => {
+            app.finish_one(&report)
+        }
     }
 }
 

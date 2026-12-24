@@ -115,7 +115,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "packages",
         &[
-            ("enter", "expand why"),
+            ("enter", "expand why, R removes"),
             ("space", "hold AUR package (paru)"),
             ("b", "rebuild AUR package"),
             ("/", "filter"),
@@ -135,7 +135,12 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     ("storage", &[("enter", "show or hide details")]),
     (
         "cleanup",
-        &[("enter", "inspect orphan"), ("n", "next finding")],
+        &[
+            ("enter", "inspect orphan"),
+            ("R", "remove it (why open)"),
+            ("p / a", "clean pacman / AUR cache"),
+            ("n", "next finding"),
+        ],
     ),
     ("history", &[("h/l", "switch pane")]),
 ];
@@ -250,16 +255,13 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
             format!(" waiting for you: {reason} ")
         }
     } else if running {
-        let doing = if app.exec_kind() == crate::tui::app::ExecKind::Rebuild {
-            "rebuilding"
-        } else {
-            "updating"
-        };
-        format!(" paclens · {doing} {} ", app.spinner())
-    } else if app.exec_kind() == crate::tui::app::ExecKind::Rebuild {
-        " paclens · rebuild finished ".to_string()
+        format!(
+            " paclens · {} {} ",
+            app.exec_kind().words().0,
+            app.spinner()
+        )
     } else {
-        " paclens · update finished ".to_string()
+        format!(" paclens · {} finished ", app.exec_kind().words().1)
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -2116,7 +2118,7 @@ fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 // ---------------------------------------------------------------------------
-// Cleanup screen — advisory only, no actions
+// Cleanup screen — one item at a time, never "clean everything"
 // ---------------------------------------------------------------------------
 
 fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
@@ -2265,18 +2267,23 @@ fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
 
     let g = theme.glyphs;
     let updown = format!("{}/{}", g.up, g.down);
-    let mut footer = keys_line(
-        theme,
-        &[
-            (&updown, "select"),
-            ("n", "next"),
-            ("enter", "why"),
-            ("esc", "back"),
-        ],
-    );
-    footer
-        .spans
-        .push(Span::styled("   advisory only", theme.dim));
+    let mut hints = vec![("n", "next"), ("enter", "why")];
+    if app.is_cleanup_why_open() {
+        hints.push(("R", "remove"));
+        hints.insert(0, (updown.as_str(), "select"));
+    } else {
+        if app.clean_pacman_plan().is_ok() {
+            hints.push(("p", "pacman cache"));
+        }
+        if app.clean_aur_plan().is_ok() {
+            hints.push(("a", "AUR cache"));
+        }
+    }
+    hints.push(("esc", "back"));
+    let footer = match app.flash() {
+        Some(flash) => Line::styled(flash.to_string(), theme.accent),
+        None => keys_line(theme, &hints),
+    };
     frame.render_widget(Paragraph::new(footer), chunks[1]);
 }
 
@@ -2515,10 +2522,7 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
             }],
         ),
         Line::default(),
-        Line::from(Span::styled(
-            "suggested — review, then run yourself:",
-            theme.dim,
-        )),
+        Line::from(Span::styled("suggested commands:", theme.dim)),
     ]);
     // Only suggest what would actually do something.
     if sizes.pacman_cache_reclaimable_bytes != Some(0) {
@@ -2697,7 +2701,11 @@ fn why_rows(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
 }
 
 pub(super) fn expanded_why(app: &App, area: Rect) -> (Paragraph<'static>, u16) {
-    let block = panel(&app.theme, " why - j/k scroll, esc back ").padding(Padding::ZERO);
+    let mut block =
+        panel(&app.theme, " why - j/k scroll, R remove, esc back ").padding(Padding::ZERO);
+    if let Some(flash) = app.flash() {
+        block = block.title_bottom(Span::styled(format!(" {flash} "), app.theme.accent));
+    }
     let inner = block.inner(area);
     let lines = app
         .why_report()
@@ -5182,7 +5190,6 @@ mod tests {
             text.contains("2 more"),
             "the cap must say what it hid:\n{text}"
         );
-        // The screen still has no action keys: this is text you run yourself.
         assert!(!text.contains("--noconfirm"), "{text}");
     }
 
@@ -5400,6 +5407,16 @@ mod tests {
         assert!(render(&app, 80, 24).contains("glibc-1-1-any.pkg.tar.zst"));
         app.back_packages();
         assert_eq!(app.input_mode(), crate::tui::app::InputMode::Packages);
+    }
+
+    #[test]
+    fn the_expanded_why_shows_the_armed_command() {
+        let mut app = pkg_app();
+        app.toggle_why();
+        assert!(render(&app, 80, 24).contains("R remove"));
+        app.set_flash("press R again to run: sudo pacman -Rns firefox");
+        let text = render(&app, 80, 24);
+        assert!(text.contains("run: sudo pacman -Rns firefox"), "{text}");
     }
 
     #[test]
@@ -5997,6 +6014,8 @@ mod tests {
             "reclaimable missing:\n{text}"
         );
         assert!(text.contains("paccache -rk3"), "{text}");
+        let small = render(&app, 80, 24);
+        assert!(small.contains("p pacman cache"), "{small}");
         assert!(!text.contains("paru build cache"), "no paru row:\n{text}");
         assert!(!text.contains("paru -Sc --aur"), "{text}");
     }
@@ -6031,11 +6050,12 @@ mod tests {
             text.contains("review each orphan"),
             "review hint missing:\n{text}"
         );
-        assert!(text.contains("advisory only"), "{text}");
-        assert!(render(&app, 80, 24).lines().any(|l| {
-            l.trim_end_matches(['|', ' ', '│'])
-                .ends_with("advisory only")
-        }));
+        let small = render(&app, 80, 24);
+        assert!(
+            !small.contains("p pacman cache"),
+            "the figure is unknown:\n{small}"
+        );
+        assert!(!small.contains("R remove"), "why is not open:\n{small}");
 
         // Enter swaps the right pane to the orphan's why report.
         app.toggle_why();

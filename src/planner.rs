@@ -5,9 +5,10 @@
 
 use std::path::Path;
 
+use crate::analyzer::{Verdict, WhyDetail};
 use crate::model::{
-    ActionKind, ActionPlan, ActionStep, Direction, FlatpakScope, MigrationReport, OverlapCandidate,
-    PathKind, PathMapping, ScanResult, SourceId, SourceKind,
+    ActionKind, ActionPlan, ActionStep, Confidence, Direction, FlatpakScope, MigrationReport,
+    OverlapCandidate, Package, PathKind, PathMapping, ScanResult, SourceId, SourceKind,
 };
 use crate::providers::{aur, cargo, flatpak, pacman};
 
@@ -405,6 +406,143 @@ pub fn rollback_lines(report: &MigrationReport, backup_dir: &Path) -> Vec<String
         .collect()
 }
 
+/// The command, target and privilege of one Flatpak app's uninstall. `None`
+/// when the scan does not say exactly which ref and installation it is.
+fn flatpak_uninstall(
+    name: &str,
+    scope: Option<FlatpakScope>,
+    installation: Option<&str>,
+    reference: Option<&str>,
+) -> Option<(Vec<String>, String, bool)> {
+    let scope = scope?;
+    let flag = match (scope, installation?) {
+        (FlatpakScope::User, "user") | (FlatpakScope::System, "system") => scope.flag().to_owned(),
+        (FlatpakScope::System, name) if !name.is_empty() && name != "user" => {
+            format!("--installation={name}")
+        }
+        _ => return None,
+    };
+    let reference = reference?;
+    let mut parts = reference.split('/');
+    if parts.next() != Some(name)
+        || parts.next()?.is_empty()
+        || parts.next()?.is_empty()
+        || parts.next().is_some()
+    {
+        return None;
+    }
+    let target = format!("app/{reference}");
+    let command = vec!["flatpak".into(), "uninstall".into(), flag, target.clone()];
+    Some((command, target, scope.needs_privilege()))
+}
+
+/// Packages the machine itself uses. No package requires them, so the graph
+/// calls them safe to remove, and it is wrong.
+fn machine_needs(name: &str) -> bool {
+    name.starts_with("linux")
+        || [
+            "base",
+            "grub",
+            "limine",
+            "refind",
+            "syslinux",
+            "amd-ucode",
+            "intel-ucode",
+        ]
+        .contains(&name)
+}
+
+/// Remove one package whose why report is on screen (#48). Only a confirmed
+/// "nothing needs it" gives a plan; everything else is the reason it does not
+/// (design §3).
+pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String> {
+    let name = &pkg.name;
+    match (&why.verdict, why.confidence) {
+        (Verdict::IsADependency, _) => {
+            let more = match why.required_by.len() {
+                0 | 1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            let first = why.required_by.first().map_or("something", String::as_str);
+            return Err(format!("{name} stays: needed by {first}{more}"));
+        }
+        (Verdict::LikelySafe, Confidence::Confirmed) => {}
+        _ => return Err(format!("{name} stays: cannot tell what would break")),
+    }
+    let alpm = [SourceId::pacman(), SourceId::aur()].contains(&pkg.source_id);
+    if alpm && machine_needs(name) {
+        return Err(format!(
+            "{name} stays: this machine may not start without it"
+        ));
+    }
+    let (command, target, privileged) = if alpm {
+        let command = vec!["pacman".into(), "-Rns".into(), name.clone()];
+        (command, name.clone(), true)
+    } else if pkg.source_id == SourceId::flatpak() {
+        flatpak_uninstall(
+            name,
+            pkg.scope,
+            pkg.installation.as_deref(),
+            pkg.flatpak_ref.as_deref(),
+        )
+        .ok_or(format!("{name} stays: its exact Flatpak ref is unknown"))?
+    } else {
+        return Err("only pacman, AUR and Flatpak packages can be removed here".into());
+    };
+    Ok(ActionPlan {
+        steps: vec![ActionStep {
+            label: format!("{} · remove", pkg.source_id),
+            source_id: pkg.source_id.clone(),
+            kind: ActionKind::Remove,
+            targets: vec![target],
+            command,
+            privileged,
+            // Both tools list what goes and ask before doing it.
+            interactive: true,
+            pacman_db: alpm,
+            after: None,
+        }],
+    })
+}
+
+/// Clean pacman's cache with the command the shown figure was measured for
+/// (#42). `None` when there is nothing it would free, or no figure.
+pub fn plan_clean_pacman(sizes: &crate::model::CacheSizes) -> Option<ActionPlan> {
+    sizes.pacman_cache_reclaimable_bytes.filter(|n| *n > 0)?;
+    let step = |command: &str| ActionStep {
+        label: "pacman · cache".into(),
+        source_id: SourceId::pacman(),
+        kind: ActionKind::Remove,
+        targets: vec!["old package files".into()],
+        command: command.split_whitespace().map(String::from).collect(),
+        privileged: true,
+        interactive: false,
+        // Not while pacman may be downloading into the same folder.
+        pacman_db: true,
+        after: None,
+    };
+    let commands = sizes.paccache.split(" && ").filter(|c| !c.is_empty());
+    let steps: Vec<_> = commands.map(step).collect();
+    (!steps.is_empty()).then_some(ActionPlan { steps })
+}
+
+/// Clean the AUR helper's build cache with its own command, which asks first.
+pub fn plan_clean_aur(helper: aur::AurHelper) -> ActionPlan {
+    ActionPlan {
+        steps: vec![ActionStep {
+            label: "aur · cache".into(),
+            source_id: SourceId::aur(),
+            kind: ActionKind::Remove,
+            targets: vec!["AUR build files".into()],
+            command: helper.clean_command(),
+            privileged: false,
+            interactive: true,
+            pacman_db: false,
+            after: None,
+        }],
+    }
+}
+
 /// The source side's removal plan — built only after the user
 /// verified the target works, and always behind its own confirmation. `None`
 /// when the candidate is missing that side.
@@ -426,32 +564,13 @@ pub fn plan_removal(report: &MigrationReport, candidate: &OverlapCandidate) -> O
         // (no -y).
         Direction::ToNative => {
             let app = candidate.flatpak_app.as_ref()?;
-            let scope = app.scope?;
-            let flag = match (scope, app.installation.as_deref()?) {
-                (FlatpakScope::User, "user") | (FlatpakScope::System, "system") => {
-                    scope.flag().to_owned()
-                }
-                (FlatpakScope::System, name) if !name.is_empty() && name != "user" => {
-                    format!("--installation={name}")
-                }
-                _ => return None,
-            };
-            let reference = app.flatpak_ref.as_deref()?;
-            let mut parts = reference.split('/');
-            if parts.next() != Some(app.name.as_str())
-                || parts.next()?.is_empty()
-                || parts.next()?.is_empty()
-                || parts.next().is_some()
-            {
-                return None;
-            }
-            let target = format!("app/{reference}");
-            (
-                app.source_id.clone(),
-                vec![target.clone()],
-                vec!["flatpak".into(), "uninstall".into(), flag, target],
-                scope.needs_privilege(),
-            )
+            let (command, target, privileged) = flatpak_uninstall(
+                &app.name,
+                app.scope,
+                app.installation.as_deref(),
+                app.flatpak_ref.as_deref(),
+            )?;
+            (app.source_id.clone(), vec![target], command, privileged)
         }
     };
     Some(ActionPlan {
@@ -1142,6 +1261,92 @@ mod tests {
         assert!(commands(&plan).contains(
             &"cp -aT /home/t/.var/app/org.videolan.VLC/config/vlc /home/t/.config/vlc".to_string()
         ));
+    }
+
+    fn why_detail(pkg: &Package, verdict: Verdict, confidence: Confidence) -> WhyDetail {
+        let scan = scan();
+        let graph = crate::analyzer::DepGraph::build(&scan);
+        match crate::analyzer::why_package(&scan, &graph, pkg, 1) {
+            crate::analyzer::WhyReport::Found(d) => WhyDetail {
+                verdict,
+                confidence,
+                ..d
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_package_is_removed_only_when_nothing_certainly_needs_it() {
+        let mut p = flatpak_pkg("foo", FlatpakScope::User);
+        p.source_id = SourceId::pacman();
+        let sure = |p: &Package| why_detail(p, Verdict::LikelySafe, Confidence::Confirmed);
+
+        let step = plan_remove(&sure(&p), &p).unwrap().steps.remove(0);
+        assert_eq!(step.command, ["pacman", "-Rns", "foo"]);
+        assert!(step.privileged && step.interactive && step.pacman_db);
+
+        for (verdict, confidence) in [
+            (Verdict::Unclear, Confidence::Unknown),
+            (Verdict::LikelySafe, Confidence::Inferred),
+            (Verdict::LikelySafe, Confidence::Unknown),
+        ] {
+            let why = why_detail(&p, verdict, confidence);
+            let err = plan_remove(&why, &p).unwrap_err();
+            assert!(err.contains("cannot tell"), "{err}");
+        }
+        let mut why = why_detail(&p, Verdict::IsADependency, Confidence::Confirmed);
+        why.required_by = vec!["bar".into(), "baz".into(), "qux".into()];
+        let err = plan_remove(&why, &p).unwrap_err();
+        assert_eq!(err, "foo stays: needed by bar and 2 more");
+
+        for name in ["base", "linux", "linux-zen", "linux-firmware", "grub"] {
+            p.name = name.into();
+            let err = plan_remove(&sure(&p), &p).unwrap_err();
+            assert!(err.contains("may not start"), "{err}");
+        }
+        p.source_id = SourceId::cargo();
+        assert!(plan_remove(&sure(&p), &p).is_err());
+    }
+
+    #[test]
+    fn a_flatpak_app_is_removed_by_its_exact_ref() {
+        let mut p = flatpak_pkg("org.x.App", FlatpakScope::User);
+        p.installation = Some("user".into());
+        p.flatpak_ref = Some("org.x.App/x86_64/stable".into());
+        let why = why_detail(&p, Verdict::LikelySafe, Confidence::Confirmed);
+        let step = plan_remove(&why, &p).unwrap().steps.remove(0);
+        assert_eq!(
+            step.command,
+            [
+                "flatpak",
+                "uninstall",
+                "--user",
+                "app/org.x.App/x86_64/stable"
+            ]
+        );
+        assert!(!step.privileged && !step.pacman_db);
+        p.flatpak_ref = None;
+        assert!(plan_remove(&why, &p).is_err());
+    }
+
+    #[test]
+    fn a_cache_clean_runs_the_command_the_figure_was_measured_for() {
+        let mut sizes = CacheSizes {
+            pacman_cache_reclaimable_bytes: Some(5),
+            paccache: "paccache -rk2 && paccache -ruk0".into(),
+            ..CacheSizes::default()
+        };
+        let plan = plan_clean_pacman(&sizes).unwrap();
+        assert_eq!(commands(&plan), ["paccache -rk2", "paccache -ruk0"]);
+        assert!(plan.steps.iter().all(|s| s.privileged && s.pacman_db));
+        for none in [Some(0), None] {
+            sizes.pacman_cache_reclaimable_bytes = none;
+            assert!(plan_clean_pacman(&sizes).is_none());
+        }
+        let step = plan_clean_aur(aur::AurHelper::Paru).steps.remove(0);
+        assert_eq!(step.command, ["paru", "-Sc", "--aur"]);
+        assert!(!step.privileged, "a helper never runs under sudo");
     }
 
     #[test]

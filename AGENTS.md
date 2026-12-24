@@ -168,4 +168,4 @@ Single binary, no daemon, sudo only for pacman updates.
 - **Never:** any non-Arch distro.
 - **Not without a decision first:** a daemon or resident process (a systemd *user timer* invoking a short-lived run is fine; a daemon is not), a plugin system, remote/multi-host operation.
 - **Do not add extension points for deferred features.** Build for what exists. *(The v0.6 source work is the one sanctioned exception — see above.)*
-- Destructive cleanup automation stays behind the trust ladder: the cleanup screen deliberately has **no action keys**. Suggestions are copiable text until that changes deliberately.
+- **No bulk cleanup, ever.** The cleanup screen acts on one item per key: `R` from an open why report, `p`/`a` for one cache each. The first press shows the command, the second runs it (design §13, 2026-12-24). Orphans are never removed as a group.

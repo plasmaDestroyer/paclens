@@ -346,6 +346,40 @@ pub fn probe_db_lock() -> crate::analyzer::dblock::DbLock {
     )
 }
 
+/// Why `name` must not be removed right now: one of its programs is running
+/// (#48). The graph cannot see this: a desktop session nothing depends on
+/// reads as "likely safe". Not being able to look is a reason too.
+pub fn in_use(runner: &dyn CommandRunner, name: &str) -> Option<String> {
+    in_use_at(runner, name, Path::new("/proc"))
+}
+
+fn in_use_at(runner: &dyn CommandRunner, name: &str, proc_root: &Path) -> Option<String> {
+    let files = runner.run("pacman", &["-Ql", name]).ok();
+    let (Some(files), Ok(entries)) = (
+        files.filter(|out| out.exit_code == 0),
+        std::fs::read_dir(proc_root),
+    ) else {
+        return Some(format!("{name} stays: cannot tell whether it is running"));
+    };
+    let owned: std::collections::HashSet<&str> = files
+        .stdout
+        .lines()
+        .filter_map(|l| l.split_once(' ').map(|(_, path)| path))
+        .collect();
+    entries.flatten().find_map(|entry| {
+        let dir = entry.path();
+        // Another user's `exe` cannot be read; the command line can.
+        let program = std::fs::read_link(dir.join("exe"))
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|_| std::fs::read_to_string(dir.join("cmdline")))
+            .ok()?;
+        let program = program.split('\0').next()?.trim_end_matches(" (deleted)");
+        owned
+            .contains(program)
+            .then(|| format!("{name} stays: {program} is running"))
+    })
+}
+
 /// [`probe_db_lock`] against any lock path and `/proc` tree: the seam the
 /// tests use. A read that fails for any reason but the process exiting
 /// counts as not seeing, never as "nothing there" — a failed look must not
@@ -2898,6 +2932,27 @@ mod tests {
         assert_eq!(scan.cache_sizes.pacman_cache_bytes, None);
         // Sources are still listed (per config) but marked unavailable.
         assert!(scan.sources.iter().all(|s| !s.available));
+    }
+
+    #[test]
+    fn a_package_with_a_running_program_is_in_use() {
+        let proc = std::env::temp_dir().join(format!("paclens-in-use-{}", std::process::id()));
+        for pid in ["10", "20"] {
+            std::fs::create_dir_all(proc.join(pid)).unwrap();
+        }
+        std::os::unix::fs::symlink("/usr/bin/wm (deleted)", proc.join("10/exe")).unwrap();
+        std::fs::write(proc.join("20/cmdline"), "/usr/bin/daemon\0--flag\0").unwrap();
+        let runner = MockRunner::new()
+            .with("pacman -Ql wm", "wm /usr/bin/\nwm /usr/bin/wm\n", 0)
+            .with("pacman -Ql daemon", "daemon /usr/bin/daemon\n", 0)
+            .with("pacman -Ql idle", "idle /usr/bin/idle\n", 0)
+            .with("pacman -Ql gone", "", 1);
+        let why = |name| super::in_use_at(&runner, name, &proc);
+        assert_eq!(why("wm").unwrap(), "wm stays: /usr/bin/wm is running");
+        assert!(why("daemon").unwrap().contains("/usr/bin/daemon"));
+        assert_eq!(why("idle"), None);
+        assert!(why("gone").unwrap().contains("cannot tell"));
+        std::fs::remove_dir_all(&proc).unwrap();
     }
 
     #[test]

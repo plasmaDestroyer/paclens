@@ -58,6 +58,11 @@ pub enum Action {
     ToggleHold,
     /// Package list → show the rebuild command, then run it (#35).
     Rebuild,
+    /// Remove the package whose why report is open (#48).
+    Remove,
+    /// Cleanup → clean pacman's cache, or the AUR helper's (#42).
+    CleanPacman,
+    CleanAur,
     ScrollWhy(i16),
     /// Package list → move the divider: `]` right (a wider table, `+`), `[`
     /// left (a wider pane, `-`). The sign is the pane's, so it reads inverted
@@ -162,8 +167,8 @@ pub fn map_overlaps_key(key: KeyEvent) -> Action {
 }
 
 /// Cleanup screen key map: nav, Enter/w opens the selected orphan's why
-/// panel (the roadmap rule: understand before removing), back, quit.
-/// Advisory only — no actions.
+/// panel (the roadmap rule: understand before removing), back, quit. `R`
+/// works only with that panel open; `p` and `a` clean one cache each (#42).
 pub fn map_cleanup_key(key: KeyEvent) -> Action {
     if is_quit(&key) {
         return Action::Quit;
@@ -172,6 +177,9 @@ pub fn map_cleanup_key(key: KeyEvent) -> Action {
         KeyCode::Down | KeyCode::Char('j') => Action::Next,
         KeyCode::Up | KeyCode::Char('k') => Action::Prev,
         KeyCode::Char('n') => Action::NextFinding,
+        KeyCode::Char('R') => Action::Remove,
+        KeyCode::Char('p') => Action::CleanPacman,
+        KeyCode::Char('a') => Action::CleanAur,
         KeyCode::Enter | KeyCode::Char('w') | KeyCode::Char('W') => Action::ToggleWhy,
         KeyCode::Esc => Action::Back,
         _ => Action::Ignore,
@@ -218,8 +226,12 @@ pub fn map_packages_key(key: KeyEvent) -> Action {
     }
 }
 
-/// Expanded why is a read-only pager, including when it shows commands.
+/// Expanded why is a pager. `R` is its one action: the report it needs to
+/// have been shown is this one (#48).
 pub fn map_why_key(key: KeyEvent) -> Action {
+    if key.code == KeyCode::Char('R') {
+        return Action::Remove;
+    }
     match map_log_key(key) {
         Action::Next => Action::ScrollWhy(1),
         Action::Prev => Action::ScrollWhy(-1),
@@ -517,10 +529,16 @@ mod tests {
             .map(KeyCode::Char)
             .chain([KeyCode::Enter, KeyCode::Esc])
         {
-            assert!(matches!(
-                map_why_key(plain(code)),
-                Action::ScrollWhy(_) | Action::Back | Action::Ignore
-            ));
+            // `R` removes the package; the downgrade command stays text.
+            assert!(
+                matches!(
+                    map_why_key(plain(code)),
+                    Action::Remove if code == KeyCode::Char('R')
+                ) || matches!(
+                    map_why_key(plain(code)),
+                    Action::ScrollWhy(_) | Action::Back | Action::Ignore
+                )
+            );
             assert!(!matches!(
                 map_packages_key(plain(code)),
                 Action::Execute | Action::RunMigration
@@ -615,6 +633,10 @@ mod tests {
             map_cleanup_key(plain(KeyCode::Char('n'))),
             Action::NextFinding
         );
+        assert_eq!(map_cleanup_key(plain(KeyCode::Char('R'))), Action::Remove);
+        assert_eq!(map_cleanup_key(plain(KeyCode::Char('r'))), Action::Ignore);
+        assert_eq!(map_why_key(plain(KeyCode::Char('R'))), Action::Remove);
+        assert_eq!(map_packages_key(plain(KeyCode::Char('R'))), Action::Ignore);
         assert_eq!(map_cleanup_key(plain(KeyCode::Char('j'))), Action::Next);
         assert_eq!(map_cleanup_key(plain(KeyCode::Enter)), Action::ToggleWhy);
         assert_eq!(

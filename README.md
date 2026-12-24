@@ -27,8 +27,8 @@ your system uninvited.
 paclens is **not** a package manager. It wraps `pacman` and `flatpak`, reads
 their state, and presents it. Updates run the real commands in a terminal
 emulated inside the TUI — sudo and pacman prompt you exactly as they would in
-your shell. Everything else is advisory: the only thing paclens ever removes
-is the source side of a migration, after you have verified the copy.
+your shell. It removes a package only from its `why` report, only when nothing
+needs it, and only one at a time.
 
 ## Features
 
@@ -138,6 +138,8 @@ detection and the update step go away.
 | `x` | overlaps | run the migration copy — backup first, unprivileged |
 | `R` | overlaps | remove the source side — armed only after a clean copy |
 | `enter` | cleanup | why report for the selected orphan |
+| `R` | open why report | remove that package: shows the command, `R` again runs it. Not offered when something needs it or paclens cannot tell |
+| `p` / `a` | cleanup | clean the pacman cache / AUR build files: shows the command, the same key again runs it |
 | `enter` / `l` | history | scroll the selected transaction's packages |
 | `esc` | everywhere | back / unwind |
 | `q` | everywhere | quit |
