@@ -332,6 +332,8 @@ pub struct App {
     /// When the running scan started — the clock the `count` placeholder
     /// animates against.
     scan_started: Option<std::time::Instant>,
+    /// What each source still out is doing.
+    phases: std::collections::HashMap<SourceId, crate::scanner::Phase>,
     /// Package list: which source's packages are shown.
     pkg_source: Option<SourceId>,
     /// Package list: cursor over `visible_packages()`.
@@ -530,6 +532,7 @@ impl App {
             scanning: false,
             carried: std::collections::HashSet::new(),
             scan_started: None,
+            phases: Default::default(),
             pkg_source: None,
             pkg_cursor: 0,
             why_scroll: None,
@@ -597,6 +600,10 @@ impl App {
                 .filter(|s| s.last_scanned.is_none())
                 .map(|s| s.id.clone())
                 .collect();
+            // Half of a source's answer (the AUR's updates before its
+            // packages) is not shown, and must not pile up in what is carried.
+            scan.packages.retain(|p| !pending.contains(&p.source_id));
+            scan.updates.retain(|u| !pending.contains(&u.source_id));
             for id in pending {
                 let previous: Vec<Package> = self
                     .scan
@@ -816,6 +823,42 @@ impl App {
     }
     pub fn set_scanning(&mut self, scanning: bool) {
         self.scanning = scanning;
+        self.phases.clear();
+    }
+
+    pub fn set_phase(&mut self, id: SourceId, phase: crate::scanner::Phase) {
+        self.phases.insert(id, phase);
+    }
+
+    /// What a source still out is doing, in at most `width` columns. A number
+    /// that does not fit is left out, never cut short.
+    pub fn phase_label(&self, id: &SourceId, width: usize) -> String {
+        use crate::scanner::Phase;
+        let label = match self.phases.get(id) {
+            Some(Phase::Reading(n)) => {
+                // `pacman -Qi` lists the AUR's packages too. The last scan's
+                // count is only a guide, so it goes once it is passed.
+                let last = self
+                    .scan
+                    .packages
+                    .iter()
+                    .filter(|p| p.source_id == SourceId::pacman() || p.source_id == SourceId::aur())
+                    .count();
+                if *n <= last {
+                    format!("read {n}/{last}")
+                } else {
+                    format!("read {n}")
+                }
+            }
+            Some(Phase::Checking) => "checking".into(),
+            Some(Phase::Measuring(done, all)) => format!("sizes {done}/{all}"),
+            None => "scanning".into(),
+        };
+        if label.len() <= width {
+            label
+        } else {
+            "scanning".into()
+        }
     }
 
     /// Advance the spinner (called on every loop tick).

@@ -56,10 +56,11 @@ impl PacmanProvider<'_> {
         super::binary_on_path(PACMAN_BIN)
     }
 
-    pub fn scan_installed(&self) -> Result<Vec<Package>, ProviderError> {
+    /// `seen` hears how many packages pacman has listed so far.
+    pub fn scan_installed(&self, seen: &dyn Fn(usize)) -> Result<Vec<Package>, ProviderError> {
         let out = self
             .runner
-            .run(PACMAN_BIN, &["-Qi"])
+            .run_counting(PACMAN_BIN, &["-Qi"], seen)
             .map_err(|source| ProviderError::Exec {
                 program: PACMAN_BIN.to_string(),
                 source,
@@ -549,7 +550,9 @@ core binutils 2.47-4
 
     fn scan(fixture: &str) -> Vec<Package> {
         let runner = MockRunner::new().with("pacman -Qi", fixture, 0);
-        PacmanProvider::new(&runner).scan_installed().unwrap()
+        PacmanProvider::new(&runner)
+            .scan_installed(&|_| {})
+            .unwrap()
     }
 
     #[test]
@@ -660,7 +663,11 @@ core binutils 2.47-4
     #[test]
     fn scan_installed_nonzero_exit_is_error() {
         let runner = MockRunner::new().with("pacman -Qi", "", 1);
-        assert!(PacmanProvider::new(&runner).scan_installed().is_err());
+        assert!(
+            PacmanProvider::new(&runner)
+                .scan_installed(&|_| {})
+                .is_err()
+        );
     }
 
     /// The `pacman -Qu` fallback path: checkupdates injected as absent.

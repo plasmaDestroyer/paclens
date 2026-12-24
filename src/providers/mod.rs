@@ -35,6 +35,18 @@ pub struct CommandOutput {
 /// — providers decide whether that is a failure.
 pub trait CommandRunner: Send + Sync {
     fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput>;
+
+    /// [`run`](Self::run), telling `seen` how many blank-line-ended records
+    /// the command has printed so far. Reporting is optional: a runner that
+    /// has the output all at once has no progress to report.
+    fn run_counting(
+        &self,
+        program: &str,
+        args: &[&str],
+        _seen: &dyn Fn(usize),
+    ) -> std::io::Result<CommandOutput> {
+        self.run(program, args)
+    }
 }
 
 /// Runs commands via [`std::process::Command`], killing anything that runs
@@ -61,8 +73,18 @@ impl Default for SystemCommandRunner {
 
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput> {
-        use std::io::Read;
+        self.run_counting(program, args, &|_| {})
+    }
+
+    fn run_counting(
+        &self,
+        program: &str,
+        args: &[&str],
+        seen: &dyn Fn(usize),
+    ) -> std::io::Result<CommandOutput> {
+        use std::io::{BufRead, BufReader, Read};
         use std::process::Stdio;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let mut command = std::process::Command::new(program);
         // Ownership answers include a translated diagnostic on stderr.
@@ -78,11 +100,18 @@ impl CommandRunner for SystemCommandRunner {
 
         // Drain the pipes on threads so a chatty child can't deadlock on a
         // full pipe while we wait.
+        let records = std::sync::Arc::new(AtomicUsize::new(0));
         let drain = |reader: Option<Box<dyn Read + Send>>| {
+            let records = records.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
-                if let Some(mut r) = reader {
-                    let _ = r.read_to_end(&mut buf);
+                if let Some(r) = reader {
+                    let mut r = BufReader::new(r);
+                    while r.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+                        if buf.ends_with(b"\n\n") {
+                            records.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                 }
                 buf
             })
@@ -91,7 +120,13 @@ impl CommandRunner for SystemCommandRunner {
         let stderr = drain(child.stderr.take().map(|s| Box::new(s) as _));
 
         let started = std::time::Instant::now();
+        let mut reported = 0;
         let status = loop {
+            let count = records.load(Ordering::Relaxed);
+            if count > reported {
+                reported = count;
+                seen(count);
+            }
             if let Some(status) = child.try_wait()? {
                 break status;
             }
@@ -269,6 +304,25 @@ mod tests {
         assert_eq!(out.stdout.trim(), "hi");
         assert_eq!(out.stderr.trim(), "err");
         assert_eq!(out.exit_code, 3);
+    }
+
+    #[test]
+    fn records_are_counted_while_the_command_still_runs() {
+        let seen = std::sync::Mutex::new(Vec::new());
+        let out = SystemCommandRunner::default()
+            .run_counting(
+                "sh",
+                &[
+                    "-c",
+                    "printf 'a\\nb\\n\\nc\\n\\n'; sleep 0.3; printf 'd\\n\\n'",
+                ],
+                &|n| seen.lock().expect("lock").push(n),
+            )
+            .expect("runs");
+        assert_eq!(out.stdout, "a\nb\n\nc\n\nd\n\n", "nothing is lost");
+        let seen = seen.into_inner().expect("lock");
+        assert!(seen.contains(&2), "two were in before it ended: {seen:?}");
+        assert!(seen.is_sorted(), "{seen:?}");
     }
 
     #[test]

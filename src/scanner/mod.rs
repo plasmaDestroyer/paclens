@@ -488,11 +488,31 @@ pub fn scan_and_store(runner: &dyn CommandRunner, config: &Config) -> anyhow::Re
     scan_and_store_with(runner, config, &|_| {})
 }
 
+/// What a running scan tells its caller.
+pub enum Progress {
+    /// A lane landed: every source carrying `last_scanned` is real.
+    Partial(Box<ScanResult>),
+    /// What a source still out is doing.
+    Phase(SourceId, Phase),
+}
+
+/// What a source's lane is doing. Only what can be counted has a number: an
+/// update check is one network call, so it has a name and nothing else (#61).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Packages read so far.
+    Reading(usize),
+    /// Asking what is out of date.
+    Checking,
+    /// App data directories measured, out of how many.
+    Measuring(usize, usize),
+}
+
 /// [`scan_and_store`], reporting partial results as each lane lands.
 pub fn scan_and_store_with(
     runner: &dyn CommandRunner,
     config: &Config,
-    progress: &dyn Fn(ScanResult),
+    progress: &dyn Fn(Progress),
 ) -> anyhow::Result<ScanResult> {
     let cache = cache::Cache::locate()?;
     let mut scan = scan_with_progress(runner, config, progress);
@@ -644,7 +664,7 @@ pub(crate) fn check_npm(scan: &mut ScanResult, runner: &dyn CommandRunner) {
 pub fn scan_with_progress(
     runner: &dyn CommandRunner,
     config: &Config,
-    progress: &dyn Fn(ScanResult),
+    progress: &dyn Fn(Progress),
 ) -> ScanResult {
     let pacman_available = PacmanProvider::new(runner).is_available();
     let flatpak_available = FlatpakProvider::new(runner).is_available();
@@ -733,6 +753,8 @@ type FlatpakLane = (
 /// Lanes report as they land rather than all at the end, so the dashboard can
 /// fill in a row at a time (design §13, 2026-09-09).
 enum LaneResult {
+    /// Not a result yet: what the lane is doing.
+    Phase(SourceId, Phase),
     InventoryError(SourceId, String),
     Error(SourceId, String),
     Pacman(Vec<Package>, Vec<PendingUpdate>),
@@ -820,7 +842,7 @@ fn assemble(
     found: Availability,
     aur_helper: aur::HelperChoice,
     home_dir: Option<&Path>,
-    progress: &dyn Fn(ScanResult),
+    progress: &dyn Fn(Progress),
 ) -> ScanResult {
     let Availability {
         pacman: pacman_available,
@@ -850,7 +872,8 @@ fn assemble(
     let mut parts = Parts::default();
     // The sources exist from the moment their binaries are found: the first
     // frame the user sees is a dashboard with rows, not a splash.
-    progress(compose(
+    let partial = |scan| progress(Progress::Partial(Box::new(scan)));
+    partial(compose(
         &parts,
         &ComposeInput {
             now,
@@ -874,9 +897,15 @@ fn assemble(
                 return;
             }
             let provider = PacmanProvider::with_checkupdates(runner, checkupdates_available);
+            let phase = |phase| {
+                let _ = pacman_tx.send(LaneResult::Phase(SourceId::pacman(), phase));
+            };
             let (pkgs, ups, error) = collect_provider(
-                provider.scan_installed(),
-                || provider.scan_updates(),
+                provider.scan_installed(&|n| phase(Phase::Reading(n))),
+                || {
+                    phase(Phase::Checking);
+                    provider.scan_updates()
+                },
                 SourceId::pacman(),
             );
             if let Some(error) = error {
@@ -890,18 +919,26 @@ fn assemble(
             if !lanes.flatpak {
                 return;
             }
+            let phase = |phase| {
+                let _ = flatpak_tx.send(LaneResult::Phase(SourceId::flatpak(), phase));
+            };
             let (pkgs, ups, error) = {
                 let provider = FlatpakProvider::new(runner);
                 collect_provider(
                     provider.scan_installed(),
-                    || provider.scan_updates(),
+                    || {
+                        phase(Phase::Checking);
+                        provider.scan_updates()
+                    },
                     SourceId::flatpak(),
                 )
             };
             if let Some(error) = error {
                 let _ = flatpak_tx.send(error);
             }
-            let sizes = gather_profile_sizes(runner, flatpak_profile_dir, &pkgs);
+            let sizes = gather_profile_sizes(runner, flatpak_profile_dir, &pkgs, &|done, all| {
+                phase(Phase::Measuring(done, all))
+            });
             let _ = flatpak_tx.send(LaneResult::Flatpak((pkgs, ups, sizes)));
         });
 
@@ -947,6 +984,7 @@ fn assemble(
                 // an empty source rather than a failure (design §6).
                 None => Vec::new(),
             };
+            let _ = cargo_tx.send(LaneResult::Phase(SourceId::cargo(), Phase::Checking));
             let updates = match crate::providers::cargo::scan_updates(runner) {
                 Ok(ups) => ups,
                 Err(err) => {
@@ -1016,6 +1054,7 @@ fn assemble(
             let _ = aur_tx.send(LaneResult::AurForeign(foreign));
 
             let updates = if let Some(helper) = helper {
+                let _ = aur_tx.send(LaneResult::Phase(SourceId::aur(), Phase::Checking));
                 match aur::scan_updates(runner, helper, config.scan.aur_devel) {
                     Ok(ups) => ups,
                     Err(err) => {
@@ -1039,6 +1078,10 @@ fn assemble(
 
         for message in rx {
             match message {
+                LaneResult::Phase(id, phase) => {
+                    progress(Progress::Phase(id, phase));
+                    continue;
+                }
                 LaneResult::InventoryError(id, error) => {
                     parts.inventory_errors.insert(id.clone());
                     parts.errors.insert(id, error);
@@ -1060,7 +1103,7 @@ fn assemble(
                 LaneResult::AurForeign(names) => parts.foreign = Some(names),
                 LaneResult::AurUpdates(ups) => parts.aur_updates = Some(ups),
             }
-            progress(compose(
+            partial(compose(
                 &parts,
                 &ComposeInput {
                     now,
@@ -1509,12 +1552,15 @@ fn gather_profile_sizes(
     runner: &dyn CommandRunner,
     base: Option<&Path>,
     packages: &[Package],
+    measured: &dyn Fn(usize, usize),
 ) -> std::collections::HashMap<String, u64> {
     let Some(base) = base else {
         return Default::default();
     };
     let mut sizes = std::collections::HashMap::new();
-    for app in packages.iter().filter(|p| !p.runtime) {
+    let apps: Vec<_> = packages.iter().filter(|p| !p.runtime).collect();
+    for (done, app) in apps.iter().enumerate() {
+        measured(done, apps.len());
         let dir = base.join(&app.name);
         let Some(dir) = dir.to_str() else { continue };
         if let Ok(out) = runner.run("du", &["-sb", dir])
@@ -2263,6 +2309,66 @@ mod tests {
     }
 
     #[test]
+    fn app_sizes_count_only_finished_ones_and_skip_runtimes() {
+        let app = |name: &str, runtime| {
+            let mut p = flatpak_pkg(name, "1", SourceId::flatpak());
+            p.runtime = runtime;
+            p
+        };
+        let seen = std::sync::Mutex::new(Vec::new());
+        let runner = MockRunner::new().with("du -sb /apps/a", "5 /apps/a", 0);
+        let sizes = gather_profile_sizes(
+            &runner,
+            Some(Path::new("/apps")),
+            &[app("a", false), app("gl", true), app("b", false)],
+            &|done, all| seen.lock().expect("lock").push((done, all)),
+        );
+        // Nothing was measured when the first one starts, and the last count
+        // is one short: the lane lands instead of sitting at 2/2.
+        assert_eq!(*seen.lock().expect("lock"), [(0, 2), (1, 2)]);
+        assert_eq!(sizes.len(), 1);
+    }
+
+    #[test]
+    fn each_lane_names_its_phases_in_order() {
+        let seen = std::sync::Mutex::new(Vec::new());
+        assemble(
+            &full_runner(),
+            &Config::default(),
+            Availability {
+                pacman: true,
+                flatpak: true,
+                checkupdates: true,
+                cargo: false,
+                simple: 0,
+            },
+            HC::None,
+            Some(Path::new("/home/u")),
+            &|event| {
+                if let Progress::Phase(id, phase) = event {
+                    seen.lock().expect("lock").push((id, phase));
+                }
+            },
+        );
+        let seen = seen.into_inner().expect("lock");
+        let of = |id: SourceId| -> Vec<Phase> {
+            seen.iter()
+                .filter(|(i, _)| *i == id)
+                .map(|(_, p)| *p)
+                .collect()
+        };
+        assert_eq!(of(SourceId::pacman()), [Phase::Checking]);
+        let flatpak = of(SourceId::flatpak());
+        assert_eq!(flatpak[0], Phase::Checking);
+        assert!(
+            matches!(flatpak[1], Phase::Measuring(0, _)),
+            "sizes come after the check: {flatpak:?}"
+        );
+        // No helper, so nobody asked the AUR anything.
+        assert!(of(SourceId::aur()).is_empty());
+    }
+
+    #[test]
     fn the_scan_reports_its_sources_before_it_counts_anything() {
         // The first partial is what replaces the cold-start splash: rows on
         // screen, no numbers yet.
@@ -2279,7 +2385,11 @@ mod tests {
             },
             HC::None,
             None,
-            &|partial| seen.lock().expect("lock").push(partial),
+            &|event| {
+                if let Progress::Partial(scan) = event {
+                    seen.lock().expect("lock").push(scan);
+                }
+            },
         );
         let seen = seen.into_inner().expect("lock");
         let first = seen.first().expect("a partial before any lane lands");

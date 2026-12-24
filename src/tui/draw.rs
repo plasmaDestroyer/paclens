@@ -1236,6 +1236,8 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
     // before ratatui can squeeze a number into a misleading partial value.
     let full_width = 3 + 13 + installed_w.max(5) + updates_w.max(4) + 13 + 6;
     let compact = area.width < full_width;
+    // Three more columns, when there are any, fit "read 1234/1713".
+    let status_w = 13 + area.width.saturating_sub(full_width).min(3);
 
     if rows.is_empty() {
         frame.render_widget(
@@ -1370,9 +1372,9 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
             // the colour carries "pending", the same as it does for a pending
             // update. One animated spinner on a screen is a progress
             // indicator; one per row is a light show.
-            // A row whose lane is still out says one thing: scanning. What
-            // the number is doing — climbing, or holding at the last scan's
-            // value — is visible in the number itself.
+            // A row whose lane is still out says what the lane is doing,
+            // with a count only where there is a real one (#61). Its numbers
+            // hold at the last scan's until then.
             //
             // Unless the scan gave up: then the row is not scanning and its
             // numbers are the previous run's, which it has to say, or a dead
@@ -1390,7 +1392,14 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
                         // glowing dot beside a static label. Nothing moves across
                         // the screen, which is what the spinners did wrong.
                         Line::from(Span::styled(
-                            format!("{} scanning", app.spinner()),
+                            format!(
+                                "{} {}",
+                                app.spinner(),
+                                app.phase_label(
+                                    &crate::model::SourceId(r.id.clone()),
+                                    status_w as usize - 2,
+                                )
+                            ),
                             theme.accent,
                         ))
                     }
@@ -1483,7 +1492,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
             Constraint::Min(13),
             Constraint::Length(installed_w.max(5)),
             Constraint::Length(updates_w.max(4)),
-            Constraint::Length(13),
+            Constraint::Length(status_w),
         ]
     };
 
@@ -6148,6 +6157,78 @@ mod tests {
             .expect("pacman row");
         assert!(!row.contains('~'), "a number was marked:\n{row}");
         assert!(row.contains("scanning"), "row state:\n{row}");
+    }
+
+    #[test]
+    fn a_row_says_what_its_lane_is_doing() {
+        use crate::scanner::Phase;
+        let status = |app: &App, width: u16, id: &str| {
+            let text = render(app, width, 24);
+            text.lines()
+                .skip_while(|l| !l.contains("SOURCE"))
+                .find(|l| l.contains(&format!(" {id} ")))
+                .expect("row")
+                .chars()
+                .take(width as usize * 52 / 100)
+                .collect::<String>()
+        };
+        let mut app = mid_scan_after(&[], true);
+        app.set_phase(SourceId::pacman(), Phase::Reading(812));
+        app.set_phase(SourceId::flatpak(), Phase::Measuring(8, 23));
+        let row = status(&app, 120, "pacman");
+        assert!(row.contains("read 812/1840"), "{row}");
+        let row = status(&app, 120, "flatpak");
+        assert!(row.contains("sizes 8/23"), "{row}");
+        // Too narrow for the whole number: the word alone, at every width.
+        app.set_phase(SourceId::pacman(), Phase::Reading(1234));
+        for width in 60..130 {
+            let row = status(&app, width, "pacman");
+            assert!(
+                !row.contains("read") || row.contains("read 1234/1840"),
+                "cut at {width}: {row}"
+            );
+        }
+        // More than last time: the old total is wrong, so it goes.
+        app.set_phase(SourceId::pacman(), Phase::Reading(1841));
+        let row = status(&app, 120, "pacman");
+        assert!(row.contains("read 1841 "), "{row}");
+        app.set_phase(SourceId::pacman(), Phase::Checking);
+        assert!(status(&app, 120, "pacman").contains("checking"));
+        // A new scan starts without the last one's phases.
+        app.set_scanning(true);
+        assert!(status(&app, 120, "pacman").contains("scanning"));
+    }
+
+    #[test]
+    fn half_an_answer_is_neither_shown_nor_added_up() {
+        // The AUR's updates land before pacman's package list does, and every
+        // later partial brings them again.
+        let mut full = scan_with(vec![upd("timr-bin", "1", "2", SourceId::aur())]);
+        full.packages = vec![pkg("timr-bin", SourceId::aur())];
+        for source in full.sources.iter_mut() {
+            source.available = true;
+        }
+        let mut partial = full.clone();
+        partial.packages.clear();
+        for source in partial.sources.iter_mut() {
+            source.last_scanned = None;
+        }
+        let aur = |app: &App| {
+            let row = app.rows().into_iter().find(|r| r.id == "aur").expect("row");
+            (row.installed, row.updates)
+        };
+        let mut empty = partial.clone();
+        empty.updates.clear();
+        let mut app = App::new(empty, Theme::none(), AppOptions::test());
+        for _ in 0..3 {
+            app.replace_scan_partial(partial.clone());
+            assert_eq!(aur(&app), (None, None), "first scan");
+        }
+        let mut app = App::new(full, Theme::none(), AppOptions::test());
+        for _ in 0..3 {
+            app.replace_scan_partial(partial.clone());
+            assert_eq!(aur(&app), (Some(1), Some(1)), "the last scan's");
+        }
     }
 
     #[test]

@@ -2614,6 +2614,24 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | A row says what its lane is doing (#61)
+           | The dashboard's status cell reads `read 812/1713`, `checking` or
+           | `sizes 8/13` while a source is out. Only two things have a real
+           | count: records as `pacman -Qi` prints them, and one `du` per
+           | Flatpak app. An update check is one network call, so it is named
+           | and never given a number.
+           | pacman's total is the last scan's, a guide and not a fact: it is
+           | dropped once passed, and a first scan shows the count alone. App
+           | sizes count finished ones, so the row lands instead of sitting
+           | at 13/13. A number that does not fit is left out, never cut.
+           | The counts are events beside the partial results, not part of
+           | `ScanResult`: they are gone when the scan is and never cached.
+           | `CommandRunner::run` is unchanged; `run_counting` falls back to
+           | it, so a runner with nothing to report stays as it was.
+           | Watching it showed the AUR row climbing `0 2`, `0 4` on a first
+           | scan: its updates land before its packages, and each partial
+           | added them to the ones carried over. A source still out now shows
+           | the last scan's numbers or nothing.
 2026-12-24 | A failed run as a prompt for an AI chat (#84)
            | `p` on the dashboard, `transcript --prompt` in the shell, one
            | pure builder. paclens writes text and stops there: no request,

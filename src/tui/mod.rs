@@ -41,9 +41,7 @@ const TICK: Duration = Duration::from_millis(120);
 
 /// What a scan reports back as it runs.
 enum ScanEvent {
-    /// A partial result: everything up to `phase` is real, the rest is not
-    /// on screen yet.
-    Progress(Box<ScanResult>),
+    Progress(scanner::Progress),
     Done(Box<anyhow::Result<ScanResult>>),
 }
 
@@ -57,8 +55,8 @@ fn spawn_scan(config: Config) -> ScanJob {
         // Every lane reports as it lands, so the dashboard fills in a row at
         // a time instead of waiting for the slowest network round trip.
         let progress = tx.clone();
-        let result = scanner::scan_and_store_with(&runner, &config, &|partial| {
-            let _ = progress.send(ScanEvent::Progress(Box::new(partial)));
+        let result = scanner::scan_and_store_with(&runner, &config, &|event| {
+            let _ = progress.send(ScanEvent::Progress(event));
         });
         let _ = tx.send(ScanEvent::Done(Box::new(result)));
     });
@@ -236,10 +234,16 @@ fn run_loop(
         if let Some(lock) = scanner::recheck_db_lock(app.db_lock()) {
             app.set_db_lock(lock);
         }
-        // Land a finished background scan, if any.
-        if let Some(active) = &job {
+        // Land what the background scan has sent since the last frame, so
+        // the counts on screen never trail the scan.
+        while let Some(active) = &job {
             match active.0.try_recv() {
-                Ok(ScanEvent::Progress(scan)) => app.replace_scan_partial(*scan),
+                Ok(ScanEvent::Progress(scanner::Progress::Partial(scan))) => {
+                    app.replace_scan_partial(*scan)
+                }
+                Ok(ScanEvent::Progress(scanner::Progress::Phase(id, phase))) => {
+                    app.set_phase(id, phase)
+                }
                 Ok(ScanEvent::Done(result)) => {
                     match *result {
                         Ok(scan) => {
@@ -259,7 +263,7 @@ fn run_loop(
                     }
                     job = None;
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     app.fail_scan();
                     app.set_flash("scan worker vanished — press r to retry");
