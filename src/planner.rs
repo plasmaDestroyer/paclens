@@ -578,8 +578,11 @@ pub fn plan_restart(units: &[crate::analyzer::StaleUnit], system: bool) -> Actio
     };
     let mut steps = Vec::new();
     for (scope, start) in [
-        (UnitScope::User, &["systemctl", "--user", "restart"][..]),
-        (UnitScope::System, &["systemctl", "restart"][..]),
+        (
+            UnitScope::User,
+            &["systemctl", "--user", "restart", "--"][..],
+        ),
+        (UnitScope::System, &["systemctl", "restart", "--"][..]),
     ] {
         let names: Vec<String> = units
             .iter()
@@ -723,10 +726,10 @@ mod tests {
             shown[..2],
             [
                 (
-                    "systemctl --user restart pipewire.service wireplumber.service".into(),
+                    "systemctl --user restart -- pipewire.service wireplumber.service".into(),
                     false
                 ),
-                ("systemctl restart mine.service".into(), true),
+                ("systemctl restart -- mine.service".into(), true),
             ]
         );
         assert!(shown[2].0.starts_with("checkservices -P -F -i") && shown[2].1);

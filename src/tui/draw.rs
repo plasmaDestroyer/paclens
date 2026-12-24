@@ -6682,7 +6682,7 @@ mod tests {
         app.restart.as_mut().unwrap().toggle();
         let text = render(&app, 80, 24);
         assert!(
-            text.contains("user  systemctl --user restart unit-number-1.service"),
+            text.contains("user  systemctl --user restart -- unit-number-1.service"),
             "{text}"
         );
         assert!(restart_fits(area, &app));

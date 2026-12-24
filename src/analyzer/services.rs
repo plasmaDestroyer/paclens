@@ -157,23 +157,23 @@ fn is_session_critical(unit: &str) -> bool {
 /// The unit and scope named by a cgroup v2 line, e.g.
 /// `0::/user.slice/user-1000.slice/user@1000.service/app.slice/foo.service`.
 ///
-/// Only `.service` and `.scope` leaves name a unit; a process sitting directly
-/// in a slice does not. A scope is a finding, never a restart command.
+/// As systemd reads it: the first part under the slices is the unit, so a
+/// service inside a container is the container, never a namesake out here. A
+/// process sitting directly in a slice has none. A scope is a finding, never a
+/// restart command.
 pub fn unit_from_cgroup(cgroup: &str) -> Option<(String, UnitScope)> {
     let path = cgroup.lines().find_map(|l| l.strip_prefix("0::"))?;
-    let (parent, leaf) = path.rsplit_once('/')?;
-    let scope = if parent
+    let mut parts = path
         .split('/')
-        .any(|part| part.starts_with("user@") && part.ends_with(".service"))
-    {
-        UnitScope::User
-    } else {
-        UnitScope::System
+        .filter(|p| !p.is_empty() && !p.ends_with(".slice"));
+    let first = parts.next()?;
+    let (unit, scope) = match parts.next() {
+        Some(unit) if first.starts_with("user@") && first.ends_with(".service") => {
+            (unit, UnitScope::User)
+        }
+        _ => (first, UnitScope::System),
     };
-    if !(leaf.ends_with(".service") || leaf.ends_with(".scope")) {
-        return None;
-    }
-    Some((leaf.to_string(), scope))
+    (unit.ends_with(".service") || unit.ends_with(".scope")).then(|| (unit.to_string(), scope))
 }
 
 /// Does this deleted mapping mean anything?
@@ -331,6 +331,27 @@ mod tests {
             units[1].restart_command(),
             Some("sudo systemctl restart nginx.service".to_string())
         );
+    }
+
+    #[test]
+    fn a_service_inside_a_container_is_the_container() {
+        let unit = |path: &str| unit_from_cgroup(&format!("0::{path}"));
+        assert_eq!(
+            unit("/system.slice/docker-ab.scope/system.slice/nginx.service"),
+            Some(("docker-ab.scope".into(), UnitScope::System))
+        );
+        let user = "/user.slice/user-1000.slice/user@1000.service";
+        assert_eq!(
+            unit(&format!(
+                "{user}/app.slice/box.service/user@0.service/x.service"
+            )),
+            Some(("box.service".into(), UnitScope::User))
+        );
+        assert_eq!(
+            unit(user),
+            Some(("user@1000.service".into(), UnitScope::System))
+        );
+        assert_eq!(unit("/user.slice/user-1000.slice"), None);
     }
 
     #[test]
