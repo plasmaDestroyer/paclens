@@ -151,7 +151,7 @@ paclens status --check    # one line for a status bar: 0 up to date, 1 pending, 
 paclens update --disable pacman,aur  # every source but these (--only a,b: just these; status takes both too)
 paclens cleanup           # one line per finding; --all for the lists
 paclens update --auto     # answers "Proceed with installation?" for you, after a warning
-paclens update --parallel # flatpak and cargo run at once; pacman keeps the terminal
+paclens update --parallel # flatpak, cargo and the like run beside pacman (`update.parallel` for always, dashboard too)
 paclens why firefox       # why is this installed, what breaks without it
 paclens overlaps          # Flatpak/native duplicates with tradeoffs
 paclens migrate firefox         # where both sides keep data + the steps

@@ -34,6 +34,7 @@ pub fn run(
         );
     }
 
+    let parallel = parallel || config.update.parallel;
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     // No scan: someone who typed `update` has decided, and checking first
     // means waiting on `checkupdates`, the helper and `flatpak remote-ls` —
@@ -390,6 +391,7 @@ mod tests {
             privileged,
             interactive,
             pacman_db: false,
+            after: None,
         }
     }
 

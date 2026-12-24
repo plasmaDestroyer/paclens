@@ -84,6 +84,8 @@ pub struct Update {
     /// default; the dashboard's `a` turns it on for one session, and
     /// `update --auto` for one run.
     pub auto_answer: bool,
+    /// Run the sources that ask nothing beside pacman and the AUR helper.
+    pub parallel: bool,
     pub hold_console: bool,
     pub pre_commands: Vec<String>,
     pub post_commands: Vec<String>,
@@ -128,10 +130,12 @@ impl Update {
     }
 
     /// The settings a removal session runs with: the sudo loop, never the
-    /// ignore list — a failed removal is a failed removal (#23).
+    /// ignore list — a failed removal is a failed removal (#23) — and one
+    /// step at a time.
     pub fn for_removal(&self) -> Self {
         Self {
             ignore_failures: Vec::new(),
+            parallel: false,
             ..self.clone()
         }
     }
@@ -148,6 +152,7 @@ impl Default for Update {
     fn default() -> Self {
         Self {
             auto_answer: false,
+            parallel: false,
             hold_console: false,
             pre_commands: Vec::new(),
             post_commands: Vec::new(),

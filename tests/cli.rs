@@ -261,12 +261,13 @@ fn dry_run_wraps_a_selected_stub_in_hooks() -> std::io::Result<()> {
     std::fs::write(
         config.join("config.toml"),
         r#"[update]
+parallel=true
 pre_commands=["echo PRE"]
 post_commands=["echo POST"]
 "#,
     )?;
     let out = Command::new(BIN)
-        .args(["update", "--dry-run", "--only", "flatpak", "--parallel"])
+        .args(["update", "--dry-run", "--only", "flatpak"])
         .env("PATH", &home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache"))
@@ -275,6 +276,10 @@ post_commands=["echo POST"]
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
     let (before, after) = text.split_once("flatpak update").expect("flatpak preview");
+    assert!(
+        after.contains(" &\n"),
+        "the config turns parallel on: {text}"
+    );
     assert!(
         before.contains("/bin/sh -c 'echo PRE'") && after.contains("/bin/sh -c 'echo POST'"),
         "{text}"

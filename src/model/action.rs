@@ -56,6 +56,9 @@ pub struct ActionStep {
     /// it runs, rather than letting pacman fail on it (#5). Forgetting it
     /// means pacman reports the lock itself — the old behaviour.
     pub pacman_db: bool,
+    /// The source whose step has to be over before this one starts, when both
+    /// run in the background: cargo builds with the toolchain rustup replaces.
+    pub after: Option<SourceId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

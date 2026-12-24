@@ -41,6 +41,7 @@ pub fn run(
             privileged: true,
             interactive: true,
             pacman_db: true,
+            after: None,
         }],
     };
     let report = executor::execute(

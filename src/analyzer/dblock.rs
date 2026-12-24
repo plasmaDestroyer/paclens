@@ -370,6 +370,7 @@ mod tests {
             privileged: false,
             interactive: false,
             pacman_db,
+            after: None,
         }
     }
 

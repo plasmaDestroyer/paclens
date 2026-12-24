@@ -548,7 +548,10 @@ fn draw_commands(
         } else {
             ("user  ", app.theme.primary)
         };
-        let command = display_command(&effective_command(step, tool));
+        let mut command = display_command(&effective_command(step, tool));
+        if app.parallel() && crate::executor::runs_in_background(step, tool) {
+            command.push_str(" &");
+        }
         push(prefix, style, &command);
     }
     if lines.is_empty() {
@@ -4090,6 +4093,13 @@ mod tests {
         assert!(text.contains("sh -c 'd=$(go env GOBIN)"));
         let (shown, text) = snapshot(80, 23);
         assert!(shown.is_none() && text.contains("u blocked"), "{text}");
+        assert!(!text.contains(" &"));
+        config.update.parallel = true;
+        let options = AppOptions::from_config(&config, Some("sudo"));
+        let app = App::new(app.scan().clone(), Theme::none(), options);
+        let text = render(&app, 120, 40);
+        assert!(text.contains("user  cargo install-update -a &"), "{text}");
+        assert!(!text.contains("pacman -Syu &"), "{text}");
     }
     #[test]
     fn paru_holds_survive_retry_and_only_settled_scans_prune_them() {

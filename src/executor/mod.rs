@@ -190,6 +190,31 @@ pub fn runs_in_background(step: &ActionStep, tool: Option<&str>) -> bool {
     !step.interactive && !step.privileged && !step.pacman_db && skip_reason(step, tool).is_none()
 }
 
+/// The steps that run beside the others under `parallel`, as lanes: lanes
+/// run at the same time, the steps in one after another, because the later
+/// one uses what the earlier one replaces ([`ActionStep::after`]).
+pub fn background_lanes(plan: &ActionPlan, tool: Option<&str>) -> Vec<Vec<usize>> {
+    let quiet = |s: &ActionStep| runs_in_background(s, tool);
+    let source = |i: usize| plan.steps.get(i).map(|s| &s.source_id);
+    let waits = |s: &ActionStep| {
+        let first = |t: &&ActionStep| Some(&t.source_id) == s.after.as_ref();
+        plan.steps.iter().filter(|t| quiet(t)).any(|t| first(&t))
+    };
+    let steps = || plan.steps.iter().enumerate().filter(|(_, s)| quiet(s));
+    let mut lanes: Vec<Vec<usize>> = steps()
+        .filter(|(_, s)| !waits(s))
+        .map(|(i, _)| vec![i])
+        .collect();
+    for (i, step) in steps().filter(|(_, s)| waits(s)) {
+        let after = |lane: &&mut Vec<usize>| lane.iter().any(|&j| source(j) == step.after.as_ref());
+        match lanes.iter_mut().find(after) {
+            Some(lane) => lane.push(i),
+            None => lanes.push(vec![i]),
+        }
+    }
+    lanes
+}
+
 /// Why a step on pacman's db is not run after one that did not succeed (#85).
 pub const DB_NOT_FINISHED: &str =
     "pacman did not finish; the AUR helper would retry the system upgrade";
@@ -475,16 +500,25 @@ pub fn execute_concurrent(
         .collect();
 
     let mut indexed: Vec<(usize, StepOutcome)> = std::thread::scope(|scope| {
-        let handles: Vec<(usize, _)> = plan
-            .steps
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| in_background[*i])
-            .map(|(i, step)| {
-                let argv = effective_command(step, tool);
-                // `&` because that is what it is: announced now, output later.
-                println!(":: {} &", argv.join(" "));
-                (i, scope.spawn(move || run_step(step, &argv, runner, true)))
+        let handles: Vec<(Vec<usize>, _)> = background_lanes(plan, tool)
+            .into_iter()
+            .map(|lane| {
+                let steps: Vec<_> = lane
+                    .iter()
+                    .filter_map(|&i| plan.steps.get(i))
+                    .map(|step| (step, effective_command(step, tool)))
+                    .collect();
+                for (_, argv) in &steps {
+                    // `&` because that is what it is: announced now, output later.
+                    println!(":: {} &", argv.join(" "));
+                }
+                let run = move || -> Vec<StepOutcome> {
+                    let outcome = |(step, argv): &(&ActionStep, Vec<String>)| {
+                        run_step(step, argv, runner, true)
+                    };
+                    steps.iter().map(outcome).collect()
+                };
+                (lane, scope.spawn(run))
             })
             .collect();
 
@@ -499,15 +533,18 @@ pub fn execute_concurrent(
             tool,
         );
 
-        for (i, handle) in handles {
-            let outcome = handle.join().unwrap_or_else(|_| StepOutcome {
-                status: StepStatus::Failed {
-                    detail: "panicked".to_string(),
-                },
-                log_lines: vec![format!("{}: panicked", plan.steps[i].label)],
-                output: None,
+        for (lane, handle) in handles {
+            let outcomes = handle.join().unwrap_or_else(|_| {
+                let panicked = |&i: &usize| StepOutcome {
+                    status: StepStatus::Failed {
+                        detail: "panicked".to_string(),
+                    },
+                    log_lines: vec![format!("{}: panicked", plan.steps[i].label)],
+                    output: None,
+                };
+                lane.iter().map(panicked).collect()
             });
-            done.push((i, outcome));
+            done.extend(lane.into_iter().zip(outcomes));
         }
         done
     });
@@ -632,6 +669,7 @@ mod tests {
             // The pacman-shaped default: asks questions, keeps the terminal.
             interactive: true,
             pacman_db: false,
+            after: None,
         }
     }
 
@@ -1427,6 +1465,21 @@ mod tests {
         );
         assert_eq!(report.steps[1].status, StepStatus::Succeeded);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_step_waits_in_the_lane_of_the_one_it_comes_after() {
+        let named = |id: &str| {
+            let mut step = background_step("true");
+            step.source_id = SourceId(id.into());
+            step
+        };
+        let mut cargo = named("cargo");
+        cargo.after = Some(SourceId::rustup());
+        let steps = vec![cargo.clone(), flatpak_user_step(), named("rustup")];
+        assert_eq!(background_lanes(&plan(steps), None), [vec![1], vec![2, 0]]);
+        let alone = plan(vec![cargo, flatpak_user_step()]);
+        assert_eq!(background_lanes(&alone, None), [vec![0], vec![1]]);
     }
 
     #[test]

@@ -1351,6 +1351,11 @@ impl App {
         self.opts.update.loop_interval()
     }
 
+    /// Quiet sources run beside pacman: the plan marks them `&`.
+    pub fn parallel(&self) -> bool {
+        self.opts.update.parallel
+    }
+
     pub fn privilege_tool(&self) -> Option<&'static str> {
         self.opts.privilege_tool
     }

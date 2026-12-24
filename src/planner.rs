@@ -21,6 +21,7 @@ struct Built {
     privileged: bool,
     interactive: bool,
     pacman_db: bool,
+    after: Option<SourceId>,
     targets: Vec<String>,
     label: String,
 }
@@ -47,6 +48,7 @@ pub fn with_hooks(
                 privileged: false,
                 interactive: true,
                 pacman_db: false,
+                after: None,
             })
             .collect::<Vec<_>>()
     };
@@ -106,6 +108,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                 // terminal.
                 interactive: true,
                 pacman_db: true,
+                after: None,
                 targets,
                 label: source.id.to_string(),
             }],
@@ -128,6 +131,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                     interactive: true,
                     // Its full upgrade touches pacman's database.
                     pacman_db: true,
+                    after: None,
                     targets,
                     label: source.id.to_string(),
                 }],
@@ -144,6 +148,8 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                 // rebuilds and exits.
                 interactive: false,
                 pacman_db: false,
+                // It compiles with the toolchain rustup replaces.
+                after: Some(SourceId::rustup()),
                 targets,
                 label: source.id.to_string(),
             }],
@@ -179,6 +185,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                         privileged: root != "user",
                         interactive: false,
                         pacman_db: false,
+                        after: None,
                         targets: targets
                             .iter()
                             .filter(|name| ids.contains(name.as_str()))
@@ -208,6 +215,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                     privileged: false,
                     interactive: false,
                     pacman_db: false,
+                    after: None,
                     targets,
                     label: source.id.to_string(),
                 }],
@@ -224,6 +232,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                 privileged: b.privileged,
                 interactive: b.interactive,
                 pacman_db: b.pacman_db,
+                after: b.after,
             });
         }
     }
@@ -281,6 +290,7 @@ pub fn plan_migration(
         // `mkdir -p` and `cp -aT` ask nothing.
         interactive: false,
         pacman_db: false,
+        after: None,
     };
     let argv = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
 
@@ -403,6 +413,7 @@ pub fn plan_removal(report: &MigrationReport, candidate: &OverlapCandidate) -> O
             interactive: true,
             // pacman removes the native side; flatpak's uninstall takes no lock.
             pacman_db: report.direction == Direction::ToFlatpak,
+            after: None,
         }],
     })
 }
@@ -1178,8 +1189,28 @@ mod tests {
             privileged: false,
             interactive: false,
             pacman_db: false,
+            after: None,
         };
         assert!(!step.privileged);
         assert_eq!(crate::executor::skip_reason(&step, None), None);
+    }
+
+    #[test]
+    fn only_cargo_waits_for_another_source_and_it_is_rustup() {
+        let mut scan = scan();
+        for kind in [SourceKind::Cargo, SourceKind::Rustup] {
+            let id = SourceId(format!("{kind:?}").to_lowercase());
+            scan.sources.retain(|s| s.id != id);
+            let mut source = scan.sources[0].clone();
+            (source.id, source.kind, source.available) = (id, kind, true);
+            scan.sources.push(source);
+        }
+        let plan = plan_full_upgrade(&scan, |_| true);
+        let waits: Vec<_> = plan
+            .steps
+            .iter()
+            .filter_map(|s| Some((s.source_id.as_str(), s.after.as_ref()?.as_str())))
+            .collect();
+        assert_eq!(waits, [("cargo", "rustup")]);
     }
 }

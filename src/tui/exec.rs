@@ -157,11 +157,20 @@ fn run_session(
         .path()
         .with_extension(format!("status-{}", std::process::id()));
     let _ = std::fs::remove_file(&status_file);
+    let lanes = if update.parallel {
+        executor::background_lanes(&plan, tool)
+    } else {
+        Vec::new()
+    };
     let script = notes
         + &session_script(
             &runnable,
+            &lanes,
             plan.steps
-                .partition_point(|s| s.kind == crate::model::ActionKind::PreHook),
+                .partition_point(|s| s.kind == crate::model::ActionKind::PreHook)
+                ..plan
+                    .steps
+                    .partition_point(|s| s.kind != crate::model::ActionKind::PostHook),
             executor::sudo::worth_priming(&plan, tool),
             update.loop_interval(),
             &status_file,
@@ -175,22 +184,28 @@ fn run_session(
         &mut log,
         || {
             let status = std::fs::read_to_string(&status_file).ok()?;
-            let index = status
-                .lines()
-                .last()?
-                .strip_suffix(" running")?
-                .parse::<usize>()
-                .ok()?;
+            let index = foreground(&status)?;
             plan.steps.get(index)
         },
     );
 
-    let recorded = std::fs::read_to_string(&status_file).unwrap_or_default();
+    let mut recorded = std::fs::read_to_string(&status_file).unwrap_or_default();
     let _ = std::fs::remove_file(&status_file);
+    for i in lanes.iter().flatten() {
+        let _ = std::fs::remove_file(output_file(&status_file, *i));
+        // Started, and the run ended under it: that is a failure, as it is
+        // for the step ^C landed in.
+        if recorded.lines().any(|l| l == format!("{i} background"))
+            && !recorded.lines().filter_map(parse_status).any(|s| s.0 == *i)
+        {
+            recorded.push_str(&format!("{i} 130\n"));
+        }
+    }
     let interrupted = recorded.lines().any(|line| line == "interrupted");
     for line in recorded.lines() {
         if let Some(i) = line
             .strip_suffix(" running")
+            .or_else(|| line.strip_suffix(" background"))
             .and_then(|s| s.parse::<usize>().ok())
             && let Some(step) = plan.steps.get(i)
         {
@@ -299,9 +314,15 @@ pub(super) const REFRESH: &str = "sudo -n -v";
 /// appending `<index> <exit code>` to `status_file` as it finishes. A step on
 /// pacman's db (the bool) runs only while every earlier one exited 0; else it
 /// prints why and records `<index> held` (#85, design §3).
+///
+/// `lanes` start once the pre-hooks (before `updates`) are through and are
+/// waited for before the post-hooks (after it), their output held back until
+/// then: it would land in the middle of pacman's. A background step records
+/// `<index> background` as it starts.
 fn session_script(
     steps: &[(usize, Vec<String>, bool)],
-    pre_count: usize,
+    lanes: &[Vec<usize>],
+    updates: std::ops::Range<usize>,
     prime: bool,
     keepalive: Option<std::time::Duration>,
     status_file: &std::path::Path,
@@ -325,12 +346,48 @@ fn session_script(
             ));
         }
     }
+    let quoted = |argv: &[String]| -> String {
+        let args: Vec<String> = argv.iter().map(|a| sh_quote(a)).collect();
+        args.join(" ")
+    };
+    let (mut launch, mut join) = (String::new(), String::new());
+    for lane in lanes {
+        let mut body = String::new();
+        for (i, argv, _) in lane.iter().filter_map(|i| steps.iter().find(|s| s.0 == *i)) {
+            let shown = sh_quote(&display_command(argv));
+            let output = sh_quote(&output_file(status_file, *i).to_string_lossy());
+            launch.push_str(&format!("printf '\\033[1m:: %s &\\033[0m\\n' {shown}\n"));
+            body.push_str(&format!(
+                "echo \"{i} background\" >> {file}\n{} </dev/null >{output} 2>&1\necho \"{i} $?\" >> {file}\n",
+                quoted(argv)
+            ));
+            join.push_str(&format!(
+                "printf '\\n\\033[1m:: %s (ran in parallel)\\033[0m\\n' {shown}\ncat {output}\n"
+            ));
+        }
+        launch.push_str(&format!("(\n{body}) & bg=\"$bg $!\"\n"));
+    }
+    if !lanes.is_empty() {
+        launch.insert_str(0, "bg=\n");
+        join.insert_str(
+            0,
+            "kill -0 $bg 2>/dev/null && printf ':: waiting for what runs in parallel\\n'\nwait $bg\n",
+        );
+    }
     for (i, argv, pacman_db) in steps {
-        let cmd: Vec<String> = argv.iter().map(|a| sh_quote(a)).collect();
+        if *i >= updates.start {
+            script.push_str(&std::mem::take(&mut launch));
+        }
+        if lanes.iter().flatten().any(|quiet| quiet == i) {
+            continue;
+        }
+        if *i >= updates.end {
+            script.push_str(&std::mem::take(&mut join));
+        }
         let shown = sh_quote(&display_command(argv));
         let run = format!(
             "printf '\\033[1m:: %s\\033[0m\\n' {shown}\ncur={i}\necho \"{i} running\" >> {file}\n{}\nrc=$?\necho \"{i} $rc\" >> {file}\ncur=\n",
-            cmd.join(" ")
+            quoted(argv)
         );
         if *pacman_db {
             script.push_str(&format!(
@@ -339,13 +396,32 @@ fn session_script(
             ));
         } else {
             script.push_str(&run);
-            if *i < pre_count {
+            if *i < updates.start {
                 script
                     .push_str("[ \"$rc\" = 0 ] || { echo pre-failed >> \"$f\"; exit \"$rc\"; }\n");
             }
         }
     }
-    script
+    script + &launch + &join
+}
+
+/// Where background step `i` writes until the terminal is free.
+fn output_file(status_file: &std::path::Path, i: usize) -> std::path::PathBuf {
+    format!("{}.{i}", status_file.display()).into()
+}
+
+/// The step that has the terminal: the last one said to be running, until
+/// its exit code is there.
+fn foreground(status: &str) -> Option<usize> {
+    let mut now = None;
+    for line in status.lines() {
+        if let Some(i) = line.strip_suffix(" running") {
+            now = i.parse().ok();
+        } else if parse_status(line).is_some_and(|(i, _)| Some(i) == now) {
+            now = None;
+        }
+    }
+    now
 }
 
 /// `<index> <exit code>` lines, as `session_script` writes them; `held` is
@@ -469,6 +545,7 @@ mod tests {
                 privileged: false,
                 interactive: true,
                 pacman_db: false,
+                after: None,
             }],
         }
     }
@@ -538,7 +615,8 @@ mod tests {
         assert_eq!(shown, r"printf %s 'it'\''s two words' '' '$HOME'");
         let script = session_script(
             &[(0, args.to_vec(), false)],
-            0,
+            &[],
+            0..9,
             false,
             None,
             std::path::Path::new("/tmp/s"),
@@ -572,6 +650,122 @@ mod tests {
         );
     }
 
+    /// Two lanes and a foreground step that each need another one alive, then
+    /// everything they held back, then the post-hook.
+    #[test]
+    fn quiet_steps_run_beside_the_foreground_and_report_after_it() {
+        let dir = std::env::temp_dir().join(format!("paclens-exec-lanes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let meet = |mine: &str, theirs: &str| {
+            let d = dir.display();
+            format!(
+                "touch {d}/{mine}; until [ -e {d}/{theirs} ]; do sleep 0.02; done; echo out-{mine}"
+            )
+        };
+        let step = |label: &str, script: String, quiet: bool| {
+            let mut step = plan_for(&script).steps.remove(0);
+            step.label = label.into();
+            step.source_id = SourceId(label.into());
+            step.interactive = !quiet;
+            step
+        };
+        let rust = format!(
+            "sleep 0.2; echo out-rust; touch {}/rust; exit 3",
+            dir.display()
+        );
+        let mut cargo = step(
+            "cargo",
+            format!("[ -e {}/rust ] && echo out-cargo", dir.display()),
+            true,
+        );
+        cargo.after = Some(SourceId::rustup());
+        let mut post = step("post-hook", "echo out-post".into(), false);
+        post.kind = ActionKind::PostHook;
+        let plan = ActionPlan {
+            steps: vec![
+                step("pacman", meet("fg", "bg"), false),
+                cargo,
+                step("rustup", rust, true),
+                step("flatpak", meet("bg", "fg"), true),
+                post,
+            ],
+        };
+        let update = crate::config::schema::Update {
+            parallel: true,
+            ..Default::default()
+        };
+        let logs = dir.join("logs");
+        let session = start(plan, None, (24, 200), Some(logs.clone()), update);
+        let (text, report) = drain(&session, None);
+        let at = |what: &str| {
+            text.find(&format!("\n{what}"))
+                .unwrap_or_else(|| panic!("{what}: {text}"))
+        };
+        assert!(
+            at("out-fg") < at("out-cargo") && at("out-cargo") < at("out-post"),
+            "{text}"
+        );
+        assert!(
+            at("out-rust") < at("out-post") && at("out-bg") < at("out-post"),
+            "{text}"
+        );
+        let ok: Vec<bool> = report
+            .steps
+            .iter()
+            .map(|s| s.status == StepStatus::Succeeded)
+            .collect();
+        assert_eq!(ok, [true, true, false, true, true], "{:?}", report.steps);
+        let left = std::fs::read_dir(&logs).unwrap().count();
+        assert_eq!(left, 1, "only the log stays");
+        let log = std::fs::read_to_string(report.log_path).unwrap();
+        assert!(
+            log.contains("flatpak: running") && log.contains("rustup: failed, exit 3"),
+            "{log}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_c_fails_a_step_still_running_in_the_background() {
+        let dir = std::env::temp_dir().join(format!("paclens-exec-bgint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let alive = dir.join("alive");
+        let script = format!("touch {a}; sleep 1; touch {a}-still", a = alive.display());
+        let mut plan = plan_for(&script);
+        plan.steps[0].interactive = false;
+        let mut fg = plan_for(&format!(
+            "until [ -e {} ]; do sleep 0.02; done; kill -INT $PPID",
+            alive.display()
+        ));
+        fg.steps[0].label = "pacman".into();
+        plan.steps.append(&mut fg.steps);
+        let update = crate::config::schema::Update {
+            parallel: true,
+            ..Default::default()
+        };
+        let session = start(plan, None, (24, 80), Some(dir.join("logs")), update);
+        let (_, report) = drain(&session, None);
+        for step in &report.steps {
+            assert!(
+                matches!(&step.status, StepStatus::Failed { detail } if detail == "exit 130"),
+                "{:?}",
+                report.steps
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        assert!(!dir.join("alive-still").exists(), "it outlived the run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_foreground_step_is_the_one_without_an_exit_code() {
+        assert_eq!(foreground("0 running\n1 background\n1 0\n"), Some(0));
+        assert_eq!(foreground("0 running\n0 0\n1 background\n"), None);
+        assert_eq!(foreground("0 running\n0 0\n2 running\n"), Some(2));
+    }
+
     #[test]
     fn the_script_primes_once_and_records_every_step() {
         let script = session_script(
@@ -579,7 +773,8 @@ mod tests {
                 (0, vec!["sudo".into(), "pacman".into(), "-Syu".into()], true),
                 (2, vec!["paru".into(), "-Syu".into()], true),
             ],
-            0,
+            &[],
+            0..9,
             true,
             None,
             std::path::Path::new("/tmp/s"),
@@ -598,7 +793,8 @@ mod tests {
     fn the_keepalive_leaves_ctrl_c_stopping_the_run() {
         let script = session_script(
             &[(0, vec!["true".into()], false)],
-            0,
+            &[],
+            0..9,
             true,
             Some(std::time::Duration::from_secs(60)),
             std::path::Path::new("/tmp/s"),

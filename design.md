@@ -2614,6 +2614,16 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | `parallel` in the config, and in the dashboard
+           | Asked for by the user; settles what 2026-09-21 left open. The
+           | console stays one pty: the quiet steps write to files and what
+           | they said follows once pacman and the helper are done, as in
+           | the shell. The plan marks them `&`. Off by default, because a
+           | source can fail when pacman replaces what it runs on.
+           | cargo now waits for rustup (`ActionStep::after`): it compiles
+           | with the toolchain rustup is replacing. ^C ends them all, and
+           | one cut short is a failure, not a skip.
+
 2026-12-24 | Full auto in the shell: `paclens update --auto` (#27)
            | Asked for by the user; replaces "TUI only" in the entry below.
            | The flag shows the same warning and needs a `y`; `auto_answer`
