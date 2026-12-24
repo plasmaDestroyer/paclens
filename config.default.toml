@@ -41,13 +41,6 @@ privilege_command = ""
 # non-empty NO_COLOR environment variable.
 color_theme = "dark"
 
-# Press v to try a look for this session. No colour always uses plain ASCII.
-# "plain" keeps rounded panes. "bars" opens the sides and compares counts
-# and sizes. "solid" fills headings, key hints and the selected row.
-# Both alternatives colour sources and highlight what changed in a version.
-look = "plain"
-
-
 [sources]
 
 # Enable or disable package sources.

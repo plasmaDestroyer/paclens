@@ -478,6 +478,7 @@ pub struct App {
     phases: std::collections::HashMap<SourceId, (crate::scanner::Phase, std::time::Instant)>,
     /// The plan one key press showed and a second runs (#35, #42, #48).
     pub armed: Option<ActionPlan>,
+    pub review_key: &'static str,
     /// How long each check took last time, in ms (#62).
     usual: std::collections::BTreeMap<String, u64>,
     /// Package list: which source's packages are shown.
@@ -712,6 +713,7 @@ impl App {
             phases: Default::default(),
             usual,
             armed: None,
+            review_key: "u",
             build_only,
             pkg_source: None,
             pkg_cursor: 0,
@@ -1018,20 +1020,6 @@ impl App {
 
     pub fn set_phase(&mut self, id: SourceId, phase: crate::scanner::Phase) {
         self.phases.insert(id, (phase, std::time::Instant::now()));
-    }
-
-    /// Try the next look for this run; the config keeps one (#39).
-    pub fn next_look(&mut self) {
-        if !self.theme.has_looks() {
-            self.set_flash("looks need colors, and they are off");
-            return;
-        }
-        let look = self.theme.look.next();
-        self.theme = self.theme.with_look(look);
-        let name = look.name();
-        self.set_flash(format!(
-            "look: {name} (to keep it: look = \"{name}\" under [general])"
-        ));
     }
 
     /// How far a source still out has come, when both numbers are real.
@@ -1681,7 +1669,13 @@ impl App {
     }
 
     pub fn sudo_interval(&self) -> Option<std::time::Duration> {
-        self.opts.update.loop_interval()
+        if self.auto() && self.review_key == "u" {
+            Some(std::time::Duration::from_secs(
+                self.opts.update.sudo_loop_interval.max(30),
+            ))
+        } else {
+            self.opts.update.loop_interval()
+        }
     }
 
     /// Quiet sources run beside pacman: the plan marks them `&`.

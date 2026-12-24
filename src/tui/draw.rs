@@ -12,7 +12,6 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Padding, Paragraph, Row, Table, TableState};
 
-use crate::config::Look;
 use crate::format::relative_time;
 use crate::tui::app::{App, DashPane, MatchField as PkgMatchField, RestartView, Screen};
 use crate::tui::theme::Theme;
@@ -96,6 +95,13 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
         draw_restart(frame, area, app, view);
         return None;
     }
+    if app.screen() != Screen::Dashboard
+        && !app.is_help_open()
+        && !app.auto_ask()
+        && let Some(plan) = app.armed.as_ref()
+    {
+        return draw_review(frame, area, app, plan);
+    }
     let mut displayed = None;
     match app.screen() {
         Screen::Dashboard => displayed = draw_dashboard(frame, area, app),
@@ -125,7 +131,6 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("enter", "look closer"),
             ("esc", "back"),
             ("L", "update log"),
-            ("v", "look: plain / bars / solid"),
             ("wheel", "scroll what is under it"),
             ("?", "this list"),
             ("q", "quit"),
@@ -164,8 +169,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "overlaps",
         &[
             ("d", "flip direction"),
-            ("x", "run the copy"),
-            ("R", "remove verified source"),
+            ("x", "review copy, x again runs"),
+            ("R", "remove verified source x2"),
         ],
     ),
     ("storage", &[("enter", "show or hide details")]),
@@ -375,9 +380,15 @@ fn draw_update(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
-    let [rail, detail] = Layout::horizontal([
-        Constraint::Length(if area.width >= 110 { 32 } else { 24 }),
+    let [detail, rail] = Layout::horizontal([
         Constraint::Min(1),
+        Constraint::Length(if area.width < 70 {
+            0
+        } else if area.width >= 110 {
+            34
+        } else {
+            28
+        }),
     ])
     .areas(body);
     let sources = subpane(t, " sources ");
@@ -398,11 +409,11 @@ fn draw_update(
             Span::styled(format!("{mark} "), style),
             Span::styled(
                 format!(
-                    "{:<width$}",
-                    lane.name,
+                    "{:<width$.width$}",
+                    g.prose(lane.name.clone()),
                     width = usize::from(left.width).saturating_sub(3 + word.len())
                 ),
-                t.source(&lane.name),
+                t.primary,
             ),
             Span::styled(format!(" {word}"), style),
         ]));
@@ -426,7 +437,13 @@ fn draw_update(
         }
     }
     frame.render_widget(Paragraph::new(rows), left);
-    let block = subpane(t, " activity ").border_style(t.focus);
+    let subject = match d.focus {
+        Focus::Password => " sign in ",
+        Focus::Proceed => " confirm installation ",
+        _ if view.done.is_some() => " result ",
+        _ => " activity ",
+    };
+    let block = subpane(t, subject).border_style(t.focus);
     let content = block.inner(detail);
     frame.render_widget(block, detail);
     let mut lines: Vec<Line<'static>> = vec![];
@@ -442,11 +459,14 @@ fn draw_update(
         } else {
             ("Finished", t.success)
         };
-        lines.push(Line::styled(label, style));
+        lines.push(Line::styled(label, style.add_modifier(Modifier::BOLD)));
         lines.push(Line::default());
         for step in &report.steps {
             if let StepStatus::Failed { detail } = &step.status {
-                lines.push(Line::styled(format!("{}  {detail}", step.label), t.error));
+                lines.push(Line::styled(
+                    format!("{}  {detail}", g.prose(step.label.clone())),
+                    t.error,
+                ));
             }
         }
         let error = d.error.iter().map(|l| Line::styled(l.clone(), t.primary));
@@ -462,16 +482,18 @@ fn draw_update(
                 t.primary,
             ));
             lines.push(Line::default());
+            let reboot_reported = d.notices.iter().any(|s| s.starts_with("Reboot "));
             for note in run
                 .needs_you()
                 .into_iter()
                 .filter(|n| {
-                    matches!(
-                        n.kind,
-                        crate::update_view::model::NoteKind::Reboot
-                            | crate::update_view::model::NoteKind::Rebuild
-                            | crate::update_view::model::NoteKind::Pacnew
-                    )
+                    !(reboot_reported && n.kind == crate::update_view::model::NoteKind::Reboot)
+                        && matches!(
+                            n.kind,
+                            crate::update_view::model::NoteKind::Reboot
+                                | crate::update_view::model::NoteKind::Rebuild
+                                | crate::update_view::model::NoteKind::Pacnew
+                        )
                 })
                 .take(5)
             {
@@ -499,7 +521,7 @@ fn draw_update(
             keys.insert(0, ("S", "services"));
         }
     } else if d.focus == Focus::Password {
-        lines.push(Line::styled("Authenticate", t.title));
+        lines.push(Line::styled("Authenticate", t.focus));
         lines.push(Line::default());
         if d.retry {
             lines.push(Line::styled("Sorry, try again.", t.error));
@@ -524,7 +546,7 @@ fn draw_update(
     } else {
         lines.push(Line::styled(
             if let Some(l) = active {
-                l.name.clone()
+                g.prose(l.name.clone())
             } else if d.lanes.iter().any(|l| l.start.is_some()) {
                 "Waiting for steps".into()
             } else {
@@ -555,7 +577,10 @@ fn draw_update(
             && !active.is_some_and(|a| std::ptr::eq(a, *l))
     }) {
         lines.push(Line::default());
-        lines.push(Line::styled(format!("{}   {}", l.name, l.last), t.dim));
+        lines.push(Line::styled(
+            format!("{}   {}", g.prose(l.name.clone()), l.last),
+            t.dim,
+        ));
     }
     let content = if d.focus == Focus::Password {
         centered(content, 36, lines.len() as u16)
@@ -598,7 +623,7 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
     let meter = |pct: u8| {
         let mut spans = vec![Span::styled(format!("{pct:>3}%  "), t.accent)];
         let n = width.saturating_sub(6);
-        if t.has_looks() {
+        if t.colored() {
             spans.extend(ratio_bar(t.focus, t.border, pct.into(), 100, n));
         } else {
             let filled = n * usize::from(pct.min(100)) / 100;
@@ -675,7 +700,7 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
                     format!("{:>3}%  {bytes}  {rate}", f.pct)
                 };
                 let mut row = vec![Span::styled(format!("{:<18} ", f.name), t.primary)];
-                if width >= 66 && t.has_looks() && !f.queued {
+                if width >= 66 && t.colored() && !f.queued {
                     row.extend(ratio_bar(t.focus, t.border, f.pct.into(), 100, width - 50));
                     row.push(Span::raw("  "));
                 }
@@ -886,7 +911,15 @@ fn restart_commands(app: &App, view: &RestartView, width: u16) -> Vec<Line<'stat
     let tool = app.privilege_tool();
     let mut lines = Vec::new();
     if crate::executor::sudo::worth_priming(&plan, tool) {
-        lines.push(Line::styled("root  sudo -v (authenticate)", theme.accent));
+        let mut auth = format!("root  {} (authenticate)", super::exec::PRIME);
+        if let Some(interval) = app.sudo_interval() {
+            auth.push_str(&format!(
+                "  {} every {}s",
+                super::exec::REFRESH,
+                interval.as_secs()
+            ));
+        }
+        lines.push(Line::styled(auth, theme.accent));
     }
     for step in &plan.steps {
         let argv = crate::executor::effective_command(step, tool);
@@ -906,6 +939,9 @@ const RESTART_CHROME: usize = 7;
 
 /// Are all the commands on screen? Enter works only then.
 pub(super) fn restart_fits(area: Rect, app: &App) -> bool {
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        return false;
+    }
     let inner = panel(&app.theme, "").inner(area);
     app.restart.as_ref().is_some_and(|view| {
         restart_commands(app, view, inner.width).len() + RESTART_CHROME <= inner.height.into()
@@ -1084,15 +1120,7 @@ fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::Lo
 /// The source rail stays on the left, with details and findings on the right.
 fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model::ActionPlan> {
     let theme = &app.theme;
-    let mut block = panel(theme, " paclens ");
-    if !app.exec_hidden() && !app.auto() && area.width >= 60 {
-        let mut summary = summary_line(app);
-        summary.spans.insert(0, Span::raw(" "));
-        summary.push_span(" ");
-        if summary.width() + 14 < usize::from(area.width) {
-            block = block.title_top(summary.alignment(Alignment::Right));
-        }
-    }
+    let block = panel(theme, " paclens ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -1122,7 +1150,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
         None => lock_note.as_deref().map(|n| (n, theme.error)),
     };
     if let Some((flash, style)) = border {
-        let hint = format!(" {flash} ");
+        let hint = theme.glyphs.prose(format!(" {flash} "));
         let w = (hint.chars().count() as u16).min(area.width.saturating_sub(4));
         let rect = Rect {
             x: area.x + 2,
@@ -1134,60 +1162,71 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     }
 
     let plan = app.update_plan();
-    let (lines, complete) = command_lines(inner, app, &plan);
-    let [inner, preview] = above_commands(inner, lines.len());
-    frame.render_widget(Paragraph::new(lines), preview);
-    let Some([sources, attention, updates, footer]) = dash_panes(inner) else {
+    if app.scan_settled() && app.armed.as_ref() == Some(&plan) {
+        return draw_review(frame, area, app, &plan);
+    }
+    let Some([sources, attention, updates, footer]) = dash_panes(inner, app) else {
         draw_dashboard_flat(frame, inner, app);
-        return complete.then_some(plan);
+        return None;
     };
+    frame.render_widget(
+        summary_line(app),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
     // One footer row of key hints; `?` has the rest.
     frame.render_widget(
         Paragraph::new(dashboard_key_rows(theme, footer.width as usize, 1)),
         footer,
     );
 
-    let sources_focused = app.dash_focus() == DashPane::Sources;
-    let sources_pane = subpane(theme, " sources ").border_style(if sources_focused {
-        theme.focus
-    } else {
-        theme.border
-    });
-    let sources_inner = sources_pane.inner(sources);
+    let sources_pane =
+        subpane(theme, " sources ").border_style(if app.dash_focus() == DashPane::Sources {
+            theme.focus
+        } else {
+            theme.border
+        });
+    let table = sources_pane.inner(sources);
     frame.render_widget(sources_pane, sources);
-    render_table(frame, sources_inner, app);
+    render_table(frame, table, app);
 
     render_system_pane(frame, attention, app, &plan);
     render_updates_pane(frame, updates, app);
-    complete.then_some(plan)
+    None
 }
 
-fn above_commands(area: Rect, lines: usize) -> [Rect; 2] {
-    Layout::vertical([Constraint::Min(1), Constraint::Length(lines as u16)]).areas(area)
-}
-
-/// Sources, attention, updates and the key hints; `None` on a small terminal,
-/// which gets the flat table.
-fn dash_panes(inner: Rect) -> Option<[Rect; 4]> {
+/// Keep the selector stable as sources arrive. A focused reading column can
+/// borrow rows from the table, which follows the cursor even when shortened.
+fn dash_panes(inner: Rect, app: &App) -> Option<[Rect; 4]> {
     if inner.width < 56 || inner.height < 14 {
         return None;
     }
-    let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(1)]).split(inner);
-    let cols =
-        Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)]).split(rows[0]);
-    // Keep room for findings even while reviewing commands. The selected
-    // source gets the remaining space, including long package lists.
-    let findings = (rows[0].height / 2).clamp(5, 12);
-    let [updates, attention] =
-        Layout::vertical([Constraint::Min(5), Constraint::Length(findings)]).areas(cols[1]);
-    Some([cols[0], attention, updates, rows[1]])
+    let reserve = if app.dash_focus() == DashPane::Sources {
+        6
+    } else {
+        (inner.height / 2).max(6)
+    };
+    let height = (app.scan().sources.len() as u16 + 3)
+        .clamp(5, inner.height.saturating_sub(reserve + 2).max(5));
+    let [_, sources, reading, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(height),
+        Constraint::Min(4),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let [updates, attention] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length((inner.width / 2 + 2).min(64)),
+    ])
+    .areas(reading);
+    Some([sources, attention, updates, footer])
 }
 
-/// The panes as they are on screen, commands included.
 fn panes_on_screen(area: Rect, app: &App) -> Option<[Rect; 4]> {
-    let inner = panel(&app.theme, "").inner(area);
-    let (lines, _) = command_lines(inner, app, &app.update_plan());
-    dash_panes(above_commands(inner, lines.len())[0])
+    if app.armed.is_some() {
+        return None;
+    }
+    dash_panes(panel(&app.theme, "").inner(area), app)
 }
 
 /// The pane at a column and row of the dashboard, for the wheel.
@@ -1215,7 +1254,46 @@ pub(super) fn attention_limit(area: Rect, app: &App) -> usize {
     })
 }
 
-/// Reserve five rows for the source selector and key hints. Never let an
+fn draw_review(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    plan: &crate::model::ActionPlan,
+) -> Option<crate::model::ActionPlan> {
+    let theme = &app.theme;
+    let block = panel(theme, " paclens ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let (lines, complete) = command_lines(inner, app, plan);
+    let [heading, review, footer] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let key = app.review_key;
+    let title = match key {
+        "u" if !app.aur_holds.is_empty() => {
+            format!("Review update    aur {} held", app.aur_holds.len())
+        }
+        "u" => "Review update".into(),
+        "x" => "Review migration    backup before copy".into(),
+        "R" if app.is_removal_armed() => "Remove source    verify the target first".into(),
+        "R" => "Review removal".into(),
+        "b" => "Review rebuild".into(),
+        _ => "Review cache cleanup".into(),
+    };
+    frame.render_widget(Line::styled(title, theme.title), heading);
+    frame.render_widget(Paragraph::new(lines), review);
+    let mut hints = vec![("esc", "cancel")];
+    if complete {
+        hints.insert(0, (key, "run"));
+    }
+    frame.render_widget(keys_line(theme, &hints), footer);
+    complete.then(|| plan.clone())
+}
+
+/// Reserve five rows for review headings, breathing room and keys. Never let an
 /// overflow, including wrapped shell commands, become a partial preview.
 fn command_lines(
     area: Rect,
@@ -1226,16 +1304,13 @@ fn command_lines(
     use crate::executor::{effective_command, skip_reason, sudo::lock_after};
     use crate::format::display_command;
     use unicode_width::UnicodeWidthChar;
-    // Out of the way until `u` asks for them.
-    if !app.scan_settled() || app.armed.as_ref() != Some(plan) {
-        return (Vec::new(), false);
-    }
+    let key = app.review_key;
     let tool = app.privilege_tool();
     let mut lines = Vec::new();
     let mut push = |prefix: &str, style, command: &str| {
         let mut line = String::new();
         let mut label = Span::styled(prefix.to_owned(), style);
-        let body = if app.theme.look != Look::Plain && matches!(prefix, "user  " | "root  ") {
+        let body = if matches!(prefix, "user  " | "root  ") {
             app.theme.primary
         } else {
             style
@@ -1256,10 +1331,15 @@ fn command_lines(
         lines.push(Line::from(vec![label, Span::styled(line, body)]));
     };
     if !plan.is_empty() {
-        let hint = "u again runs these commands, any other key cancels";
-        push("", app.theme.focus, hint);
+        push(
+            "",
+            app.theme.focus,
+            &format!("{key} again runs these commands, any other key cancels"),
+        );
     }
-    if let Some(line) = app.scan().estimate_line(plan) {
+    if key == "u"
+        && let Some(line) = app.scan().estimate_line(plan)
+    {
         push("", app.theme.accent, &line);
     }
     if crate::executor::sudo::worth_priming(plan, tool) {
@@ -1284,10 +1364,10 @@ fn command_lines(
         } else if step.privileged {
             ("root  ", app.theme.accent)
         } else {
-            ("user  ", app.theme.source(step.source_id.as_str()))
+            ("user  ", app.theme.dim)
         };
         let mut command = display_command(&effective_command(step, tool));
-        if app.parallel() && crate::executor::runs_in_background(step, tool) {
+        if key == "u" && app.parallel() && crate::executor::runs_in_background(step, tool) {
             command.push_str(" &");
         }
         push(prefix, style, &command);
@@ -1295,14 +1375,18 @@ fn command_lines(
     let complete = lines.len() <= usize::from(area.height.saturating_sub(5));
     if !complete {
         lines = vec![Line::styled(
-            "u blocked: enlarge or deselect sources",
+            if key == "u" {
+                "u blocked: enlarge or deselect sources"
+            } else {
+                "blocked: enlarge to see all commands"
+            },
             app.theme.error,
         )];
     }
     (lines, complete)
 }
 
-/// The pre-quadrant layout, kept for small terminals.
+/// A single column for small terminals.
 fn draw_dashboard_flat(frame: &mut Frame, inner: Rect, app: &App) {
     let theme = &app.theme;
     let chunks = Layout::vertical([
@@ -1428,11 +1512,11 @@ fn fit_hints<'a>(
 /// screen and the log is reachable again from anywhere.
 fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>); 14] {
     [
+        (0, ("u", "update")),
         (5, (updown, "move")),
         (7, (leftright, "pane")),
         (4, ("enter", "packages")),
         (3, ("space", "toggle")),
-        (0, ("u", "update")),
         (11, ("a", "full auto")),
         (6, ("r", "refresh")),
         (8, ("o", "overlaps")),
@@ -1458,7 +1542,7 @@ fn dashboard_key_rows(theme: &Theme, width: usize, max_rows: usize) -> Vec<Line<
         .collect()
 }
 
-/// Inner pane with the same insets in every look.
+/// A section heading with one column of padding.
 fn subpane(theme: &Theme, title: &'static str) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
@@ -1686,7 +1770,7 @@ fn attention_lines(app: &App, plan: &crate::model::ActionPlan, width: u16) -> Ve
         let room = (width as usize).saturating_sub(KV_LABEL + 2 + value.len() + 1);
         let mut line = kv("cache", value, theme.primary);
         if let Some(all) = app.scan().cache_sizes.pacman_cache_bytes
-            && theme.look == Look::Bars
+            && theme.colored()
             && all >= r
             && room >= 6
         {
@@ -1741,18 +1825,9 @@ fn attention_lines(app: &App, plan: &crate::model::ActionPlan, width: u16) -> Ve
     lines
 }
 
-/// A title about one source, in that source's colour where it has one.
-fn source_title(theme: &Theme, title: Style, id: Option<&str>) -> Style {
-    match id.and_then(|id| theme.source(id).fg) {
-        Some(hue) => title.fg(hue).remove_modifier(Modifier::DIM),
-        None => title,
-    }
-}
-
 /// Pending-updates pane: grouped per source, capped per group.
 fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let total = app.total_updates();
     // The pane follows the sources cursor: only the selected source's
     // updates show (user decision 2026-07-08).
     let source = app.dash_source();
@@ -1767,36 +1842,36 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_set(theme.border_set)
         .border_style(if focused { theme.focus } else { theme.border })
-        .title(Span::styled(
-            theme.glyphs.prose(title),
-            source_title(theme, theme.pane_title, source.map(|s| s.id.as_str())),
-        ))
+        .title(Span::styled(theme.glyphs.prose(title), theme.pane_title))
         .padding(Padding::horizontal(1));
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
 
-    if total == 0 {
-        frame.render_widget(
-            Paragraph::new(summary_line(app)).alignment(Alignment::Center),
-            centered(inner, inner.width, 1),
-        );
-        return;
-    }
     if ups.is_empty() {
         let name = source.map(|s| s.id.to_string()).unwrap_or_default();
         // A source whose update check has not come back is not up to date;
         // it is unchecked, and the pane says which.
-        let msg = if source.is_some_and(|s| s.scan_error.is_some()) {
+        let msg = if source.is_none() {
+            if app.is_scanning() {
+                "Detecting sources".into()
+            } else {
+                "No source selected".into()
+            }
+        } else if source.is_some_and(|s| s.scan_error.is_some()) {
             format!("{name} scan failed")
         } else if app.is_scanning()
             && source.is_some_and(|s| s.available && !app.source_counted(&s.id))
         {
             format!("checking {name} for updates…")
+        } else if source.is_some_and(|s| !s.available) {
+            format!("{name} unavailable")
         } else if source.is_some_and(|s| s.updates_unknown()) {
             format!("{name} update check unavailable")
         } else if source.is_some_and(|s| s.counts_floor()) {
             // Not "up to date": nobody refreshed that index (#17).
             format!("none in {name}'s cached index")
+        } else if app.total_updates() == 0 && app.scan_settled() {
+            format!("No updates found for {name}")
         } else if source.is_none_or(|s| app.source_counted(&s.id)) {
             format!("{name} is up to date")
         } else {
@@ -1844,12 +1919,7 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
         } else {
             u.package_name.clone()
         };
-        // In the alternate looks, only what changed is in the accent.
-        let kept = if theme.look != Look::Plain {
-            same_version_start(&u.current_version, &u.available_version)
-        } else {
-            0
-        };
+        let kept = same_version_start(&u.current_version, &u.available_version);
         let (same, changed) = u.available_version.split_at(kept);
         let new_version = if u.available_version.is_empty() {
             vec![Span::styled("?", theme.dim)]
@@ -2002,23 +2072,30 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
         .max()
         .unwrap_or(3)
         .max(3) as u16;
-    // Four gaps and the pointer use six columns in the full table. Switch
+    // Five gaps and the pointer use seven columns in the full table. Switch
     // before ratatui can squeeze a number into a misleading partial value.
-    let full_width = 3 + 13 + installed_w.max(5) + updates_w.max(4) + 13 + 6;
+    let full_width = 3 + 13 + installed_w.max(5) + updates_w.max(4) + 13 + 7;
     let compact = area.width < full_width;
     // Three more columns, when there are any, fit "read 1234/1713".
     let status_w = 13 + area.width.saturating_sub(full_width).min(3);
 
     if rows.is_empty() {
         frame.render_widget(
-            Paragraph::new("No package sources detected.")
-                .style(theme.dim)
-                .alignment(Alignment::Center),
+            Paragraph::new(if app.is_scanning() {
+                "Detecting package sources"
+            } else {
+                "No package sources detected."
+            })
+            .style(theme.dim)
+            .alignment(Alignment::Center),
             area,
         );
         return;
     }
 
+    // At desktop widths spend surplus columns on actual package names,
+    // keeping the counts close to their source.
+    let sample = area.width >= full_width + 50;
     let header = if compact {
         Row::new(vec![
             Cell::from("SOURCE"),
@@ -2032,6 +2109,11 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
             Cell::from(Line::from("INST").alignment(Alignment::Right)),
             Cell::from(Line::from("UPD").alignment(Alignment::Right)),
             Cell::from("STATUS"),
+            Cell::from(if sample && app.total_updates() > 0 {
+                "PENDING"
+            } else {
+                ""
+            }),
         ])
     }
     .style(theme.header);
@@ -2053,6 +2135,8 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_default();
     let name_width = if compact {
         area.width.saturating_sub(installed_w + updates_w + 4)
+    } else if sample {
+        24
     } else {
         13 + area.width.saturating_sub(full_width + status_w - 13)
     };
@@ -2166,7 +2250,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
             let status: Line<'static> = if failed {
                 Line::from(Span::styled(
                     format!("{} scan failed", theme.glyphs.warning),
-                    theme.accent,
+                    theme.error,
                 ))
             } else {
                 match (r.available, app.is_scanning(), unfinished) {
@@ -2197,7 +2281,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
             // Space toggles the source in/out of the plan; a clean source
             // has nothing to toggle and shows a dim dash.
             let toggle = match r.enabled {
-                Some(true) => Span::styled(format!("[{}]", theme.glyphs.check), theme.success),
+                Some(true) => Span::styled(format!("[{}]", theme.glyphs.check), theme.primary),
                 Some(false) => Span::styled("[ ]".to_string(), theme.dim),
                 None => Span::styled(" - ".to_string(), theme.dim),
             };
@@ -2216,15 +2300,12 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
             let name_style = if !r.available || r.enabled == Some(false) {
                 theme.dim
             } else {
-                theme.primary.patch(theme.source(&r.id))
+                theme.primary
             };
-            // A filled row is one colour from edge to edge.
-            let filled = selected && theme.look == Look::Solid;
-            let row_style = if filled { theme.selected } else { Style::new() };
-            let status = if filled {
-                Line::from(status.spans.into_iter().map(mark).collect::<Vec<_>>())
+            let row_style = if selected {
+                theme.selected
             } else {
-                status
+                Style::new()
             };
             let name = |text: String| {
                 let mut spans = vec![mark(Span::styled(text, name_style))];
@@ -2237,7 +2318,7 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
                 } else {
                     None
                 };
-                if theme.look == Look::Bars
+                if theme.colored()
                     && room >= 11
                     && let Some((part, whole)) = ratio
                 {
@@ -2278,6 +2359,30 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
                     Cell::from(Line::from(mark(installed)).alignment(Alignment::Right)),
                     Cell::from(Line::from(mark(updates)).alignment(Alignment::Right)),
                     Cell::from(status),
+                    Cell::from(if sample && !failed && !unfinished {
+                        let mut names = String::new();
+                        let room = usize::from(area.width.saturating_sub(full_width + 15));
+                        for u in app
+                            .scan()
+                            .updates
+                            .iter()
+                            .filter(|u| u.source_id.as_str() == r.id)
+                        {
+                            if Line::raw(&names).width() + Line::raw(&u.package_name).width() + 3
+                                > room
+                            {
+                                names.push_str(theme.glyphs.ellipsis);
+                                break;
+                            }
+                            if !names.is_empty() {
+                                names.push_str(", ");
+                            }
+                            names.push_str(&u.package_name);
+                        }
+                        Span::styled(names, theme.dim)
+                    } else {
+                        Span::raw("")
+                    }),
                 ])
                 .style(row_style)
             }
@@ -2297,10 +2402,11 @@ fn render_table(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         vec![
             Constraint::Length(3),
-            Constraint::Min(13),
+            Constraint::Length(name_width),
             Constraint::Length(installed_w.max(5)),
             Constraint::Length(updates_w.max(4)),
             Constraint::Length(status_w),
+            Constraint::Fill(1),
         ]
     };
 
@@ -2358,9 +2464,11 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     let chunks = Layout::vertical([
-        Constraint::Min(4),     // candidate list
-        Constraint::Length(11), // tradeoff detail pane
-        Constraint::Length(1),  // footer
+        Constraint::Length(
+            (app.overlap_count() as u16 + 2).clamp(4, inner.height.saturating_sub(12).max(4)),
+        ),
+        Constraint::Min(1),
+        Constraint::Length(1), // footer
     ])
     .split(inner);
 
@@ -2400,14 +2508,8 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
                 .unwrap_or_default();
             Row::new(vec![
                 Cell::from(Span::styled(o.display_name.clone(), theme.primary)),
-                Cell::from(Span::styled(
-                    native,
-                    theme.dim.patch(theme.source("pacman")),
-                )),
-                Cell::from(Span::styled(
-                    flatpak,
-                    theme.dim.patch(theme.source("flatpak")),
-                )),
+                Cell::from(Span::styled(native, theme.dim)),
+                Cell::from(Span::styled(flatpak, theme.dim)),
                 Cell::from(confidence_span(o.confidence, theme)),
                 Cell::from(Span::styled(o.match_method.to_string(), theme.dim)),
             ])
@@ -2544,7 +2646,13 @@ fn render_tradeoff_pane(
         .unwrap_or_default();
     let profile = match (&t.flatpak_profile_path, t.flatpak_profile_size_bytes) {
         (Some(path), Some(bytes)) => {
-            format!("{} ({})", path.display(), crate::format::human_bytes(bytes))
+            let size = crate::format::human_bytes(bytes);
+            let full = format!("{} ({size})", path.display());
+            if full.len() + 40 <= inner.width as usize {
+                full
+            } else {
+                size
+            }
         }
         _ => "none found".to_string(),
     };
@@ -2564,11 +2672,8 @@ fn render_tradeoff_pane(
     let lines = vec![
         Line::from(vec![
             Span::styled(format!("{:13}", ""), theme.dim),
-            Span::styled(
-                format!("{:27}", "native"),
-                theme.header.patch(theme.source("pacman")),
-            ),
-            Span::styled("flatpak", theme.header.patch(theme.source("flatpak"))),
+            Span::styled(format!("{:27}", "native"), theme.header),
+            Span::styled("flatpak", theme.header),
         ]),
         row("package", native_name, flatpak_name),
         row(
@@ -2713,7 +2818,7 @@ fn render_overlaps_footer(
                 &[
                     (&updown, "select"),
                     ("d", "flip direction"),
-                    ("x", "run"),
+                    ("x", "copy"),
                     ("enter", "close"),
                     ("esc", "back"),
                 ],
@@ -2737,7 +2842,7 @@ fn render_overlaps_footer(
     if line.width() + Span::raw(note).width() <= area.width as usize {
         line.spans.push(Span::styled(note, theme.dim));
     } else if migrate_open && !removal_armed {
-        line = keys_line(theme, &[("d", "flip"), ("x", "run"), ("esc", "back")]);
+        line = keys_line(theme, &[("d", "flip"), ("x", "copy"), ("esc", "back")]);
         line.spans.push(Span::styled(note, theme.dim));
     }
     frame.render_widget(Paragraph::new(line), area);
@@ -2895,7 +3000,7 @@ fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App) {
     for (kind, events) in history::grouped(&events) {
         let heading = format!("{} ({})", kind.label(), events.len());
         let mut group = vec![Span::styled(heading, theme.header)];
-        if theme.look == Look::Bars && inner.width as usize >= group[0].width() + 12 {
+        if theme.colored() && inner.width as usize >= group[0].width() + 12 {
             group.push(Span::raw("  "));
             group.extend(ratio_bar(
                 theme.primary,
@@ -2974,7 +3079,7 @@ fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
         .map(|(i, r)| {
             let bar = match r.bytes.filter(|_| max > 0) {
                 None => Line::default(),
-                Some(bytes) if t.look != Look::Plain => {
+                Some(bytes) if t.colored() => {
                     Line::from(ratio_bar(t.primary, t.border, bytes, max, width as usize))
                 }
                 Some(bytes) => {
@@ -3168,7 +3273,20 @@ fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
                 Some(b) => Span::styled(crate::format::human_bytes(b), theme.dim),
                 None => Span::styled(theme.glyphs.dash, theme.dim),
             };
-            let mut label = vec![Span::styled(name.clone(), theme.primary)];
+            let room = usize::from(inner.width.saturating_sub(size_w + 4));
+            let label = if name.len() > room && room > 5 {
+                format!(
+                    "{}{}{}",
+                    name.chars().take(room - 5).collect::<String>(),
+                    theme.glyphs.ellipsis,
+                    name.chars()
+                        .skip(name.chars().count().saturating_sub(4))
+                        .collect::<String>()
+                )
+            } else {
+                name.clone()
+            };
+            let mut label = vec![Span::styled(label, theme.primary)];
             if app.built(name).is_some() {
                 label.push(Span::styled("  build-only", theme.dim));
             }
@@ -3289,7 +3407,7 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(kv("reboot", vec![Span::styled("unknown", theme.dim)]));
     }
     let mut cache = kv("pacman cache", pacman_cache);
-    if theme.look == Look::Bars
+    if theme.colored()
         && let (Some(part), Some(total)) = (
             sizes.pacman_cache_reclaimable_bytes,
             sizes.pacman_cache_bytes,
@@ -3627,7 +3745,7 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let source = app.pkg_source().map(|s| s.to_string()).unwrap_or_default();
     let title = format!(" paclens · {source} · {} packages ", app.pkg_total());
-    let title_style = source_title(theme, theme.title, Some(&source));
+    let title_style = theme.title;
     // panel() wants 'static; build the block by hand for the dynamic title.
     let block = Block::default()
         .borders(Borders::ALL)
@@ -3916,7 +4034,7 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
             };
             // Draw only in unused NAME padding. A long name always wins.
             let mut name = Line::from(name);
-            if theme.look == Look::Bars
+            if theme.colored()
                 && let Some(bytes) = p.size_bytes
                 && largest > 0
                 && name.width() + 8 <= usize::from(name_w)
@@ -3924,13 +4042,8 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
                 name.push_span(Span::raw(
                     " ".repeat(usize::from(name_w) - name.width() - 6),
                 ));
-                name.spans.extend(ratio_bar(
-                    theme.source(p.source_id.as_str()),
-                    theme.border,
-                    bytes,
-                    largest,
-                    6,
-                ));
+                name.spans
+                    .extend(ratio_bar(theme.primary, theme.border, bytes, largest, 6));
             }
             let mut cells = vec![
                 Cell::from(name),
@@ -4068,7 +4181,7 @@ fn render_why_pane(frame: &mut Frame, area: Rect, app: &App, borders: Borders) {
     let theme = &app.theme;
     let block = Block::default()
         .borders(borders)
-        .border_set(theme.border_set)
+        .border_set(theme.divider())
         .border_style(theme.border)
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
@@ -4193,63 +4306,6 @@ fn why_pane_lines(
                 "install reason not recorded".to_string()
             };
             lines.push(kv("reason", reason, theme.primary));
-            // When the package arrived and how often it has moved (#8). Absent
-            // for anything the log tail predates, and for Flatpak, which keeps
-            // no equivalent log.
-            if p.caps.dependency_graph
-                && let Some(history) = history
-            {
-                lines.push(kv("history", history, theme.dim));
-            }
-            for caveat in &p.caveats {
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{:10}", "caveat"), theme.dim),
-                    Span::styled(caveat.clone(), theme.accent),
-                ]));
-            }
-            if let Some(link) = &p.comments {
-                lines.push(kv("comments", link.clone(), theme.dim));
-            }
-            if !p.downgrades.is_empty() {
-                lines.push(Line::styled("Downgrade commands (text only)", theme.title));
-            }
-            for archive in &p.downgrades {
-                lines.push(Line::styled(archive.evidence(), theme.accent));
-                // Archive names and tool names are ASCII by construction.
-                // Comment out incomplete previews so a paste cannot run them.
-                let width = usize::from(width);
-                if archive.command.len() <= width {
-                    lines.push(Line::styled(archive.command.clone(), theme.primary));
-                } else {
-                    let suffix = "... [truncated]";
-                    let prefix_len = width.saturating_sub(2 + suffix.len());
-                    let preview = if prefix_len == 0 {
-                        "# [cut]".into()
-                    } else {
-                        format!(
-                            "# {}{suffix}",
-                            archive.command.chars().take(prefix_len).collect::<String>()
-                        )
-                    };
-                    lines.push(Line::styled(preview, theme.accent));
-                    let hint = format!("full command: paclens why {}", p.package);
-                    let generic = "full command: paclens why <pkg>";
-                    let hint = if hint.len() <= width {
-                        hint
-                    } else if width >= generic.len() {
-                        generic.into()
-                    } else {
-                        "enter: expand why".into()
-                    };
-                    lines.push(Line::styled(hint, theme.dim));
-                }
-            }
-            if !p.commands.is_empty() {
-                lines.push(kv("commands", p.commands.join(", "), theme.primary));
-            }
-            for line in &p.copies {
-                lines.push(kv("duplicate", line.clone(), theme.accent));
-            }
             if p.confidence == crate::model::Confidence::Unknown || p.verdict == Verdict::Unclear {
                 lines.push(kv(
                     "needed by",
@@ -4323,6 +4379,64 @@ fn why_pane_lines(
                 confidence_span(p.confidence, theme),
                 Span::styled("]", theme.dim),
             ]));
+            lines.push(Line::default());
+            // When the package arrived and how often it has moved (#8). Absent
+            // for anything the log tail predates, and for Flatpak, which keeps
+            // no equivalent log.
+            if p.caps.dependency_graph
+                && let Some(history) = history
+            {
+                lines.push(kv("history", history, theme.dim));
+            }
+            for caveat in &p.caveats {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{:10}", "caveat"), theme.dim),
+                    Span::styled(caveat.clone(), theme.accent),
+                ]));
+            }
+            if let Some(link) = &p.comments {
+                lines.push(kv("comments", link.clone(), theme.dim));
+            }
+            if !p.downgrades.is_empty() {
+                lines.push(Line::styled("Downgrade commands (text only)", theme.title));
+            }
+            for archive in &p.downgrades {
+                lines.push(Line::styled(archive.evidence(), theme.accent));
+                // Archive names and tool names are ASCII by construction.
+                // Comment out incomplete previews so a paste cannot run them.
+                let width = usize::from(width);
+                if archive.command.len() <= width {
+                    lines.push(Line::styled(archive.command.clone(), theme.primary));
+                } else {
+                    let suffix = "... [truncated]";
+                    let prefix_len = width.saturating_sub(2 + suffix.len());
+                    let preview = if prefix_len == 0 {
+                        "# [cut]".into()
+                    } else {
+                        format!(
+                            "# {}{suffix}",
+                            archive.command.chars().take(prefix_len).collect::<String>()
+                        )
+                    };
+                    lines.push(Line::styled(preview, theme.accent));
+                    let hint = format!("full command: paclens why {}", p.package);
+                    let generic = "full command: paclens why <pkg>";
+                    let hint = if hint.len() <= width {
+                        hint
+                    } else if width >= generic.len() {
+                        generic.into()
+                    } else {
+                        "enter: expand why".into()
+                    };
+                    lines.push(Line::styled(hint, theme.dim));
+                }
+            }
+            if !p.commands.is_empty() {
+                lines.push(kv("commands", p.commands.join(", "), theme.primary));
+            }
+            for line in &p.copies {
+                lines.push(kv("duplicate", line.clone(), theme.accent));
+            }
             lines
         }
         WhyReport::NotFound { .. } => {
@@ -4385,7 +4499,10 @@ fn panel(theme: &Theme, title: &'static str) -> Block<'static> {
 
 fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let mut text = vec![Line::from("terminal too small")];
+    let mut text = vec![
+        Line::from("terminal too small"),
+        Line::from("40 x 10 minimum"),
+    ];
     if app.auto() {
         text.push(Line::from("full auto on"));
     }
@@ -4655,9 +4772,9 @@ mod tests {
         }
     }
 
-    // --- quadrant dashboard (rendered at a comfortable size) ---
+    // --- dashboard ---
     #[test]
-    fn quadrant_dashboard_shows_all_four_panes() {
+    fn dashboard_shows_scope_changes_findings_and_keys() {
         let app = App::new(
             scan_with(vec![
                 upd("linux", "6.9.1", "6.9.2", SourceId::pacman()),
@@ -4709,7 +4826,7 @@ mod tests {
     }
 
     #[test]
-    fn quadrant_updates_pane_scrolls_the_full_list() {
+    fn updates_pane_scrolls_the_full_list() {
         let ups: Vec<PendingUpdate> = (0..30)
             .map(|i| upd(&format!("pkg{i:02}"), "1", "2", SourceId::pacman()))
             .collect();
@@ -4757,8 +4874,8 @@ mod tests {
         app.on_next();
         let text = render(&app, 96, 24);
         assert!(
-            text.contains("aur is up to date"),
-            "clean-source message missing:\n{text}"
+            text.contains("aur unavailable"),
+            "unavailable source must be labelled:\n{text}"
         );
         assert!(!text.contains("org.x.App"), "{text}");
     }
@@ -5044,8 +5161,8 @@ mod tests {
             "user  flatpak update --user --noninteractive",
             "root  sudo flatpak update --system --noninteractive",
             "root  sudo flatpak update --installation=office --noninteractive",
-            "u update",
-            "pending updates",
+            "u run",
+            "Review update",
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
@@ -5113,7 +5230,11 @@ mod tests {
         assert_eq!(plan.steps.len(), 12);
         // The ASCII panel leaves 76 columns between its padded borders.
         // Compare every row, including continuations, in execution order.
-        let mut rows = text.lines().rev().skip(1);
+        let mut rows = text
+            .lines()
+            .rev()
+            .skip(2)
+            .skip_while(|row| row.trim().is_empty());
         for step in plan.steps.iter().rev() {
             let command = crate::format::display_command(&crate::executor::effective_command(
                 step,
@@ -6305,7 +6426,7 @@ mod tests {
         let text = render(&app, 80, 24);
         let row = text.lines().find(|l| l.contains("pacman -U")).unwrap();
         assert!(
-            row.starts_with("|# sudo pacman -U") && row.ends_with("... [truncated]|"),
+            row.trim().starts_with("# sudo pacman -U") && row.trim().ends_with("... [truncated]"),
             "{text}"
         );
         assert!(!text.contains(".pkg.tar.zst"), "{text}");
@@ -6400,7 +6521,7 @@ mod tests {
     }
 
     #[test]
-    fn a_look_changes_the_dress_and_not_the_facts() {
+    fn dark_and_light_keep_the_same_facts() {
         let mut app = pkg_app();
         for screen in 0..8 {
             match screen {
@@ -6417,21 +6538,10 @@ mod tests {
                 _ => app.toggle_help(),
             }
             for (w, h) in [(80, 24), (130, 34)] {
-                app.theme = Theme::dark();
-                let plain = render(&app, w, h);
-                for look in Look::ALL {
-                    app.theme = Theme::dark().with_look(look);
-                    let bare = |s: &str| {
-                        s.replace(
-                            |c: char| ('\u{2500}'..='\u{257f}').contains(&c) || c == '█',
-                            "",
-                        )
-                        .split_whitespace()
-                        .collect::<String>()
-                    };
-                    let text = render(&app, w, h);
-                    assert_eq!(bare(&text), bare(&plain), "{look:?} {w}x{h}\n{text}");
-                }
+                app.theme = Theme::resolve(crate::config::ColorTheme::Dark, false);
+                let dark = render(&app, w, h);
+                app.theme = Theme::resolve(crate::config::ColorTheme::Light, false);
+                assert_eq!(dark, render(&app, w, h));
             }
         }
     }
@@ -6452,36 +6562,54 @@ mod tests {
     fn a_four_digit_size_keeps_its_first_digit() {
         let mut scan = pkg_scan();
         scan.packages[0].size_bytes = Some(1012 * 1024 * 1024);
-        for look in Look::ALL {
-            let mut app = App::new(
-                scan.clone(),
-                Theme::dark().with_look(look),
-                AppOptions::test(),
-            );
+        for theme in [Theme::none(), Theme::dark()] {
+            let mut app = App::new(scan.clone(), theme, AppOptions::test());
             app.open_packages();
             let text = render(&app, 80, 24);
-            assert!(text.contains("1012.00 MiB"), "{look:?}\n{text}");
+            assert!(text.contains("1012.00 MiB"), "{text}");
         }
     }
 
     #[test]
-    fn the_look_key_goes_round_and_needs_colors() {
+    fn wide_dashboard_keeps_counts_near_the_source_and_lists_whole_names() {
+        let app = App::new(
+            scan_with(vec![upd("linux", "1", "2", SourceId::pacman())]),
+            Theme::none(),
+            AppOptions::test(),
+        );
+        let text = render(&app, 210, 44);
+        let row = source_row(&text, "pacman");
+        assert!(
+            row.contains("linux") && row.find("1").is_some_and(|x| x < 45),
+            "{row}"
+        );
+    }
+
+    #[test]
+    fn review_blocks_a_clipped_secondary_action() {
         let mut app = pkg_app();
-        app.next_look();
-        assert!(app.flash().unwrap().contains("need colors"));
-        app.theme = Theme::dark();
-        for name in ["bars", "solid", "plain"] {
-            app.next_look();
-            let flash = app.flash().unwrap();
-            assert!(flash.contains(&format!("look = \"{name}\"")), "{flash}");
-            assert_eq!(app.theme.look.name(), name);
+        let mut plan = app.update_plan();
+        plan.steps[0].command = vec!["cp".into(), "z".repeat(1200)];
+        app.armed = Some(plan.clone());
+        for key in ["x", "R", "b", "a", "p"] {
+            app.review_key = key;
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            let mut shown = None;
+            terminal.draw(|f| shown = draw(f, &app)).unwrap();
+            assert_eq!(shown, None);
+            assert!(render(&app, 80, 24).contains("blocked: enlarge"));
+            terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+            terminal.draw(|f| shown = draw(f, &app)).unwrap();
+            assert_eq!(shown.as_ref(), Some(&plan));
+            assert!(render(&app, 120, 40).contains(&format!("{key} run")));
         }
     }
 
     #[test]
     fn a_measured_scan_keeps_its_count_beside_the_bar() {
         let mut app = mid_scan_after(&[], true);
-        app.theme = Theme::dark().with_look(Look::Bars);
+        app.theme = Theme::dark();
         app.set_phase(SourceId::pacman(), crate::scanner::Phase::Reading(812));
         let text = render(&app, 130, 34);
         assert!(text.contains("read 812/1840"), "{text}");
@@ -6728,7 +6856,7 @@ mod tests {
         app.open_overlaps();
         app.toggle_why();
         let text = render(&app, 110, 26);
-        assert!(text.contains("x run"), "{text}");
+        assert!(text.contains("x copy"), "{text}");
         assert!(text.contains("nothing deleted"), "{text}");
         assert!(!text.contains("R remove source"), "{text}");
 
@@ -7459,7 +7587,7 @@ mod tests {
                 .find(|l| l.contains(&format!(" {id} ")))
                 .expect("row")
                 .chars()
-                .take(width as usize * 52 / 100)
+                .take(width as usize)
                 .collect::<String>()
         };
         let mut app = mid_scan_after(&[], true);

@@ -76,11 +76,7 @@ pub fn run(
     config_path: Option<&Path>,
     no_color: bool,
 ) -> anyhow::Result<()> {
-    let theme = Theme::resolve(
-        config.general.color_theme(),
-        no_color,
-        config.general.look(),
-    );
+    let theme = Theme::resolve(config.general.color_theme(), no_color);
 
     let mut terminal = ratatui::init();
     let hook = std::panic::take_hook();
@@ -241,6 +237,8 @@ fn run_loop(
     let mut title = RunTitle::default();
     let mut exec_session: Option<exec::ExecSession> = None;
     let mut before: Option<scanner::Before> = None;
+    // Rebuild the copy plan on confirmation with the timestamp we showed.
+    let mut copy_dir = None;
     loop {
         // The scrolloff math needs the package table's viewport; only the
         // loop may mutate, so it feeds the size in before every draw.
@@ -337,12 +335,13 @@ fn run_loop(
                         if app.exec_kind() != app::ExecKind::Update {
                             app.exec_feed(b"\r\n\x1b[2mdone\x1b[0m\r\n");
                         }
+                        // Capture the tool's error before appending our own notices.
+                        app.exec_finish(report);
                         if let Some(before) = before.take()
                             && before.packages_changed()
                         {
                             after_update(app, &before, &config.update);
                         }
-                        app.exec_finish(report);
                         exec_session = None;
                         // Hidden: nobody is looking at the console to
                         // dismiss it, so the run lands on its own.
@@ -434,6 +433,13 @@ fn run_loop(
         // A key press dismisses any flash; handlers set fresh ones below.
         app.clear_flash();
         let armed = app.armed.take();
+        let backup = copy_dir.take();
+        let key_shown = std::mem::replace(&mut app.review_key, "u");
+        let reviewed = |key: &str, plan: &crate::model::ActionPlan| {
+            key_shown == key
+                && displayed.as_ref() == Some(plan)
+                && terminal.size().ok() == Some(area.as_size())
+        };
         if !matches!(
             action,
             Action::Ignore | Action::ExecKey(_) | Action::ExecDismiss | Action::HideExec
@@ -527,6 +533,7 @@ fn run_loop(
                 if let Some(plan) = plan
                     && !plan.is_empty()
                     && draw::restart_fits(area, app)
+                    && terminal.size().ok() == Some(area.as_size())
                 {
                     app.restart = None;
                     let (rows, cols) = draw::exec_pty_size(area.width, area.height);
@@ -610,11 +617,8 @@ fn run_loop(
                 };
                 if plan.requires_sudo() && tool.is_none() {
                     app.set_flash("no privilege tool found (sudo/doas/pkexec)");
-                } else if armed.as_ref() != Some(&plan) {
-                    app.set_flash(format!(
-                        "press {key} again to run: {}",
-                        commands_line(&plan, tool)
-                    ));
+                } else if !reviewed(key, &plan) {
+                    app.review_key = key;
                     app.armed = Some(plan);
                 } else {
                     app.set_db_lock(scanner::probe_db_lock());
@@ -664,8 +668,7 @@ fn run_loop(
                 // pty console. Only the exact plan drawn whole on this frame
                 // runs: a changed one is shown again.
                 let plan = app.update_plan();
-                let shown = displayed.as_ref() == Some(&plan)
-                    && terminal.size().ok() == Some(area.as_size());
+                let shown = reviewed("u", &plan);
                 if app.scan_settled() && !shown && armed.as_ref() == Some(&plan) {
                     app.set_flash("the commands do not fit - enlarge or deselect sources");
                     continue;
@@ -737,7 +740,8 @@ fn run_loop(
                     let plan = app
                         .selected_overlap()
                         .map(|c| {
-                            let backup = planner::migration_backup_dir(&home, c);
+                            let backup =
+                                backup.unwrap_or_else(|| planner::migration_backup_dir(&home, c));
                             let plan = planner::plan_migration(&report, c, &home, &backup);
                             let removal = planner::plan_removal(&report, c);
                             (plan, removal, backup)
@@ -746,6 +750,12 @@ fn run_loop(
                     match plan {
                         None => app.set_flash("nothing to copy — the source side has no data"),
                         Some((plan, removal, backup)) => {
+                            if !reviewed("x", &plan) {
+                                copy_dir = Some(backup);
+                                app.review_key = "x";
+                                app.armed = Some(plan);
+                                continue;
+                            }
                             app.stage_removal(removal.map(|plan| app::StagedRemoval {
                                 plan,
                                 backup: backup.display().to_string(),
@@ -775,6 +785,11 @@ fn run_loop(
                         app.set_flash("no privilege tool found (sudo/doas/pkexec) — cannot remove");
                     } else {
                         let plan = staged.plan.clone();
+                        if !reviewed("R", &plan) {
+                            app.review_key = "R";
+                            app.armed = Some(plan);
+                            continue;
+                        }
                         let (rows, cols) = terminal
                             .size()
                             .map(|s| draw::exec_pty_size(s.width, s.height))
@@ -830,7 +845,6 @@ fn run_loop(
             Action::HideExec => app.hide_exec(),
             Action::CloseLog => app.close_log(),
             Action::ToggleHelp => app.toggle_help(),
-            Action::NextLook => app.next_look(),
             Action::ToggleAuto => app.toggle_auto(),
             Action::AutoWarning(yes) => {
                 app.answer_auto_warning(yes && draw::auto_warning_fits(area))
@@ -867,18 +881,6 @@ fn run_loop(
     }
 }
 
-/// A plan's commands on one line, as they will run.
-fn commands_line(plan: &crate::model::ActionPlan, tool: Option<&str>) -> String {
-    let shown = plan.steps.iter().map(|s| {
-        let command = crate::format::display_command(&s.command);
-        match tool.filter(|_| s.privileged) {
-            Some(tool) => format!("{tool} {command}"),
-            None => command,
-        }
-    });
-    shown.collect::<Vec<_>>().join(" && ")
-}
-
 /// The end of an update that changed packages, in its console: a reboot that
 /// is due now, and the services `S` can restart.
 fn after_update(app: &mut App, before: &scanner::Before, update: &crate::config::schema::Update) {
@@ -898,7 +900,13 @@ fn after_update(app: &mut App, before: &scanner::Before, update: &crate::config:
     }
     let services = scanner::restartable_units().0.len();
     if services > 0 && update.restart_services() != RestartServices::Never {
-        say(33, format!("{services} stale services: S to restart"));
+        say(
+            33,
+            format!(
+                "{services} stale service{}: S to restart",
+                if services == 1 { "" } else { "s" }
+            ),
+        );
         app.restart_ready = true;
     }
 }

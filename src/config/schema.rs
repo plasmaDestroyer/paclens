@@ -40,8 +40,9 @@ pub struct General {
     pub log_keep_count: u32,
     pub log_level: String,
     pub color_theme: String,
-    /// Presentation of the TUI (#39). See [`Look`].
-    pub look: String,
+    // Accept trial configurations without an unknown-key warning.
+    #[serde(rename = "look")]
+    _legacy_look: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -261,7 +262,7 @@ impl Default for General {
             log_keep_count: 10,
             log_level: "info".to_string(),
             color_theme: "dark".to_string(),
-            look: "plain".to_string(),
+            _legacy_look: None,
         }
     }
 }
@@ -424,42 +425,6 @@ impl RestartServices {
     }
 }
 
-/// Look of the TUI (#39).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Look {
-    #[default]
-    Plain,
-    /// Open sections and inline comparisons.
-    Bars,
-    /// Filled titles and a filled selected row.
-    Solid,
-}
-
-impl Look {
-    pub const ALL: [Self; 3] = [Self::Plain, Self::Bars, Self::Solid];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Plain => "plain",
-            Self::Bars => "bars",
-            Self::Solid => "solid",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        let raw = raw.trim().to_ascii_lowercase();
-        // Keep the first trial’s colour-only setting working.
-        if raw == "color" {
-            return Some(Self::Bars);
-        }
-        Self::ALL.into_iter().find(|l| l.name() == raw)
-    }
-
-    pub fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()]
-    }
-}
-
 /// Motif of the live pacman view (#81). Chosen by trial; defaults to `Subtle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Motif {
@@ -526,10 +491,6 @@ impl General {
     }
 
     /// Validated color theme, falling back to the default on an invalid value.
-    pub fn look(&self) -> Look {
-        Look::parse(&self.look).unwrap_or_default()
-    }
-
     pub fn color_theme(&self) -> ColorTheme {
         ColorTheme::parse(&self.color_theme).unwrap_or_default()
     }
@@ -551,12 +512,6 @@ impl Config {
             warnings.push(format!(
                 "general.privilege_command: invalid value {tool:?}, using the first of {} found",
                 crate::executor::sudo::CANDIDATES.join(", ")
-            ));
-        }
-        if Look::parse(&self.general.look).is_none() {
-            warnings.push(format!(
-                "general.look: invalid value {:?}, using default \"plain\"",
-                self.general.look
             ));
         }
         if ColorTheme::parse(&self.general.color_theme).is_none() {

@@ -5,7 +5,7 @@
 
 pub mod schema;
 
-pub use schema::{ColorTheme, Config, ExtraMapping, Layout, Look, MinConfidence, Motif};
+pub use schema::{ColorTheme, Config, ExtraMapping, Layout, MinConfidence, Motif};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -260,16 +260,12 @@ mod tests {
     }
 
     #[test]
-    fn look_parses_cycles_and_warns() {
-        let of = |raw: &str| parse_config(&format!("[general]\nlook = \"{raw}\"\n")).unwrap();
-        for look in Look::ALL {
-            assert_eq!(of(look.name()).config.general.look(), look);
+    fn legacy_looks_load_without_warnings() {
+        for name in ["plain", "bars", "solid", "color"] {
+            let loaded = parse_config(&format!("[general]\nlook = {name:?}")).unwrap();
+            assert!(loaded.unknown_keys.is_empty());
+            assert!(loaded.config.validation_warnings().is_empty());
         }
-        assert_eq!(Look::Solid.next(), Look::Plain);
-        assert_eq!(of("color").config.general.look(), Look::Bars);
-        let bad = of("neon").config;
-        assert_eq!(bad.general.look(), Look::Plain);
-        assert!(bad.validation_warnings()[0].contains("general.look"));
     }
 
     #[test]
