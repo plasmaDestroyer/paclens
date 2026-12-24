@@ -266,6 +266,7 @@ mod tests {
             assert_eq!(of(look.name()).config.general.look(), look);
         }
         assert_eq!(Look::Solid.next(), Look::Plain);
+        assert_eq!(of("color").config.general.look(), Look::Bars);
         let bad = of("neon").config;
         assert_eq!(bad.general.look(), Look::Plain);
         assert!(bad.validation_warnings()[0].contains("general.look"));

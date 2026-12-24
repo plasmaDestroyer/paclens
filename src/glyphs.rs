@@ -4,8 +4,16 @@
 //! Unicode by default; ASCII in the no-color path so a `--no-color` terminal (or
 //! one without the glyphs) never renders tofu boxes.
 
+pub const TRACK: &str = "─";
+pub const STROKE: &str = "━";
+pub const HALF: &str = "╸";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Glyphs {
+    pub rule: &'static str,
+    pub cursor: &'static str,
+    pub ellipsis: &'static str,
+    pub dash: &'static str,
     pub bar: &'static str,
     pub available: &'static str,
     pub unavailable: &'static str,
@@ -43,6 +51,10 @@ pub struct Glyphs {
 }
 
 pub const UNICODE: Glyphs = Glyphs {
+    rule: TRACK,
+    cursor: "▏",
+    ellipsis: "…",
+    dash: "—",
     bar: "█",
     available: "●",
     unavailable: "○",
@@ -64,6 +76,10 @@ pub const UNICODE: Glyphs = Glyphs {
 };
 
 pub const ASCII: Glyphs = Glyphs {
+    rule: "-",
+    cursor: "|",
+    ellipsis: ".",
+    dash: "-",
     bar: "#",
     available: "*",
     unavailable: "-",
@@ -83,6 +99,20 @@ pub const ASCII: Glyphs = Glyphs {
     tree_pipe: "|  ",
     tree_blank: "   ",
 };
+
+impl Glyphs {
+    /// Punctuation in paclens prose. Never apply to an argv preview, a
+    /// filename, the child terminal or a transcript.
+    pub fn prose(self, text: String) -> String {
+        if self == ASCII && !text.is_ascii() {
+            text.replace(['·', '—', '−'], "-")
+                .replace('↑', "^")
+                .replace('…', ".")
+        } else {
+            text
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -114,6 +144,10 @@ mod tests {
         // The no-color path must never emit a glyph a plain terminal renders
         // as tofu — arrows included.
         for g in [
+            ASCII.rule,
+            ASCII.cursor,
+            ASCII.ellipsis,
+            ASCII.dash,
             ASCII.available,
             ASCII.unavailable,
             ASCII.bullet,

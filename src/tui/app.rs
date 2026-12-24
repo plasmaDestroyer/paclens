@@ -869,7 +869,7 @@ impl App {
             return;
         }
         let look = self.theme.look.next();
-        self.theme = Theme::dark().with_look(look);
+        self.theme = self.theme.with_look(look);
         let name = look.name();
         self.set_flash(format!(
             "look: {name} (to keep it: look = \"{name}\" under [general])"
@@ -880,9 +880,8 @@ impl App {
     pub fn phase_ratio(&self, id: &SourceId) -> Option<(usize, usize)> {
         use crate::scanner::Phase;
         match self.phases.get(id)?.0 {
-            Phase::Reading(n) => Some((n, self.last_read())).filter(|(n, all)| n <= all),
-            Phase::Measuring(done, all) => Some((done, all)),
-            Phase::Checking => None,
+            Phase::Measuring(done, all) if done < all => Some((done, all)),
+            _ => None,
         }
     }
 

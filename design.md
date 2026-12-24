@@ -2614,14 +2614,23 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
-2026-12-24 | Four looks to live with: plain, color, bars, solid (#39)
-           | The owner picks a look by using it, so all four ship. `v` goes
-           | round them for one run, `general.look` keeps one. Default plain.
-           | Each adds to the one before. color: a hue per source and only
-           | the changed part of a version in the accent. bars: a bar only
-           | where two real numbers exist (scan counts, reclaimable cache,
-           | size against the largest). solid: filled titles and row.
-           | A look changes no words. Without colours there are none.
+2026-12-24 | Three looks to live with (#39)
+           | `v` cycles them for one run. Keep one with `general.look`.
+           | Plain stays the default, with rounded panes. Bars leaves the
+           | sides open and puts comparisons in spare space. Solid reverses
+           | titles, keys and selection against the terminal's own background.
+           | Both colour sources and highlight version changes. The first
+           | trial's `color` selects bars. No colour means plain ASCII.
+           | Same words and numbers, same room for commands in every look.
+           | Bars compare exact pending counts and listed sizes to their
+           | respective largest, changes to the run and reclaimable bytes
+           | to the measured cache. During a scan only measured work gets a
+           | bar. Last time's package count stays a guide in text.
+           | Show steps exited in the console and on the dashboard. Count
+           | distinct exit records from the session, including failures and
+           | background work. A held step never ran. A step is not a source
+           | (Flatpak can have several), and only the final report says
+           | whether the run succeeded.
 
 2026-12-24 | Cleanup and removal get keys, one item at a time (#42 #48)
            | Replaces "no action keys" (2026-07-11). `R` works only with the

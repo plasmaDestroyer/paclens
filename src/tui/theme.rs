@@ -58,6 +58,7 @@ pub struct Theme {
     /// The border of the pane the keys go to.
     pub focus: Style,
     pub look: Look,
+    indexed: bool,
 }
 
 impl Theme {
@@ -69,29 +70,54 @@ impl Theme {
         if no_color || theme == ColorTheme::None {
             Self::none()
         } else {
-            Self::dark().with_look(look)
+            let mut t = Self::dark().with_look(look);
+            t.indexed = std::env::var("TERM")
+                .is_ok_and(|term| term.contains("256color") || term.contains("direct"))
+                || std::env::var("COLORTERM")
+                    .is_ok_and(|s| matches!(s.as_str(), "truecolor" | "24bit"));
+            t
         }
     }
 
     /// The colour palette, dressed as `look` (#39).
-    pub fn with_look(self, look: Look) -> Self {
+    pub fn with_look(&self, look: Look) -> Self {
         let mut t = Theme {
             look,
+            indexed: self.indexed,
             ..Self::dark()
         };
-        if look >= Look::Color {
-            t.key = Style::new().fg(Color::Cyan);
+        if look == Look::Plain {
+            return t;
         }
-        if look >= Look::Solid {
-            // Reversed, so the text is the terminal's own background: black
-            // on a hue cannot be read in many light schemes. Not dim, which
-            // the border around a title would pass on.
-            let filled = Style::new()
-                .add_modifier(Modifier::REVERSED)
-                .remove_modifier(Modifier::DIM);
-            t.title = filled.fg(Color::Blue).add_modifier(Modifier::BOLD);
+        // Faint is for strokes only. It can all but disappear on light paper.
+        t.dim = t.primary;
+        t.key = t.focus;
+        t.header = t.title;
+        t.pane_title = t.title;
+        t.unavailable = t.primary;
+        if look == Look::Bars {
+            // Keep the same insets as a box, including on small terminals.
+            t.border_set = border::Set {
+                horizontal_top: crate::glyphs::TRACK,
+                horizontal_bottom: " ",
+                vertical_left: " ",
+                vertical_right: " ",
+                top_left: " ",
+                top_right: " ",
+                bottom_left: " ",
+                bottom_right: " ",
+            };
+            t.title = t.title.fg(Color::Magenta);
+            t.header = t.header.add_modifier(Modifier::UNDERLINED);
+            t.selected = t.focus.add_modifier(Modifier::UNDERLINED);
+        } else {
+            t.border_set = border::PLAIN;
+            // Reverse uses the user's background for the letters.
+            let filled = t.title.add_modifier(Modifier::REVERSED);
+            t.title = filled.fg(Color::Magenta);
             t.pane_title = filled;
-            t.selected = filled.fg(Color::Cyan).add_modifier(Modifier::BOLD);
+            t.selected = filled.fg(Color::Cyan);
+            t.key = t.selected;
         }
         t
     }
@@ -105,20 +131,29 @@ impl Theme {
     /// are read. Mid tones, legible on dark and on light; none of them is one
     /// of the four that carry a meaning.
     pub fn source(&self, id: &str) -> Style {
-        if self.look < Look::Color {
+        if self.look == Look::Plain {
             return Style::new();
         }
+        if !self.indexed {
+            // Limited palettes keep the native/helper distinction and leave
+            // the other names in the default ink. Status hues stay reserved.
+            return match id {
+                "pacman" => self.primary.fg(Color::Blue),
+                "aur" => self.primary.fg(Color::Magenta),
+                _ => self.primary,
+            };
+        }
         let hue = match id {
-            "pacman" => 33,
+            "pacman" => 32,
             "aur" => 135,
-            "flatpak" => 37,
-            "cargo" => 173,
-            "rustup" => 137,
-            "brew" => 179,
+            "flatpak" => 30,
+            "cargo" => 166,
+            "rustup" => 95,
+            "brew" => 130,
             "uv" => 99,
             "pipx" => 67,
-            "gobin" => 74,
-            "npm" => 168,
+            "gobin" => 31,
+            "npm" => 162,
             "fwupd" => 103,
             _ => return Style::new(),
         };
@@ -130,7 +165,9 @@ impl Theme {
         Theme {
             border_set: border::ROUNDED,
             glyphs: UNICODE,
-            title: Style::new().add_modifier(Modifier::BOLD),
+            title: Style::new()
+                .add_modifier(Modifier::BOLD)
+                .remove_modifier(Modifier::DIM),
             primary: Style::new(),
             dim: Style::new().add_modifier(Modifier::DIM),
             accent: Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
@@ -142,15 +179,14 @@ impl Theme {
             // (available) so the three never blur, plus the `▶` pointer. No
             // reverse-video in colored mode.
             selected: Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-            header: Style::new()
-                .add_modifier(Modifier::BOLD)
-                .add_modifier(Modifier::DIM),
+            header: Style::new().add_modifier(Modifier::BOLD),
             pane_title: Style::new()
                 .add_modifier(Modifier::BOLD)
-                .add_modifier(Modifier::DIM),
+                .remove_modifier(Modifier::DIM),
             key: Style::new().add_modifier(Modifier::BOLD),
             focus: Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
             look: Look::Plain,
+            indexed: true,
         }
     }
 
@@ -172,6 +208,7 @@ impl Theme {
             key: Style::new().add_modifier(Modifier::BOLD),
             focus: Style::new().add_modifier(Modifier::REVERSED),
             look: Look::Plain,
+            indexed: false,
         }
     }
 }
@@ -244,18 +281,30 @@ mod tests {
     }
 
     #[test]
-    fn a_source_has_its_own_hue_only_from_the_color_look_up() {
+    fn source_hues_are_distinct_in_the_two_alternate_looks() {
         let ids = [
             "pacman", "aur", "flatpak", "cargo", "rustup", "brew", "uv", "pipx", "gobin", "npm",
             "fwupd",
         ];
         assert_eq!(Theme::dark().source("aur").fg, None);
         assert_eq!(Theme::none().source("aur").fg, None);
-        for look in [Look::Color, Look::Bars, Look::Solid] {
+        for look in [Look::Bars, Look::Solid] {
             let t = Theme::dark().with_look(look);
             let hues: std::collections::HashSet<_> = ids.iter().map(|i| t.source(i).fg).collect();
             assert_eq!(hues.len(), ids.len(), "one each");
             assert!(!hues.contains(&None));
+        }
+    }
+
+    #[test]
+    fn limited_palette_stays_limited_when_cycling() {
+        let mut t = Theme::dark();
+        t.indexed = false;
+        for look in [Look::Bars, Look::Solid] {
+            let t = t.with_look(look);
+            assert_eq!(t.source("pacman").fg, Some(Color::Blue));
+            assert_eq!(t.source("aur").fg, Some(Color::Magenta));
+            assert_eq!(t.source("flatpak").fg, None);
         }
     }
 

@@ -40,7 +40,7 @@ pub struct General {
     pub log_keep_count: u32,
     pub log_level: String,
     pub color_theme: String,
-    /// How much colour the TUI uses (#39). See [`Look`].
+    /// Presentation of the TUI (#39). See [`Look`].
     pub look: String,
 }
 
@@ -382,26 +382,23 @@ impl Layout {
     }
 }
 
-/// Look of the TUI (#39). Each adds to the one before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+/// Look of the TUI (#39).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Look {
     #[default]
     Plain,
-    /// A colour per source, coloured keys, the changed part of a version.
-    Color,
-    /// Small bars where there are two real numbers to compare.
+    /// Open sections and inline comparisons.
     Bars,
     /// Filled titles and a filled selected row.
     Solid,
 }
 
 impl Look {
-    pub const ALL: [Self; 4] = [Self::Plain, Self::Color, Self::Bars, Self::Solid];
+    pub const ALL: [Self; 3] = [Self::Plain, Self::Bars, Self::Solid];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Plain => "plain",
-            Self::Color => "color",
             Self::Bars => "bars",
             Self::Solid => "solid",
         }
@@ -409,6 +406,10 @@ impl Look {
 
     pub fn parse(raw: &str) -> Option<Self> {
         let raw = raw.trim().to_ascii_lowercase();
+        // Keep the first trial’s colour-only setting working.
+        if raw == "color" {
+            return Some(Self::Bars);
+        }
         Self::ALL.into_iter().find(|l| l.name() == raw)
     }
 
