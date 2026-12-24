@@ -29,6 +29,9 @@ pub enum Outcome {
 pub struct Step {
     pub label: String,
     pub outcome: Outcome,
+    /// The first thing the log says of it: `running <command>`, or why it
+    /// did not run.
+    pub said: String,
 }
 
 impl Step {
@@ -195,12 +198,14 @@ pub fn parse(text: &str) -> Vec<Session> {
                     None => session.steps.push(Step {
                         label: label.to_string(),
                         outcome: o,
+                        said: rest.to_string(),
                     }),
                 }
             }
             None => session.steps.push(Step {
                 label: label.to_string(),
                 outcome: Outcome::Unrecorded,
+                said: rest.to_string(),
             }),
         }
     }
@@ -572,6 +577,7 @@ mod tests {
         let step = |o| Step {
             label: "cargo".into(),
             outcome: o,
+            said: String::new(),
         };
         assert_eq!(step(Outcome::Exit(0)).failure(), None);
         assert_eq!(step(Outcome::Skipped).failure(), None);
@@ -605,6 +611,7 @@ mod tests {
             steps: vec![Step {
                 label: "aur".into(),
                 outcome: Outcome::Exit(1),
+                said: String::new(),
             }],
         }
     }

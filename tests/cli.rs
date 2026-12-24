@@ -1216,6 +1216,88 @@ esac"#,
     Ok(())
 }
 
+/// A pacman that fails in the dashboard: `p` shows the prompt with its output,
+/// `y` copies exactly that, and the shell prints the same (#84).
+#[test]
+fn a_failed_run_becomes_a_prompt_in_the_dashboard_and_the_shell() -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox("ai-prompt");
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin)?;
+    std::os::unix::fs::symlink("/bin/sh", bin.join("sh"))?;
+    for (name, body) in [
+        ("sudo", "[ \"$1\" = -v ] && exit 0\n\"$@\""),
+        (
+            "pacman",
+            "[ \"$1\" = -Syu ] || exit 0\necho 'error: failed to prepare transaction (could not satisfy dependencies)'\necho ':: installing a (2-1) breaks dependency b'\nexit 1",
+        ),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(
+        config.join("config.toml"),
+        "[scan]\narch_news=false\nmirror_check=false\nstale_services=false\n",
+    )?;
+    let (raw, _) = drive_tui(
+        &home,
+        &[
+            ("sudo pacman -Syu", "u"),
+            ("update finished", " "),
+            ("p for an AI prompt", "p"),
+            ("breaks dependency b", "y"),
+            ("Sent to the clipboard", "q"),
+            ("p for an AI prompt", "q"),
+        ],
+    )?;
+    let raw = String::from_utf8_lossy(&raw);
+    let (_, coded) = raw.split_once("\x1b]52;c;").expect("copied");
+    let (coded, _) = coded.split_once('\x07').expect("whole");
+    let mut decode = Command::new("base64")
+        .arg("-d")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    decode
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(coded.as_bytes())?;
+    let copied = String::from_utf8(decode.wait_with_output()?.stdout)?;
+
+    let shell = |args: &[&str]| {
+        Command::new(BIN)
+            .args(args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .output()
+    };
+    let out = shell(&["transcript", "--prompt"])?;
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout)?;
+    let without_time = |t: &str| t.split("\n- written ").next().map(String::from);
+    assert_eq!(without_time(&copied), without_time(&printed));
+    assert!(
+        copied.contains("- pacman: sudo pacman -Syu — exit 1\n````text\nerror: failed"),
+        "{copied}"
+    );
+    let kept = String::from_utf8(shell(&["transcript"])?.stdout)?;
+    assert!(
+        kept.starts_with("error: failed") && kept.trim_end().ends_with("dependency b"),
+        "{kept:?}"
+    );
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
 /// The same in the shell: pacman under its view and paru on the terminal are
 /// both answered, while hooks, a replacement and paru's review are not (#27).
 #[test]

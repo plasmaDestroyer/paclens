@@ -22,6 +22,10 @@ pub enum Action {
     Execute,
     /// Update screen / dashboard → open the newest update log inline.
     OpenLog,
+    OpenPrompt,
+    CopyPrompt,
+    ScrollPrompt(i16),
+    ClosePrompt,
     /// Dashboard → focus the sources pane (←/h).
     FocusLeft,
     /// Dashboard → focus the pending-updates pane (→/l).
@@ -121,6 +125,7 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Char(' ') => Action::Toggle,
         KeyCode::Char('r') => Action::Refresh,
         KeyCode::Char('a') => Action::ToggleAuto,
+        KeyCode::Char('p') => Action::OpenPrompt,
         KeyCode::Char('u') | KeyCode::Char('U') => Action::Execute,
         KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I') => Action::OpenPackages,
         KeyCode::Char('o') | KeyCode::Char('O') => Action::OpenOverlaps,
@@ -262,6 +267,19 @@ pub fn map_log_key(key: KeyEvent) -> Action {
         KeyCode::PageUp => Action::PrevPage,
         KeyCode::Esc | KeyCode::Char('q') => Action::CloseLog,
         _ => Action::Ignore,
+    }
+}
+
+/// The AI prompt: the log viewer's keys, and `y` copies.
+pub fn map_prompt_key(key: KeyEvent) -> Action {
+    match map_log_key(key) {
+        Action::Next => Action::ScrollPrompt(1),
+        Action::Prev => Action::ScrollPrompt(-1),
+        Action::NextPage => Action::ScrollPrompt(20),
+        Action::PrevPage => Action::ScrollPrompt(-20),
+        Action::CloseLog => Action::ClosePrompt,
+        Action::Ignore if key.code == KeyCode::Char('y') => Action::CopyPrompt,
+        other => other,
     }
 }
 
@@ -618,6 +636,23 @@ mod tests {
         assert_eq!(
             map_exec_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL), true, false),
             Action::Quit
+        );
+    }
+
+    #[test]
+    fn the_prompt_scrolls_copies_and_closes() {
+        for (code, action) in [
+            (KeyCode::Char('j'), Action::ScrollPrompt(1)),
+            (KeyCode::PageUp, Action::ScrollPrompt(-20)),
+            (KeyCode::Char('y'), Action::CopyPrompt),
+            (KeyCode::Esc, Action::ClosePrompt),
+            (KeyCode::Char('u'), Action::Ignore),
+        ] {
+            assert_eq!(map_prompt_key(plain(code)), action);
+        }
+        assert_eq!(
+            map_dashboard_key(plain(KeyCode::Char('p'))),
+            Action::OpenPrompt
         );
     }
 

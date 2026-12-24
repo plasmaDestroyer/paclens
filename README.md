@@ -126,6 +126,7 @@ detection and the update step go away.
 | `enter` / `i` | dashboard | open the selected source's package list |
 | `o` / `c` | dashboard | overlap screen / cleanup screen |
 | `H` | dashboard | history screen — what past upgrades changed |
+| `p` | dashboard | the failed run as a prompt for an AI chat; `y` copies it, nothing is sent |
 | `r` / `L` | dashboard | refresh scan / view the update log |
 | `enter` | package list | expand why, including cached downgrade advice. Scroll with `j` / `k`, close with `esc` |
 | `/` | package list | fuzzy filter |
@@ -160,6 +161,7 @@ paclens history                 # what past upgrades changed, newest first
 paclens history --package firefox   # one package: every line the log has
 paclens pacman -Syu             # pacman under the live view; installs and upgrades (-S) only
 paclens transcript              # the last pacman run under the view (`pacman` or `update`), as printed
+paclens transcript --prompt     # the last failed run as a prompt for an AI chat (| wl-copy)
 ```
 
 (Or press `c` on the dashboard for the same report in the TUI.)

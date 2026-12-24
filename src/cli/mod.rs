@@ -10,7 +10,7 @@ mod overlaps;
 pub(crate) mod pacman;
 mod status;
 pub mod style;
-mod transcript;
+pub(crate) mod transcript;
 mod update;
 mod why;
 
@@ -19,6 +19,7 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use anyhow::Context;
 use clap::{ArgAction, Parser, Subcommand};
 
 use crate::config;
@@ -150,7 +151,12 @@ pub enum Command {
         limit: usize,
     },
     /// Show the last pacman run as pacman printed it.
-    Transcript,
+    Transcript {
+        /// Print the last run's failure as a prompt to paste into an AI chat.
+        /// Nothing is sent.
+        #[arg(long)]
+        prompt: bool,
+    },
     /// Run pacman under the live view: installs and upgrades (-S) only.
     /// Everything after `pacman` goes to pacman untouched.
     #[command(disable_help_flag = true)]
@@ -429,7 +435,18 @@ pub fn run() -> ExitCode {
             };
             report(result, &err_styles)
         }
-        Command::Transcript => report(
+        Command::Transcript { prompt: true } => {
+            let scan = crate::scanner::cache::Cache::locate().and_then(|c| c.read());
+            report(
+                transcript::prompt(scan.ok().flatten().as_ref()).and_then(|text| {
+                    let text = text.context("the last run did not fail")?;
+                    print!("{text}");
+                    Ok(())
+                }),
+                &err_styles,
+            )
+        }
+        Command::Transcript { prompt: false } => report(
             crate::scanner::cache::cache_dir()
                 .and_then(|dir| transcript::run(&dir, &mut std::io::stdout().lock())),
             &err_styles,
@@ -698,7 +715,10 @@ mod tests {
     #[test]
     fn transcript_parses_with_no_arguments() {
         let cli = Cli::try_parse_from(["paclens", "transcript"]).unwrap();
-        assert!(matches!(cli.command, Some(Command::Transcript)));
+        assert!(matches!(
+            cli.command,
+            Some(Command::Transcript { prompt: false })
+        ));
     }
 
     #[test]

@@ -59,6 +59,10 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
         draw_log(frame, area, app, view);
         return None;
     }
+    if let Some(view) = &app.prompt {
+        draw_prompt(frame, area, app, view);
+        return None;
+    }
     let mut displayed = None;
     match app.screen() {
         Screen::Dashboard => displayed = draw_dashboard(frame, area, app),
@@ -99,6 +103,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("esc / F2", "hide run / dismiss held"),
             ("space", "toggle a source"),
             ("a", "full auto on / off"),
+            ("p", "failed run as AI prompt"),
             ("h/l", "switch pane"),
             ("r", "refresh"),
             ("o", "overlaps"),
@@ -364,6 +369,64 @@ fn vt_style(cell: &vt100::Cell) -> Style {
         style = style.add_modifier(Modifier::REVERSED);
     }
     style
+}
+
+/// The prompt as rows of the view, cut at the width, so that nothing `y`
+/// copies is off the screen; and the last row it can start at.
+pub(super) fn prompt_rows(text: &str, area: Rect) -> (Vec<String>, u16) {
+    let width = usize::from(area.width.saturating_sub(4).max(1));
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut row = String::new();
+        for c in line.replace('\t', "    ").chars() {
+            if Span::raw(row.as_str()).width() + Span::raw(c.to_string()).width() > width {
+                rows.push(std::mem::take(&mut row));
+            }
+            row.push(c);
+        }
+        rows.push(row);
+    }
+    let shown = usize::from(area.height.saturating_sub(3).max(1));
+    let limit = u16::try_from(rows.len().saturating_sub(shown)).unwrap_or(u16::MAX);
+    (rows, limit)
+}
+
+/// Everything `y` would copy, before it does (design P1, #84).
+fn draw_prompt(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::PromptView) {
+    let theme = &app.theme;
+    let block = panel(theme, " prompt for an AI chat · nothing is sent ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let (rows, limit) = prompt_rows(&view.text, area);
+    let top = view.top.min(limit);
+    let lines: Vec<Line> = rows
+        .into_iter()
+        .skip(usize::from(top))
+        .take(usize::from(body.height))
+        .map(|row| Line::styled(row, theme.primary))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), body);
+    let line = if view.copied {
+        // A terminal does not answer whether it took it.
+        Line::styled(
+            "Sent to the clipboard. Empty? paclens transcript --prompt | wl-copy",
+            theme.accent,
+        )
+    } else {
+        let g = theme.glyphs;
+        let updown = format!("{}/{}", g.up, g.down);
+        let mut line = keys_line(
+            theme,
+            &[("y", "copy"), (&updown, "scroll"), ("q/esc", "close")],
+        );
+        if limit > top {
+            let more = format!("   {} {} more", g.down, limit - top);
+            line.push_span(Span::styled(more, theme.dim));
+        }
+        line
+    };
+    frame.render_widget(Paragraph::new(line), footer);
 }
 
 /// The inline log viewer: the newest update log, scrollable like a pager.
@@ -893,6 +956,9 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App, plan: &crate::mo
     if let Some((outcome, failed)) = app.last_run() {
         let style = if failed { theme.error } else { theme.success };
         lines.push(kv("last run", outcome.to_string(), style));
+        if failed {
+            lines.push(kv("stuck?", "p for an AI prompt".to_string(), theme.accent));
+        }
     }
     // Why the selected source is degraded, while it is the selected row —
     // above the findings, so a short pane still shows it (#17).
@@ -6429,6 +6495,41 @@ mod tests {
             "did not scroll up:\n{rendered}"
         );
         assert!(rendered.contains("more"), "position missing:\n{rendered}");
+    }
+
+    /// The whole prompt can be read before it is copied: long lines go on in
+    /// the next row, and the last row is reachable.
+    #[test]
+    fn the_ai_prompt_shows_every_character_it_would_copy() {
+        let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
+        let text = format!("{}END\n{}日本LAST", "x".repeat(200), "short\n".repeat(40));
+        app.prompt = Some(crate::tui::app::PromptView {
+            text: text.clone(),
+            top: 0,
+            copied: false,
+        });
+        assert_eq!(app.input_mode(), crate::tui::app::InputMode::Prompt);
+        let area = Rect::new(0, 0, 80, 20);
+        let (rows, limit) = prompt_rows(&text, area);
+        assert_eq!(rows.concat(), text.replace('\n', ""));
+        let shown = render(&app, 80, 20);
+        assert!(
+            shown.contains("nothing is sent") && shown.contains("END"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("y copy") && shown.contains("more"),
+            "{shown}"
+        );
+        if let Some(view) = &mut app.prompt {
+            (view.top, view.copied) = (limit, true);
+        }
+        let shown = render(&app, 80, 20);
+        assert!(shown.contains("LAST"), "{shown}");
+        assert!(
+            shown.contains("paclens transcript --prompt | wl-copy"),
+            "{shown}"
+        );
     }
 
     // --- startup splash ---

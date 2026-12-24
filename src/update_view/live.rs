@@ -552,6 +552,81 @@ impl Transcript {
     }
 }
 
+/// Bracket pacman's step in a session where every step shares one pty (the
+/// dashboard's console). A terminal ignores an OSC it does not know.
+pub const RECORD: &str = "\x1b]7727;record\x07";
+pub const RECORD_END: &str = "\x1b]7727;ended_\x07";
+
+/// Keeps the transcript of the step between the two marks, as [`run`] does
+/// for its own pty, so a failure in the dashboard can be read back too (#84).
+pub struct Recorder {
+    dir: PathBuf,
+    log: PathBuf,
+    command: String,
+    cols: u16,
+    /// Bytes not looked at yet: a mark can be cut in two by a read.
+    pending: Vec<u8>,
+    open: Option<(Transcript, LogTail, Instant)>,
+}
+
+impl Recorder {
+    pub fn new(dir: PathBuf, log: PathBuf, command: String, cols: u16) -> Self {
+        Self {
+            dir,
+            log,
+            command,
+            cols,
+            pending: Vec::new(),
+            open: None,
+        }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.pending.extend_from_slice(bytes);
+        loop {
+            let mark = if self.open.is_some() {
+                RECORD_END
+            } else {
+                RECORD
+            }
+            .as_bytes();
+            let at = self.pending.windows(mark.len()).position(|w| w == mark);
+            // Without the mark, hold back only what could be its beginning.
+            let keep = (1..mark.len())
+                .rev()
+                .find(|&n| self.pending.ends_with(&mark[..n]))
+                .unwrap_or(0);
+            let upto = at.unwrap_or(self.pending.len() - keep);
+            if let Some((transcript, _, start)) = &mut self.open
+                && upto > 0
+            {
+                transcript.record(start.elapsed(), &self.pending[..upto]);
+            }
+            self.pending.drain(..upto + at.map_or(0, |_| mark.len()));
+            if at.is_none() {
+                return;
+            }
+            if self.open.is_some() {
+                self.finish();
+            } else {
+                self.open = Transcript::create(&self.dir, &self.command, self.cols)
+                    .map_err(|err| tracing::warn!(error = %err, "no transcript"))
+                    .ok()
+                    .map(|t| (t, LogTail::open(&self.log), Instant::now()));
+            }
+        }
+    }
+
+    /// The step is over, or the session is (^C never reaches the end mark).
+    pub fn finish(&mut self) {
+        if let Some((mut transcript, mut log, _)) = self.open.take() {
+            for line in log.read() {
+                transcript.log_line(&line);
+            }
+        }
+    }
+}
+
 /// Open `path` for writing, truncated, mode 0600 — also when it already
 /// existed with wider permissions, so a replaced file stays private.
 fn private_file(path: &Path) -> io::Result<File> {
@@ -646,6 +721,44 @@ mod tests {
         assert_eq!(signal_for(&[0x1a]), None, "^Z would stop paclens too");
         assert_eq!(signal_for(b"y"), None);
         assert_eq!(signal_for(&[0x03, 0x03]), None);
+    }
+
+    /// Whatever the reads cut in two, only the marked step is kept (#84).
+    #[test]
+    fn a_recorder_keeps_the_bytes_between_the_marks() {
+        let dir = temp_dir("recorder");
+        let log = dir.join("pacman.log");
+        fs::write(&log, "old\n").unwrap();
+        let stream = format!("before{RECORD}one\x1b[1m two{RECORD_END}after");
+        for size in [1, 7, stream.len()] {
+            let mut rec = Recorder::new(dir.clone(), log.clone(), "sudo pacman -Syu".into(), 90);
+            for chunk in stream.as_bytes().chunks(size) {
+                rec.feed(chunk);
+            }
+            rec.finish();
+            let kept = fs::read_to_string(dir.join(TRANSCRIPT)).unwrap();
+            let (head, body) = kept.split_once('\n').unwrap();
+            assert!(
+                head.contains("COMMAND=\"sudo pacman -Syu\" COLUMNS=\"90\""),
+                "{head}"
+            );
+            assert_eq!(body, "one\x1b[1m two", "reads of {size}");
+        }
+        // ^C: no end mark. And the log lines of the step, not the old ones.
+        let mut rec = Recorder::new(dir.clone(), log.clone(), "x".into(), 80);
+        rec.feed(format!("{RECORD}cut").as_bytes());
+        fs::write(&log, "old\nnew\n").unwrap();
+        rec.finish();
+        assert!(
+            fs::read_to_string(dir.join(TRANSCRIPT))
+                .unwrap()
+                .ends_with("\ncut")
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join(TRANSCRIPT_LOG)).unwrap(),
+            "new\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::executor::{
 };
 use crate::format::{display_command, sh_quote};
 use crate::model::{ActionPlan, ActionStep};
+use crate::update_view::live::{RECORD, RECORD_END, Recorder, is_pacman_transaction};
 
 /// What the worker streams back to the event loop.
 pub enum ExecEvent {
@@ -176,9 +177,19 @@ fn run_session(
             &status_file,
         );
     tracing::info!(steps = runnable.len(), "executing update session (pty)");
+    // The last pacman run is kept, whoever started it (#84).
+    let recorder = runnable
+        .iter()
+        .find(|(_, argv, _)| is_pacman_transaction(argv))
+        .and_then(|(_, argv, _)| {
+            let dir = log_dir.or_else(|| crate::scanner::cache::cache_dir().ok())?;
+            let log = crate::cli::history::PACMAN_LOG.into();
+            Some(Recorder::new(dir, log, display_command(argv), size.1))
+        });
     let session = run_step(
         &["sh".to_string(), "-c".to_string(), script],
         size,
+        recorder,
         &events,
         &input,
         &mut log,
@@ -394,8 +405,13 @@ fn session_script(
             script.push_str(&std::mem::take(&mut join));
         }
         let shown = sh_quote(&display_command(argv));
+        let (record, end) = if is_pacman_transaction(argv) {
+            (sh_quote(RECORD), sh_quote(RECORD_END))
+        } else {
+            Default::default()
+        };
         let run = format!(
-            "printf '\\033[1m:: %s\\033[0m\\n' {shown}\ncur={i}\necho \"{i} running\" >> {file}\n{}\nrc=$?\necho \"{i} $rc\" >> {file}\ncur=\n",
+            "printf '\\033[1m:: %s\\033[0m\\n' {shown}\ncur={i}\necho \"{i} running\" >> {file}\nprintf %s {record}\n{}\nrc=$?\nprintf %s {end}\necho \"{i} $rc\" >> {file}\ncur=\n",
             quoted(argv)
         );
         if *pacman_db {
@@ -458,6 +474,7 @@ fn report_session_error(log: &mut UpdateLog, events: &mpsc::Sender<ExecEvent>, e
 fn run_step<'a>(
     argv: &[String],
     (rows, cols): (u16, u16),
+    recorder: Option<Recorder>,
     events: &mpsc::Sender<ExecEvent>,
     input: &mpsc::Receiver<Input>,
     log: &mut UpdateLog,
@@ -465,7 +482,7 @@ fn run_step<'a>(
 ) -> Result<(), String> {
     let mut pty = pty::spawn(argv, rows, cols).map_err(|err| format!("launch failed: {err:#}"))?;
     let reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
-    let pump = spawn_pump(reader, events.clone());
+    let pump = spawn_pump(reader, recorder, events.clone());
 
     // Drain forwarded keys into the pty while the child runs.
     let mut previous = None;
@@ -519,6 +536,7 @@ fn run_step<'a>(
 
 fn spawn_pump(
     mut reader: Box<dyn Read + Send>,
+    mut recorder: Option<Recorder>,
     events: mpsc::Sender<ExecEvent>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -526,13 +544,19 @@ fn spawn_pump(
         loop {
             match reader.read(&mut buf) {
                 // 0 = EOF; Err = pty closed (EIO on Linux) — both are done.
-                Ok(0) | Err(_) => return,
+                Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    if let Some(recorder) = &mut recorder {
+                        recorder.feed(&buf[..n]);
+                    }
                     if events.send(ExecEvent::Bytes(buf[..n].to_vec())).is_err() {
-                        return;
+                        break;
                     }
                 }
             }
+        }
+        if let Some(recorder) = &mut recorder {
+            recorder.finish();
         }
     })
 }
@@ -1017,6 +1041,7 @@ mod tests {
         let launch = run_step(
             &["/proc/self/missing-paclens-shell".into()],
             (24, 80),
+            None,
             &tx,
             &mpsc::channel().1,
             &mut log,

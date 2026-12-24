@@ -159,10 +159,20 @@ pub enum InputMode {
     History,
     /// Inline log viewer overlay.
     LogView,
+    /// The AI prompt for a failed run.
+    Prompt,
     /// Inline execution console: keys pass through to the running command.
     Exec,
     /// The `?` key reference: any key closes it.
     Help,
+}
+
+/// A failed run as a prompt for an AI chat (#84): what `y` copies, the first
+/// row shown, and whether it was copied.
+pub struct PromptView {
+    pub text: String,
+    pub top: u16,
+    pub copied: bool,
 }
 
 /// The inline log viewer: file contents + lines scrolled up from the end.
@@ -341,6 +351,7 @@ pub struct App {
     started: std::time::Instant,
     /// Inline log viewer overlay (any screen).
     log_view: Option<LogView>,
+    pub(super) prompt: Option<PromptView>,
     /// The `?` key reference is open (any screen).
     help: bool,
     /// Full auto (#27): routine prompts are answered. `auto_ask` is its
@@ -529,6 +540,7 @@ impl App {
             spinner_frame: 0,
             started: std::time::Instant::now(),
             log_view: None,
+            prompt: None,
             help: false,
             auto,
             auto_ask: false,
@@ -751,6 +763,9 @@ impl App {
         }
         if self.log_view.is_some() {
             return InputMode::LogView;
+        }
+        if self.prompt.is_some() {
+            return InputMode::Prompt;
         }
         if self.help {
             return InputMode::Help;
@@ -3069,7 +3084,7 @@ mod tests {
             !outcome.contains("retries"),
             "u no longer runs just flatpak: {outcome}"
         );
-        assert!(outcome.ends_with(" · L for the log"), "{outcome}");
+        assert!(outcome.ends_with(LOG_HINT), "{outcome}");
     }
 
     #[test]

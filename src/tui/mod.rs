@@ -132,6 +132,42 @@ impl Drop for RunTitle {
     }
 }
 
+/// Put `text` on the clipboard through the terminal (OSC 52): no clipboard
+/// tool needed, and it works over SSH.
+fn copy(out: &mut impl Write, text: &str) -> std::io::Result<()> {
+    write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+    out.flush()
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in bytes.chunks(3) {
+        let at = |i: usize| u32::from(three.get(i).copied().unwrap_or(0));
+        let bits = at(0) << 16 | at(1) << 8 | at(2);
+        for i in 0..4 {
+            let six = (bits >> (18 - 6 * i)) & 63;
+            out.push(if i > three.len() {
+                '='
+            } else {
+                char::from(SET[six as usize])
+            });
+        }
+    }
+    out
+}
+
+#[test]
+fn copying_wraps_the_whole_text_in_base64() -> std::io::Result<()> {
+    for (plain, coded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v")] {
+        assert_eq!(base64(plain.as_bytes()), coded);
+    }
+    let mut out = Vec::new();
+    copy(&mut out, "é — ok\n")?;
+    assert_eq!(out, b"\x1b]52;c;w6kg4oCUIG9rCg==\x07");
+    Ok(())
+}
+
 #[test]
 fn title_stack_balances_and_escapes_steps() -> std::io::Result<()> {
     let mut title = RunTitle::default();
@@ -568,6 +604,31 @@ fn run_loop(
                 },
                 None => app.set_flash("no update log yet — nothing has been executed"),
             },
+            Action::OpenPrompt => match crate::cli::transcript::prompt(Some(app.scan())) {
+                Ok(Some(text)) => {
+                    app.prompt = Some(app::PromptView {
+                        text,
+                        top: 0,
+                        copied: false,
+                    })
+                }
+                Ok(None) => app.set_flash("the last run did not fail — nothing to ask about"),
+                Err(err) => app.set_flash(format!("no prompt: {err:#}")),
+            },
+            Action::ScrollPrompt(delta) => {
+                if let Some(view) = &mut app.prompt {
+                    let (_, limit) = draw::prompt_rows(&view.text, area);
+                    view.top = view.top.min(limit).saturating_add_signed(delta).min(limit);
+                    view.copied = false;
+                }
+            }
+            Action::CopyPrompt => {
+                if let Some(view) = &mut app.prompt {
+                    copy(&mut std::io::stdout(), &view.text)?;
+                    view.copied = true;
+                }
+            }
+            Action::ClosePrompt => app.prompt = None,
             Action::ResizePane(delta) => app.resize_pane(delta),
             Action::Ignore => {}
         }
@@ -615,6 +676,7 @@ fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<A
             InputMode::History => map_history_key(key),
             InputMode::PackageFilter => map_filter_key(key),
             InputMode::LogView => map_log_key(key),
+            InputMode::Prompt => input::map_prompt_key(key),
             InputMode::Exec => map_exec_key(key, exec_done, hold),
         }),
         _ => Ok(Action::Ignore),

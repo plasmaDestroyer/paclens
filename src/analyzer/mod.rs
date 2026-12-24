@@ -14,6 +14,7 @@ pub mod news;
 pub mod outranked;
 mod overlap;
 pub mod pacfiles;
+pub mod prompt;
 pub mod provenance;
 pub mod services;
 pub mod sessions;

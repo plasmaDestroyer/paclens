@@ -2614,6 +2614,20 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | A failed run as a prompt for an AI chat (#84)
+           | `p` on the dashboard, `transcript --prompt` in the shell, one
+           | pure builder. paclens writes text and stops there: no request,
+           | no account, no key. All of it is on screen before `y` copies
+           | it, through the terminal (OSC 52), which never says whether it
+           | took it, so the view names the other way.
+           | The dashboard's pacman step now leaves the same transcript as
+           | the shell's (#81), between two marks in the console's stream.
+           | Other steps' output is still not kept (2026-07-08) and the
+           | prompt says so. A transcript not made during the failed run is
+           | not used. Password prompts, logins in URLs and control
+           | characters are taken out; paths and package names stay.
+           | Handing the text to a site or an agent is a separate decision.
+
 2026-12-24 | `parallel` in the config, and in the dashboard
            | Asked for by the user; settles what 2026-09-21 left open. The
            | console stays one pty: the quiet steps write to files and what
