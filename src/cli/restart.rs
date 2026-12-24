@@ -48,12 +48,18 @@ fn find(tool: Option<&str>) -> Found {
             units.push(unit);
         }
     }
+    system_first(&mut units);
     Found {
         units,
         kept,
         unlisted,
         listed: was_listed,
     }
+}
+
+/// The order the list is numbered in, so a number picks the name beside it.
+fn system_first(units: &mut [StaleUnit]) {
+    units.sort_by_key(|u| u.scope != UnitScope::System);
 }
 
 /// `sudo -n checkservices`, told to list and restart nothing.
@@ -490,6 +496,19 @@ mod tests {
         ] {
             assert_eq!(short(&unit(unit_name, UnitScope::User)), said);
         }
+    }
+
+    #[test]
+    fn a_number_picks_the_name_beside_it() {
+        let mut units = vec![
+            unit("mine.service", UnitScope::User),
+            unit("sys.service", UnitScope::System),
+        ];
+        system_first(&mut units);
+        let shown = numbered(&units, 16, &plain());
+        assert_eq!(shown, ["system", "   1 sys", "yours", "   2 mine"]);
+        let picked = picks("1", units.len()).unwrap();
+        assert_eq!(units[picked[0]].unit, "sys.service");
     }
 
     #[test]
