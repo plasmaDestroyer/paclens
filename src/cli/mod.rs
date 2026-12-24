@@ -8,6 +8,7 @@ mod migrate;
 mod output;
 mod overlaps;
 pub(crate) mod pacman;
+mod restart;
 mod status;
 pub mod style;
 mod timer;
@@ -125,6 +126,10 @@ pub enum Command {
         /// live view, no password up front, no report.
         #[arg(long, conflicts_with_all = ["dry_run", "parallel", "auto"])]
         raw: bool,
+        /// After a clean run, list the services still running replaced files
+        /// and ask which to restart, as `paclens restart` does.
+        #[arg(long, conflicts_with_all = ["dry_run", "raw"])]
+        restart_services: bool,
         /// Set by `--auto` on the run it starts.
         #[arg(long, hide = true, value_name = "FILE")]
         auto_session: Option<std::path::PathBuf>,
@@ -135,6 +140,13 @@ pub enum Command {
         /// The packages to rebuild.
         #[arg(required = true, value_name = "PACKAGE")]
         packages: Vec<String>,
+    },
+    /// Restart services that still run files an upgrade replaced. Lists them
+    /// and asks which; the ones that would end your session are left out.
+    Restart {
+        /// Restart just these, without asking.
+        #[arg(value_name = "UNIT")]
+        units: Vec<String>,
     },
     /// Explain why a package is installed and what removing it affects.
     Why {
@@ -267,6 +279,7 @@ pub fn run() -> ExitCode {
             Some(
                 Command::Update { .. }
                     | Command::Rebuild { .. }
+                    | Command::Restart { .. }
                     | Command::Background { update: true, .. }
                     | Command::Pacman
             )
@@ -307,6 +320,15 @@ pub fn run() -> ExitCode {
             update::rebuild(&config, &packages, std::io::stdin().is_terminal()),
             &err_styles,
         ),
+        Command::Restart { units } => {
+            let styles = Styles::resolve(
+                cli.no_color,
+                config.general.color_theme(),
+                std::io::stdout().is_terminal(),
+            );
+            let tty = std::io::stdin().is_terminal();
+            report(restart::run(&config, &units, tty, &styles), &err_styles)
+        }
         Command::Status {
             check: true,
             filter,
@@ -341,6 +363,7 @@ pub fn run() -> ExitCode {
             parallel,
             auto,
             raw,
+            restart_services,
             auto_session,
         } => {
             let stdin_is_tty = std::io::stdin().is_terminal();
@@ -376,6 +399,7 @@ pub fn run() -> ExitCode {
                         parallel,
                         auto: auto_session,
                         raw,
+                        restart: restart_services,
                     },
                     stdin_is_tty,
                     &out_styles,

@@ -88,6 +88,22 @@ fn find_stale_processes() -> (Vec<crate::analyzer::services::StaleProcess>, bool
     (out, checked)
 }
 
+/// Services of this user that can be restarted now, read live since a scan
+/// can predate the update; and the names of the stale ones left out, because
+/// a restart would end the session or paclens itself, or they are apps.
+pub fn restartable_units() -> (Vec<crate::analyzer::StaleUnit>, Vec<String>) {
+    let own = crate::analyzer::services::own_units(std::process::id(), |pid| {
+        let read = |file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}")).ok();
+        let status = read("status")?;
+        let parent = status.lines().find_map(|l| l.strip_prefix("PPid:"))?;
+        Some((parent.trim().parse().ok()?, read("cgroup")?))
+    });
+    let (units, kept): (Vec<_>, Vec<_>) = crate::analyzer::stale_units(&find_stale_processes().0)
+        .into_iter()
+        .partition(|u| u.restart_command().is_some() && !own.contains(&u.unit));
+    (units, kept.into_iter().map(|u| u.unit).collect())
+}
+
 /// Commands installed by more than one source, and which copy `PATH` runs
 /// (#18). A copy counts only when its source vouches for it — the tool's
 /// own inventory, a brew link into its Cellar, a rustup proxy — never for

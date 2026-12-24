@@ -8,7 +8,7 @@
 //! Every finding here is **inferred** (P3). A deleted mapping proves the file
 //! on disk changed, not that anything is broken: a long-lived process may
 //! never touch the missing code, and restarting is a cost of its own. So this
-//! reports and suggests, and the suggestion is text.
+//! reports, and what gets restarted is picked by hand from a list.
 
 use serde::{Deserialize, Serialize};
 
@@ -66,17 +66,71 @@ impl StaleUnit {
     }
 }
 
+/// Login screens: restarting one ends the session it started. As patterns for
+/// `checkservices -i`, which reads them as grep does.
+const DISPLAY_MANAGERS: &[&str] = &[
+    "gdm.service",
+    "sddm.service",
+    "lightdm.service",
+    "greetd.service",
+    "ly.*.service",
+    "plasmalogin.service",
+    "cosmic-greeter.service",
+];
+
+/// Names, as `/proc` cuts them, of programs every window hangs off. A desktop
+/// can run one as a service, under any unit name.
+const COMPOSITORS: &[&str] = &[
+    "Hyprland",
+    "kwin_wayland",
+    "kwin_wayland_wr",
+    "kwin_x11",
+    "gnome-shell",
+    "sway",
+    "niri",
+    "river",
+    "labwc",
+    "wayfire",
+    "cosmic-comp",
+    "Xorg",
+    "Xwayland",
+];
+
+/// The system half, which only root can see. `checkservices` lists what it
+/// found and asks before it restarts any of it; it leaves out logind and dbus
+/// by itself, and the login screens because it is told to.
+pub fn system_check_command() -> Vec<String> {
+    let mut command: Vec<String> = ["checkservices", "-P", "-F"].map(String::from).into();
+    for name in DISPLAY_MANAGERS {
+        command.extend(["-i".to_string(), name.to_string()]);
+    }
+    command
+}
+
+/// The units `pid` and everything that started it run in, given each process's
+/// parent and cgroup. Restarting one would end the run that asked for it.
+pub fn own_units(mut pid: u32, read: impl Fn(u32) -> Option<(u32, String)>) -> Vec<String> {
+    let mut units = Vec::new();
+    while pid > 1
+        && let Some((parent, cgroup)) = read(pid)
+    {
+        if let Some((unit, _)) = unit_from_cgroup(&cgroup)
+            && !units.contains(&unit)
+        {
+            units.push(unit);
+        }
+        pid = parent;
+    }
+    units
+}
+
 /// Units whose restart takes the graphical session — and everything running
 /// inside it — down with them. Never suggested casually.
 fn is_session_critical(unit: &str) -> bool {
     const CRITICAL: &[&str] = &[
         "display-manager.service",
-        "gdm.service",
-        "sddm.service",
-        "lightdm.service",
-        "greetd.service",
-        "ly.service",
         "graphical-session.target",
+        "plasma-ksmserver.service",
         "dbus-broker.service",
         "dbus.service",
         // Restarting logind ends every session it tracks. checkservices
@@ -85,7 +139,16 @@ fn is_session_critical(unit: &str) -> bool {
     ];
     // `session-9.scope` is the login session itself, and `user@1000.service`
     // is the whole user manager: both take everything with them.
-    unit.starts_with("session-") && unit.ends_with(".scope")
+    let login = DISPLAY_MANAGERS
+        .iter()
+        .any(|name| match name.split_once(".*") {
+            Some((start, _)) => {
+                unit == format!("{start}.service") || unit.starts_with(&format!("{start}@"))
+            }
+            None => unit == *name,
+        });
+    login
+        || unit.starts_with("session-") && unit.ends_with(".scope")
         || unit.starts_with("user@")
         || unit.starts_with("user-") && unit.ends_with(".slice")
         || CRITICAL.contains(&unit)
@@ -164,6 +227,9 @@ pub fn stale_units(processes: &[StaleProcess]) -> Vec<StaleUnit> {
                 session_critical: is_session_critical(unit),
             }),
         }
+    }
+    for unit in &mut out {
+        unit.session_critical |= unit.processes.iter().any(|p| COMPOSITORS.contains(&&**p));
     }
     // Session-critical last: they are the ones a reader must not run without
     // thinking, so they do not head the list.
@@ -274,6 +340,53 @@ mod tests {
             stale_units(&procs).is_empty(),
             "nothing to suggest, so nothing to say"
         );
+    }
+
+    #[test]
+    fn a_compositor_or_login_screen_run_as_a_service_ends_the_session() {
+        let app = "0::/user.slice/user-1000.slice/user@1000.service/session.slice";
+        let units = stale_units(&[
+            proc(
+                1,
+                "kioworker",
+                &format!("{app}/plasma-kwin_wayland.service"),
+            ),
+            proc(
+                2,
+                "kwin_wayland",
+                &format!("{app}/plasma-kwin_wayland.service"),
+            ),
+        ]);
+        assert_eq!(units[0].restart_command(), None);
+        for unit in ["sddm.service", "ly.service", "ly@tty2.service"] {
+            assert!(is_session_critical(unit), "{unit}");
+        }
+        assert!(!is_session_critical("lynx.service"));
+        let check = system_check_command().join(" ");
+        assert!(check.contains("-i sddm.service -i"), "{check}");
+    }
+
+    #[test]
+    fn own_units_climb_to_the_service_that_started_the_terminal() {
+        let tree = |pid| {
+            Some(match pid {
+                30 => (
+                    20,
+                    "0::/user.slice/user@1000.service/app.slice/term.scope".into(),
+                ),
+                20 => (
+                    10,
+                    "0::/user.slice/user@1000.service/app.slice/term.scope".into(),
+                ),
+                10 => (
+                    1,
+                    "0::/user.slice/user@1000.service/app.slice/t3code.service".into(),
+                ),
+                _ => return None,
+            })
+        };
+        assert_eq!(own_units(30, tree), ["term.scope", "t3code.service"]);
+        assert!(own_units(99, tree).is_empty());
     }
 
     #[test]

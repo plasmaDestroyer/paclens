@@ -167,6 +167,49 @@ pub enum InputMode {
     Exec,
     /// The `?` key reference: any key closes it.
     Help,
+    /// The services to restart.
+    Restart,
+}
+
+/// The services that can be restarted, and which are picked: none at first,
+/// since a stale one can be the app this runs beside.
+pub struct RestartView {
+    pub units: Vec<crate::analyzer::StaleUnit>,
+    /// Stale, but paclens runs inside them.
+    pub kept: Vec<String>,
+    /// One per unit, then one for the system's own when root can be asked.
+    pub picked: Vec<bool>,
+    pub cursor: usize,
+}
+
+impl RestartView {
+    pub fn new(units: Vec<crate::analyzer::StaleUnit>, kept: Vec<String>, system: bool) -> Self {
+        Self {
+            picked: vec![false; units.len() + usize::from(system)],
+            units,
+            kept,
+            cursor: 0,
+        }
+    }
+    pub fn move_by(&mut self, delta: i16) {
+        let last = self.picked.len().saturating_sub(1);
+        self.cursor = self.cursor.saturating_add_signed(delta.into()).min(last);
+    }
+    pub fn toggle(&mut self) {
+        if let Some(on) = self.picked.get_mut(self.cursor) {
+            *on = !*on;
+        }
+    }
+    pub fn toggle_all(&mut self) {
+        let on = !self.picked.iter().all(|on| *on);
+        self.picked.fill(on);
+    }
+    pub fn plan(&self) -> ActionPlan {
+        let picked = self.units.iter().zip(&self.picked).filter(|(_, on)| **on);
+        let units: Vec<_> = picked.map(|(u, _)| u.clone()).collect();
+        let system = self.picked.get(self.units.len()) == Some(&true);
+        crate::planner::plan_restart(&units, system)
+    }
 }
 
 /// A failed run as a prompt for an AI chat (#84): what `y` copies, the first
@@ -384,6 +427,7 @@ pub struct App {
     /// Inline log viewer overlay (any screen).
     log_view: Option<LogView>,
     pub(super) prompt: Option<PromptView>,
+    pub(super) restart: Option<RestartView>,
     /// The `?` key reference is open (any screen).
     help: bool,
     /// Full auto (#27): routine prompts are answered. `auto_ask` is its
@@ -474,6 +518,8 @@ pub enum ExecKind {
     Remove,
     /// One cache cleaned from the cleanup screen (#42).
     Clean,
+    /// Services restarted from the dashboard.
+    Restart,
 }
 
 impl ExecKind {
@@ -483,6 +529,7 @@ impl ExecKind {
             ExecKind::Rebuild => ("rebuilding", "rebuild"),
             ExecKind::Remove => ("removing", "removal"),
             ExecKind::Clean => ("cleaning", "cache clean"),
+            ExecKind::Restart => ("restarting services", "restart"),
             ExecKind::Update | ExecKind::Migrate | ExecKind::Removal => ("updating", "update"),
         }
     }
@@ -602,6 +649,7 @@ impl App {
             started: std::time::Instant::now(),
             log_view: None,
             prompt: None,
+            restart: None,
             help: false,
             auto,
             auto_ask: false,
@@ -833,6 +881,9 @@ impl App {
         }
         if self.prompt.is_some() {
             return InputMode::Prompt;
+        }
+        if self.restart.is_some() {
+            return InputMode::Restart;
         }
         if self.help {
             return InputMode::Help;

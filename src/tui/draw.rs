@@ -16,7 +16,7 @@ use ratatui::widgets::{Block, Borders, Cell, Padding, Paragraph, Row, Table, Tab
 
 use crate::config::Look;
 use crate::format::relative_time;
-use crate::tui::app::{App, DashPane, MatchField as PkgMatchField, Screen};
+use crate::tui::app::{App, DashPane, MatchField as PkgMatchField, RestartView, Screen};
 use crate::tui::theme::Theme;
 
 const MIN_WIDTH: u16 = 40;
@@ -47,6 +47,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
                 && !app.is_help_open()
                 && app.log_view().is_none()
                 && app.prompt.is_none()
+                && app.restart.is_none()
                 && !app.auto_ask()))
     {
         let text = format!(" {exited}/{total} steps exited ");
@@ -85,6 +86,10 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
     }
     if let Some(view) = &app.prompt {
         draw_prompt(frame, area, app, view);
+        return None;
+    }
+    if let Some(view) = &app.restart {
+        draw_restart(frame, area, app, view);
         return None;
     }
     let mut displayed = None;
@@ -135,6 +140,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("o", "overlaps"),
             ("c", "cleanup"),
             ("s", "storage"),
+            ("S", "restart services"),
             ("H", "history"),
         ],
     ),
@@ -435,6 +441,125 @@ pub(super) fn prompt_rows(text: &str, area: Rect) -> (Vec<String>, u16) {
     let shown = usize::from(area.height.saturating_sub(3).max(1));
     let limit = u16::try_from(rows.len().saturating_sub(shown)).unwrap_or(u16::MAX);
     (rows, limit)
+}
+
+/// The commands the picks come to, wrapped: what enter runs.
+fn restart_commands(app: &App, view: &RestartView, width: u16) -> Vec<Line<'static>> {
+    let theme = &app.theme;
+    let plan = view.plan();
+    if plan.is_empty() {
+        return vec![Line::styled("nothing picked", theme.dim)];
+    }
+    let tool = app.privilege_tool();
+    let mut lines = Vec::new();
+    if crate::executor::sudo::worth_priming(&plan, tool) {
+        lines.push(Line::styled("root  sudo -v (authenticate)", theme.accent));
+    }
+    for step in &plan.steps {
+        let argv = crate::executor::effective_command(step, tool);
+        let (who, style) = match step.privileged {
+            true => ("root", theme.accent),
+            false => ("user", theme.primary),
+        };
+        let command = crate::format::display_command(&argv);
+        lines.push(Line::styled(format!("{who}  {command}"), style));
+    }
+    wrap_lines(lines, width)
+}
+
+/// Rows the screen keeps beside the commands: a sentence, a gap, three
+/// services, a gap and the keys.
+const RESTART_CHROME: usize = 7;
+
+/// Are all the commands on screen? Enter works only then.
+pub(super) fn restart_fits(area: Rect, app: &App) -> bool {
+    let inner = panel(&app.theme, "").inner(area);
+    app.restart.as_ref().is_some_and(|view| {
+        restart_commands(app, view, inner.width).len() + RESTART_CHROME <= inner.height.into()
+    })
+}
+
+fn draw_restart(frame: &mut Frame, area: Rect, app: &App, view: &RestartView) {
+    let theme = &app.theme;
+    let block = panel(theme, " restart services ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let mut commands = restart_commands(app, view, inner.width);
+    if !restart_fits(area, app) {
+        commands = vec![Line::styled(
+            "enter blocked: enlarge or pick fewer",
+            theme.error,
+        )];
+    }
+    let [intro, _, list, _, preview, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(commands.len() as u16),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    let about = "These run files an upgrade replaced. A restart stops what they are doing.";
+    frame.render_widget(Line::styled(about, theme.dim), intro);
+
+    let row = |i: usize, name: &str, note: String| {
+        let mark = if view.picked[i] {
+            theme.glyphs.check
+        } else {
+            " "
+        };
+        let style = if view.picked[i] {
+            theme.success
+        } else {
+            theme.primary
+        };
+        Row::new(vec![
+            Cell::from(Span::styled(format!("[{mark}] {name}"), style)),
+            Cell::from(Span::styled(note, theme.dim)),
+        ])
+    };
+    let mut rows: Vec<Row> = view
+        .units
+        .iter()
+        .enumerate()
+        .map(|(i, u)| row(i, &u.unit, u.processes.join(", ")))
+        .collect();
+    if view.picked.len() > view.units.len() {
+        let note = "checkservices lists them, then asks".to_string();
+        rows.push(row(view.units.len(), "system services", note));
+    }
+    let table = Table::new(
+        rows,
+        [Constraint::Percentage(55), Constraint::Percentage(45)],
+    )
+    .row_highlight_style(theme.selected)
+    .highlight_symbol(theme.glyphs.pointer);
+    let mut state = TableState::default().with_selected(Some(view.cursor));
+    frame.render_stateful_widget(table, list, &mut state);
+    let below = view
+        .picked
+        .len()
+        .saturating_sub(state.offset() + list.height as usize);
+    if below > 0 || !view.kept.is_empty() {
+        let mut notes = Vec::new();
+        if below > 0 {
+            notes.push(format!("{} {below} more", theme.glyphs.down));
+        }
+        if !view.kept.is_empty() {
+            notes.push(crate::planner::kept_note(&view.kept));
+        }
+        let rect = Rect::new(list.x, list.bottom(), list.width, 1);
+        frame.render_widget(Line::styled(notes.join("   "), theme.dim), rect);
+    }
+    frame.render_widget(Paragraph::new(commands), preview);
+    let keys = [
+        ("space", "pick"),
+        ("a", "all"),
+        ("enter", "restart"),
+        ("esc", "back"),
+    ];
+    frame.render_widget(Paragraph::new(keys_line(theme, &keys)), footer);
 }
 
 /// Everything `y` would copy, before it does (design P1, #84).
@@ -1067,7 +1192,7 @@ fn attention_lines(app: &App, plan: &crate::model::ActionPlan, width: u16) -> Ve
     }
     let stale = app.stale_units().len();
     if stale > 0 {
-        found.push(kv("services", format!("{stale} stale"), theme.accent));
+        found.push(kv("services", format!("{stale} stale [S]"), theme.accent));
     }
     // `-Syu` skips these silently, every time (#78).
     let stranded = app.stranded_count();
@@ -6528,6 +6653,54 @@ mod tests {
             text.contains("scanned") && !text.contains(" more"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn restarting_services_starts_empty_and_shows_the_exact_command() {
+        use crate::analyzer::{StaleUnit, services::UnitScope};
+        let unit = |i: usize| StaleUnit {
+            unit: format!("unit-number-{i}.service"),
+            scope: UnitScope::User,
+            processes: vec!["proc".into()],
+            files: Vec::new(),
+            session_critical: false,
+        };
+        let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
+        let view = RestartView::new((0..45).map(unit).collect(), vec!["me.service".into()], true);
+        app.restart = Some(view);
+        let area = Rect::new(0, 0, 80, 24);
+        let text = render(&app, 80, 24);
+        assert!(
+            text.contains("nothing picked") && !text.contains("[x]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("1 left out (apps to reopen, your session, paclens): me.service"),
+            "{text}"
+        );
+        app.restart.as_mut().unwrap().move_by(1);
+        app.restart.as_mut().unwrap().toggle();
+        let text = render(&app, 80, 24);
+        assert!(
+            text.contains("user  systemctl --user restart unit-number-1.service"),
+            "{text}"
+        );
+        assert!(restart_fits(area, &app));
+        app.restart.as_mut().unwrap().move_by(99);
+        let text = render(&app, 80, 24);
+        assert!(text.contains("> [ ] system services"), "{text}");
+        app.restart.as_mut().unwrap().toggle();
+        let text = render(&app, 80, 24);
+        assert!(
+            text.contains("root  sudo -v") && text.contains("sudo checkservices -P"),
+            "{text}"
+        );
+        // Everything: the commands do not fit, so enter must not run them.
+        app.restart.as_mut().unwrap().toggle_all();
+        assert!(!restart_fits(area, &app));
+        assert!(render(&app, 80, 24).contains("enter blocked"));
+        app.restart.as_mut().unwrap().toggle_all();
+        assert!(app.restart.as_ref().unwrap().plan().is_empty());
     }
 
     #[test]

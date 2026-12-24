@@ -306,6 +306,19 @@ fn bare_update_refuses_to_execute_without_a_terminal() {
 }
 
 #[test]
+fn restart_refuses_without_a_terminal() {
+    let home = sandbox("restart-no-tty");
+    let out = run(&home, &["restart"]);
+    assert!(!out.status.success());
+    assert!(
+        out.stdout.is_empty(),
+        "it lists nothing it cannot ask about"
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("needs a terminal"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn update_rejects_unknown_source() {
     let home = sandbox("update-bad-source");
     let out = run(&home, &["update", "--dry-run", "--source", "bogus"]);

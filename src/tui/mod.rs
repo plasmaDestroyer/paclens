@@ -380,6 +380,11 @@ fn run_loop(
                     InputMode::Prompt => scroll_prompt(app, area, delta * 3),
                     InputMode::Why => scroll_why(app, area, delta * 3),
                     InputMode::Help | InputMode::AutoWarning => {}
+                    InputMode::Restart => {
+                        if let Some(view) = &mut app.restart {
+                            view.move_by(delta);
+                        }
+                    }
                     _ => app.wheel(draw::dash_pane_at(area, app, x, y), delta),
                 }
                 continue;
@@ -458,6 +463,48 @@ fn run_loop(
                 }
             }
             Action::OpenHistory => app.open_history(),
+            Action::OpenRestart if app.exec_hidden() => {
+                app.set_flash("an update is running - restart services after it");
+            }
+            Action::OpenRestart => {
+                let (units, kept) = scanner::restartable_units();
+                let system = app.privilege_tool().is_some()
+                    && crate::providers::binary_on_path("checkservices");
+                if units.is_empty() && !system {
+                    app.set_flash("no service of yours that can be restarted runs replaced files");
+                } else {
+                    app.restart = Some(app::RestartView::new(units, kept, system));
+                }
+            }
+            Action::Pick(input::Pick::Close) => app.restart = None,
+            Action::Pick(input::Pick::Run) => {
+                // Only the commands on screen, and only when all of them are.
+                let plan = app.restart.as_ref().map(app::RestartView::plan);
+                if let Some(plan) = plan
+                    && !plan.is_empty()
+                    && draw::restart_fits(area, app)
+                {
+                    app.restart = None;
+                    let (rows, cols) = draw::exec_pty_size(area.width, area.height);
+                    app.start_exec(rows, cols, app::ExecKind::Restart);
+                    exec_session = Some(exec::start(
+                        plan,
+                        app.privilege_tool().map(String::from),
+                        (rows, cols),
+                        None,
+                        config.update.for_removal(),
+                    ));
+                }
+            }
+            Action::Pick(pick) => {
+                if let Some(view) = &mut app.restart {
+                    match pick {
+                        input::Pick::Move(delta) => view.move_by(delta),
+                        input::Pick::Toggle => view.toggle(),
+                        _ => view.toggle_all(),
+                    }
+                }
+            }
             Action::Back => match app.screen() {
                 app::Screen::Overlaps => app.close_overlaps(),
                 app::Screen::Storage => app.back_storage(),
@@ -773,9 +820,10 @@ fn finish_exec(app: &mut App, job: &mut Option<ScanJob>, config: &Config) {
         app::ExecKind::Update => app.finish_update(&report, &config.update),
         app::ExecKind::Migrate => app.finish_migration(&report),
         app::ExecKind::Removal => app.finish_removal(&report),
-        app::ExecKind::Rebuild | app::ExecKind::Remove | app::ExecKind::Clean => {
-            app.finish_one(&report)
-        }
+        app::ExecKind::Rebuild
+        | app::ExecKind::Remove
+        | app::ExecKind::Clean
+        | app::ExecKind::Restart => app.finish_one(&report),
     }
 }
 
@@ -826,6 +874,7 @@ fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<O
                 InputMode::PackageFilter => map_filter_key(key),
                 InputMode::LogView => map_log_key(key),
                 InputMode::Prompt => input::map_prompt_key(key),
+                InputMode::Restart => input::map_restart_key(key),
                 InputMode::Exec => map_exec_key(key, exec_done, hold),
             }),
             _ => None,

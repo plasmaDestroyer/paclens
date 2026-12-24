@@ -72,6 +72,8 @@ pub enum ActionKind {
     /// Post-migration source removal, after the user verified the
     /// target side works. Privilege follows the source as usual.
     Remove,
+    /// Services that still run replaced files.
+    Restart,
 }
 
 impl ActionPlan {

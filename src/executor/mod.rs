@@ -279,7 +279,9 @@ fn run_step(
 ) -> StepOutcome {
     let cmd = crate::format::display_command(argv);
     let doing = match step.kind {
-        ActionKind::Update | ActionKind::PreHook | ActionKind::PostHook => format!("running {cmd}"),
+        ActionKind::Update | ActionKind::PreHook | ActionKind::PostHook | ActionKind::Restart => {
+            format!("running {cmd}")
+        }
         crate::model::ActionKind::Migrate => format!("copying {}", step.targets.join(", ")),
         crate::model::ActionKind::Remove => format!("removing {}", step.targets.join(", ")),
     };

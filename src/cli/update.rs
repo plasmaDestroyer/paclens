@@ -24,6 +24,8 @@ pub struct Mode {
     pub auto: Option<PathBuf>,
     /// The commands and nothing else: no view, no `sudo -v` first, no report.
     pub raw: bool,
+    /// Offer to restart services once everything went well.
+    pub restart: bool,
 }
 
 pub fn run(
@@ -47,6 +49,7 @@ pub fn run(
         parallel,
         auto,
         raw,
+        restart,
     } = mode;
     let parallel = (parallel || config.update.parallel) && !raw;
     let (only, picks) = crate::cli::filter::parse_targets(targets)?;
@@ -124,7 +127,12 @@ pub fn run(
         }
         full_auto::hold_interrupt();
     }
-    execute_flow(config, &plan, parallel, auto, styles)
+    execute_flow(config, &plan, parallel, auto, styles)?;
+    if restart {
+        println!();
+        super::restart::run(config, &[], stdin_is_tty, styles)?;
+    }
+    Ok(())
 }
 
 /// Where the named apps are installed, so only those installations are

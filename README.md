@@ -125,6 +125,7 @@ detection and the update step go away.
 | `u` | dashboard | show the commands an update runs, the same key again runs them (pty console; sudo/pacman prompt as usual) |
 | `enter` / `i` | dashboard | open the selected source's package list |
 | `o` / `c` | dashboard | overlap screen / cleanup screen |
+| `S` | dashboard | restart services that still run replaced files: pick them, see the command, `enter` runs it |
 | `H` | dashboard | history screen — what past upgrades changed |
 | `p` | dashboard | the failed run as a prompt for an AI chat; `y` copies it, nothing is sent |
 | `r` / `L` | dashboard | refresh scan / view the update log |
@@ -168,6 +169,8 @@ paclens update --disable pacman,aur  # every source but these (--only a,b: just 
 paclens cleanup           # one line per finding; --all for the lists
 paclens update --auto     # answers "Proceed with installation?" for you, after a warning
 paclens update --parallel # flatpak, cargo and the like run beside pacman (`update.parallel` for always, dashboard too)
+paclens restart           # services still running replaced files: pick which to restart
+paclens update --restart-services  # the same question once the update went well
 paclens why firefox       # why is this installed, what breaks without it
 paclens overlaps          # Flatpak/native duplicates with tradeoffs
 paclens migrate firefox         # where both sides keep data + the steps

@@ -552,6 +552,52 @@ pub fn plan_clean_aur(helper: aur::AurHelper) -> ActionPlan {
     }
 }
 
+/// Why some stale services are missing from the restart list.
+pub fn kept_note(kept: &[String]) -> String {
+    format!(
+        "{} left out (apps to reopen, your session, paclens): {}",
+        kept.len(),
+        kept.join(", ")
+    )
+}
+
+/// Restart these units, and with `system` let `checkservices` look at the
+/// system's own, which it asks about itself.
+pub fn plan_restart(units: &[crate::analyzer::StaleUnit], system: bool) -> ActionPlan {
+    use crate::analyzer::services::{UnitScope, system_check_command};
+    let step = |targets: Vec<String>, command, privileged, interactive| ActionStep {
+        label: "services".into(),
+        source_id: SourceId("services".into()),
+        kind: ActionKind::Restart,
+        targets,
+        command,
+        privileged,
+        interactive,
+        pacman_db: false,
+        after: None,
+    };
+    let mut steps = Vec::new();
+    for (scope, start) in [
+        (UnitScope::User, &["systemctl", "--user", "restart"][..]),
+        (UnitScope::System, &["systemctl", "restart"][..]),
+    ] {
+        let names: Vec<String> = units
+            .iter()
+            .filter(|u| u.scope == scope && u.restart_command().is_some())
+            .map(|u| u.unit.clone())
+            .collect();
+        if !names.is_empty() {
+            let mut command: Vec<String> = start.iter().map(|s| s.to_string()).collect();
+            command.extend(names.iter().cloned());
+            steps.push(step(names, command, scope == UnitScope::System, false));
+        }
+    }
+    if system {
+        steps.push(step(Vec::new(), system_check_command(), true, true));
+    }
+    ActionPlan { steps }
+}
+
 /// The source side's removal plan — built only after the user
 /// verified the target works, and always behind its own confirmation. `None`
 /// when the candidate is missing that side.
@@ -648,6 +694,43 @@ mod tests {
             accurate_updates: true,
             scan_error: None,
         }
+    }
+
+    #[test]
+    fn a_restart_names_every_picked_unit_and_never_a_critical_one() {
+        use crate::analyzer::{StaleUnit, services::UnitScope};
+        let unit = |unit: &str, scope, session_critical| StaleUnit {
+            unit: unit.into(),
+            scope,
+            processes: Vec::new(),
+            files: Vec::new(),
+            session_critical,
+        };
+        let units = [
+            unit("pipewire.service", UnitScope::User, false),
+            unit("wireplumber.service", UnitScope::User, false),
+            unit("mine.service", UnitScope::System, false),
+            unit("dbus-broker.service", UnitScope::User, true),
+            unit("app.scope", UnitScope::User, false),
+        ];
+        let plan = plan_restart(&units, true);
+        let shown: Vec<_> = plan
+            .steps
+            .iter()
+            .map(|s| (s.command.join(" "), s.privileged))
+            .collect();
+        assert_eq!(
+            shown[..2],
+            [
+                (
+                    "systemctl --user restart pipewire.service wireplumber.service".into(),
+                    false
+                ),
+                ("systemctl restart mine.service".into(), true),
+            ]
+        );
+        assert!(shown[2].0.starts_with("checkservices -P -F -i") && shown[2].1);
+        assert!(plan_restart(&units[3..], false).is_empty());
     }
 
     #[test]

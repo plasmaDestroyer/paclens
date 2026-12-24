@@ -2614,6 +2614,16 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | Services can be restarted from paclens (user request)
+           | `S`, `paclens restart`, `update --restart-services` (only after
+           | a clean run). Nothing is picked beforehand: a stale service can
+           | be the app you work in. Left out, by name: whatever would end
+           | the session or paclens itself, and apps that are no service, to
+           | be reopened by hand. The list is read live, since a scan can
+           | predate the update. System services cannot be read
+           | without root, so they are one entry that runs `sudo
+           | checkservices`, which lists them and asks for itself.
+
 2026-12-24 | The wheel scrolls what is under it (user request)
            | Every pane and the run console, which keeps 5000 lines. `l`
            | twice reaches the attention pane from the keyboard. The cost:

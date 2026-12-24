@@ -66,6 +66,9 @@ pub enum Action {
     CleanPacman,
     CleanAur,
     ScrollWhy(i16),
+    /// Dashboard → the services that can be restarted, and the keys there.
+    OpenRestart,
+    Pick(Pick),
     /// Mouse wheel at a column and row: scroll what is under it, down for 1.
     Wheel(i16, u16, u16),
     /// The console's own output, back (negative) or towards the newest line.
@@ -145,6 +148,7 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I') => Action::OpenPackages,
         KeyCode::Char('o') | KeyCode::Char('O') => Action::OpenOverlaps,
         KeyCode::Char('s') => Action::OpenStorage,
+        KeyCode::Char('S') => Action::OpenRestart,
         KeyCode::Char('c') | KeyCode::Char('C') => Action::OpenCleanup,
         // Shift, because plain `h` is the pane focus every screen shares.
         KeyCode::Char('H') => Action::OpenHistory,
@@ -249,6 +253,34 @@ pub fn map_why_key(key: KeyEvent) -> Action {
         Action::Quit => Action::Quit,
         _ => Action::Ignore,
     }
+}
+
+/// In the list of services to restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Move(i16),
+    Toggle,
+    All,
+    Run,
+    Close,
+}
+
+pub fn map_restart_key(key: KeyEvent) -> Action {
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return match key.code {
+            KeyCode::Char('c') => Action::Quit,
+            _ => Action::Ignore,
+        };
+    }
+    Action::Pick(match key.code {
+        KeyCode::Down | KeyCode::Char('j') => Pick::Move(1),
+        KeyCode::Up | KeyCode::Char('k') => Pick::Move(-1),
+        KeyCode::Char(' ') => Pick::Toggle,
+        KeyCode::Char('a') => Pick::All,
+        KeyCode::Enter => Pick::Run,
+        KeyCode::Esc | KeyCode::Char('q') => Pick::Close,
+        _ => return Action::Ignore,
+    })
 }
 
 /// The full auto warning: only `y` accepts, any other key leaves it off.
