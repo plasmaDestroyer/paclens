@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyEventKind, MouseEventKind};
+use ratatui::layout::{Position, Rect};
 
 use crate::config::Config;
 use crate::executor::{self, UpdateLog};
@@ -80,6 +81,12 @@ pub fn run(
     );
 
     let mut terminal = ratatui::init();
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        wheel_reports(false);
+        hook(info);
+    }));
+    wheel_reports(true);
     let result = (|| {
         // Warm cache → open on it instantly. Cold or --refresh → open on a
         // splash and let the background scan fill it in.
@@ -102,8 +109,18 @@ pub fn run(
         }
         run_loop(&mut terminal, &mut app, job, config)
     })();
+    wheel_reports(false);
     ratatui::restore();
     result
+}
+
+/// Ask the terminal for the wheel. Buttons only: crossterm's own capture also
+/// reports every movement, a redraw each.
+fn wheel_reports(on: bool) {
+    let mode = if on { 'h' } else { 'l' };
+    let mut out = std::io::stdout();
+    let _ = write!(out, "\x1b[?1000{mode}\x1b[?1006{mode}");
+    let _ = out.flush();
 }
 
 #[derive(Default)]
@@ -226,6 +243,10 @@ fn run_loop(
         // loop may mutate, so it feeds the size in before every draw.
         if let Ok(size) = terminal.size() {
             app.set_pkg_viewport(draw::pkg_body_rows(size.height));
+            if app.attention_scroll > 0 {
+                let limit = draw::attention_limit(Rect::from((Position::ORIGIN, size)), app);
+                app.attention_scroll = app.attention_scroll.min(limit);
+            }
         }
         let mut displayed = None;
         let area = terminal
@@ -342,7 +363,29 @@ fn run_loop(
             app.tick();
             continue;
         }
-        let action = read_action(app.input_mode(), app.exec_is_done(), app.hold_console())?;
+        let mode = app.input_mode();
+        let action = match read_action(mode, app.exec_is_done(), app.hold_console())? {
+            None => continue,
+            // Scrolling is not a key press: what a key showed stays.
+            Some(Action::Wheel(delta, x, y)) => {
+                match mode {
+                    InputMode::Exec => {
+                        if let (Some(keys), Some(session)) =
+                            (app.scroll_exec(delta * 3), &exec_session)
+                        {
+                            session.forward(keys);
+                        }
+                    }
+                    InputMode::LogView => app.log_scroll(i64::from(delta) * 3),
+                    InputMode::Prompt => scroll_prompt(app, area, delta * 3),
+                    InputMode::Why => scroll_why(app, area, delta * 3),
+                    InputMode::Help | InputMode::AutoWarning => {}
+                    _ => app.wheel(draw::dash_pane_at(area, app, x, y), delta),
+                }
+                continue;
+            }
+            Some(action) => action,
+        };
         // A key press dismisses any flash; handlers set fresh ones below.
         app.clear_flash();
         let armed = app.armed.take();
@@ -505,10 +548,10 @@ fn run_loop(
                 }
             }
             Action::ToggleWhy => app.toggle_why(),
-            Action::ScrollWhy(delta) => {
-                let (_, limit) = draw::expanded_why(app, area);
-                if let Some(top) = &mut app.why_scroll {
-                    *top = (*top).min(limit).saturating_add_signed(delta).min(limit);
+            Action::ScrollWhy(delta) => scroll_why(app, area, delta),
+            Action::ScrollExec(delta) => {
+                if let (Some(keys), Some(session)) = (app.scroll_exec(delta), &exec_session) {
+                    session.forward(keys);
                 }
             }
             Action::FlipDirection => app.flip_migrate_direction(),
@@ -689,13 +732,7 @@ fn run_loop(
                 Ok(None) => app.set_flash("the last run did not fail — nothing to ask about"),
                 Err(err) => app.set_flash(format!("no prompt: {err:#}")),
             },
-            Action::ScrollPrompt(delta) => {
-                if let Some(view) = &mut app.prompt {
-                    let (_, limit) = draw::prompt_rows(&view.text, area);
-                    view.top = view.top.min(limit).saturating_add_signed(delta).min(limit);
-                    view.copied = false;
-                }
-            }
+            Action::ScrollPrompt(delta) => scroll_prompt(app, area, delta),
             Action::CopyPrompt => {
                 if let Some(view) = &mut app.prompt {
                     copy(&mut std::io::stdout(), &view.text)?;
@@ -704,7 +741,7 @@ fn run_loop(
             }
             Action::ClosePrompt => app.prompt = None,
             Action::ResizePane(delta) => app.resize_pane(delta),
-            Action::Ignore => {}
+            Action::Ignore | Action::Wheel(..) => {}
         }
     }
 }
@@ -742,32 +779,56 @@ fn finish_exec(app: &mut App, job: &mut Option<ScanJob>, config: &Config) {
     }
 }
 
-/// Read the pending key press and map it with the active mode's key map.
-fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<Action> {
-    match event::read().context("failed to read a terminal event")? {
-        Event::Key(key) if key.kind == KeyEventKind::Press => Ok(match mode {
-            InputMode::Help => Action::ToggleHelp,
-            InputMode::AutoWarning => input::map_auto_key(key),
-            InputMode::Dashboard
-            | InputMode::Packages
-            | InputMode::Overlaps
-            | InputMode::Cleanup
-            | InputMode::History
-                if map_global_key(key).is_some() =>
-            {
-                map_global_key(key).unwrap_or(Action::Ignore)
-            }
-            InputMode::Dashboard => map_dashboard_key(key),
-            InputMode::Packages => map_packages_key(key),
-            InputMode::Why => input::map_why_key(key),
-            InputMode::Overlaps => map_overlaps_key(key),
-            InputMode::Cleanup => map_cleanup_key(key),
-            InputMode::History => map_history_key(key),
-            InputMode::PackageFilter => map_filter_key(key),
-            InputMode::LogView => map_log_key(key),
-            InputMode::Prompt => input::map_prompt_key(key),
-            InputMode::Exec => map_exec_key(key, exec_done, hold),
-        }),
-        _ => Ok(Action::Ignore),
+fn scroll_why(app: &mut App, area: Rect, delta: i16) {
+    let (_, limit) = draw::expanded_why(app, area);
+    if let Some(top) = &mut app.why_scroll {
+        *top = (*top).min(limit).saturating_add_signed(delta).min(limit);
     }
+}
+
+fn scroll_prompt(app: &mut App, area: Rect, delta: i16) {
+    if let Some(view) = &mut app.prompt {
+        let (_, limit) = draw::prompt_rows(&view.text, area);
+        view.top = view.top.min(limit).saturating_add_signed(delta).min(limit);
+        view.copied = false;
+    }
+}
+
+/// Read the pending event: a key press mapped with the active mode's key map,
+/// or the wheel. `None` for the rest, a resize or a click, which dismisses
+/// nothing.
+fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<Option<Action>> {
+    Ok(
+        match event::read().context("failed to read a terminal event")? {
+            Event::Mouse(m) => match m.kind {
+                MouseEventKind::ScrollUp => Some(Action::Wheel(-1, m.column, m.row)),
+                MouseEventKind::ScrollDown => Some(Action::Wheel(1, m.column, m.row)),
+                _ => None,
+            },
+            Event::Key(key) if key.kind == KeyEventKind::Press => Some(match mode {
+                InputMode::Help => Action::ToggleHelp,
+                InputMode::AutoWarning => input::map_auto_key(key),
+                InputMode::Dashboard
+                | InputMode::Packages
+                | InputMode::Overlaps
+                | InputMode::Cleanup
+                | InputMode::History
+                    if map_global_key(key).is_some() =>
+                {
+                    map_global_key(key).unwrap_or(Action::Ignore)
+                }
+                InputMode::Dashboard => map_dashboard_key(key),
+                InputMode::Packages => map_packages_key(key),
+                InputMode::Why => input::map_why_key(key),
+                InputMode::Overlaps => map_overlaps_key(key),
+                InputMode::Cleanup => map_cleanup_key(key),
+                InputMode::History => map_history_key(key),
+                InputMode::PackageFilter => map_filter_key(key),
+                InputMode::LogView => map_log_key(key),
+                InputMode::Prompt => input::map_prompt_key(key),
+                InputMode::Exec => map_exec_key(key, exec_done, hold),
+            }),
+            _ => None,
+        },
+    )
 }

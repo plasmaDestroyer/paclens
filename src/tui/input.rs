@@ -66,6 +66,10 @@ pub enum Action {
     CleanPacman,
     CleanAur,
     ScrollWhy(i16),
+    /// Mouse wheel at a column and row: scroll what is under it, down for 1.
+    Wheel(i16, u16, u16),
+    /// The console's own output, back (negative) or towards the newest line.
+    ScrollExec(i16),
     /// Package list → move the divider: `]` right (a wider table, `+`), `[`
     /// left (a wider pane, `-`). The sign is the pane's, so it reads inverted
     /// here — the keys point at where the divider goes.
@@ -307,6 +311,15 @@ pub fn map_prompt_key(key: KeyEvent) -> Action {
 /// like a terminal; quitting the TUI mid-update is not on offer). When
 /// `done`, F2 dismisses held output, otherwise any key. Ctrl-C quits again.
 pub fn map_exec_key(key: KeyEvent, done: bool, hold: bool) -> Action {
+    // While it runs the plain keys are the tool's: a pager needs them.
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match key.code {
+        KeyCode::PageUp if done || shift => return Action::ScrollExec(-10),
+        KeyCode::PageDown if done || shift => return Action::ScrollExec(10),
+        KeyCode::Up if done => return Action::ScrollExec(-1),
+        KeyCode::Down if done => return Action::ScrollExec(1),
+        _ => {}
+    }
     if done {
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             return Action::Quit;
@@ -371,6 +384,16 @@ pub fn encode_key(key: KeyEvent) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn page_keys_scroll_the_console_and_a_running_tool_keeps_its_own() {
+        let page = KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!(map_exec_key(page, false, false), Action::ExecKey(page));
+        assert_eq!(map_exec_key(page, true, false), Action::ScrollExec(-10));
+        assert_eq!(map_exec_key(page, true, true), Action::ScrollExec(-10));
+        let shift = KeyEvent::new(KeyCode::PageUp, KeyModifiers::SHIFT);
+        assert_eq!(map_exec_key(shift, false, false), Action::ScrollExec(-10));
+    }
 
     #[test]
     fn esc_hides_a_running_console() {

@@ -16,7 +16,7 @@ use ratatui::widgets::{Block, Borders, Cell, Padding, Paragraph, Row, Table, Tab
 
 use crate::config::Look;
 use crate::format::relative_time;
-use crate::tui::app::{App, MatchField as PkgMatchField, Screen};
+use crate::tui::app::{App, DashPane, MatchField as PkgMatchField, Screen};
 use crate::tui::theme::Theme;
 
 const MIN_WIDTH: u16 = 40;
@@ -117,6 +117,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("esc", "back"),
             ("L", "update log"),
             ("v", "look: plain / bars / solid"),
+            ("wheel", "scroll what is under it"),
             ("?", "this list"),
             ("q", "quit"),
         ],
@@ -301,10 +302,17 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
     let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(inner);
 
     let screen = view.parser.screen();
-    let cursor = (running && !screen.hide_cursor()).then(|| screen.cursor_position());
+    let back = screen.scrollback();
+    let cursor = (running && back == 0 && !screen.hide_cursor()).then(|| screen.cursor_position());
     frame.render_widget(Paragraph::new(screen_lines(screen, cursor)), chunks[0]);
 
-    let footer = if running {
+    let footer = if back > 0 {
+        let end = if running { "or type" } else { "or pgdn" };
+        Line::styled(
+            format!("{} {back} more below, wheel down {end}", theme.glyphs.down),
+            theme.accent,
+        )
+    } else if running {
         keys_line(
             theme,
             &[
@@ -316,10 +324,16 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
     } else {
         keys_line(
             theme,
-            &[(
-                if app.hold_console() { "F2" } else { "any key" },
-                "back to the dashboard",
-            )],
+            &[
+                (
+                    if app.hold_console() { "F2" } else { "any key" },
+                    "back to the dashboard",
+                ),
+                (
+                    &format!("{}/{}", theme.glyphs.up, theme.glyphs.down),
+                    "scroll",
+                ),
+            ],
         )
     };
     frame.render_widget(Paragraph::new(footer), chunks[1]);
@@ -556,23 +570,45 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     }
 
     let plan = app.update_plan();
-    // Out of the way until `u` asks for them.
-    let (inner, complete) = if app.armed.as_ref() == Some(&plan) {
-        draw_commands(frame, inner, app, &plan)
-    } else {
-        (inner, false)
-    };
-    if inner.width < 56 || inner.height < 14 {
+    let (lines, complete) = command_lines(inner, app, &plan);
+    let [inner, preview] = above_commands(inner, lines.len());
+    frame.render_widget(Paragraph::new(lines), preview);
+    let Some([sources, attention, updates, footer]) = dash_panes(inner, app) else {
         draw_dashboard_flat(frame, inner, app);
         return complete.then_some(plan);
-    }
-
+    };
     // One footer row of key hints; `?` has the rest.
-    let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(1)]).split(inner);
     frame.render_widget(
-        Paragraph::new(dashboard_key_rows(theme, rows[1].width as usize, 1)),
-        rows[1],
+        Paragraph::new(dashboard_key_rows(theme, footer.width as usize, 1)),
+        footer,
     );
+
+    let sources_focused = app.dash_focus() == DashPane::Sources;
+    let sources_pane = subpane(theme, " sources ").border_style(if sources_focused {
+        theme.focus
+    } else {
+        theme.border
+    });
+    let sources_inner = sources_pane.inner(sources);
+    frame.render_widget(sources_pane, sources);
+    render_table(frame, sources_inner, app);
+
+    render_system_pane(frame, attention, app, &plan);
+    render_updates_pane(frame, updates, app);
+    complete.then_some(plan)
+}
+
+fn above_commands(area: Rect, lines: usize) -> [Rect; 2] {
+    Layout::vertical([Constraint::Min(1), Constraint::Length(lines as u16)]).areas(area)
+}
+
+/// Sources, attention, updates and the key hints; `None` on a small terminal,
+/// which gets the flat table.
+fn dash_panes(inner: Rect, app: &App) -> Option<[Rect; 4]> {
+    if inner.width < 56 || inner.height < 14 {
+        return None;
+    }
+    let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(1)]).split(inner);
     let cols =
         Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)]).split(rows[0]);
     // Sources and attention split the left column evenly (user decision
@@ -585,36 +621,55 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     } else {
         left
     };
+    Some([left[0], left[1], cols[1], rows[1]])
+}
 
-    let sources_focused = app.dash_focus() == crate::tui::app::DashPane::Sources;
-    let sources_pane = subpane(theme, " sources ").border_style(if sources_focused {
-        theme.focus
-    } else {
-        theme.border
-    });
-    let sources_inner = sources_pane.inner(left[0]);
-    frame.render_widget(sources_pane, left[0]);
-    render_table(frame, sources_inner, app);
+/// The panes as they are on screen, commands included.
+fn panes_on_screen(area: Rect, app: &App) -> Option<[Rect; 4]> {
+    let inner = panel(&app.theme, "").inner(area);
+    let (lines, _) = command_lines(inner, app, &app.update_plan());
+    dash_panes(above_commands(inner, lines.len())[0], app)
+}
 
-    render_system_pane(frame, left[1], app, &plan);
-    render_updates_pane(frame, cols[1], app);
-    complete.then_some(plan)
+/// The pane at a column and row of the dashboard, for the wheel.
+pub(super) fn dash_pane_at(area: Rect, app: &App, x: u16, y: u16) -> Option<DashPane> {
+    if app.screen() != Screen::Dashboard {
+        return None;
+    }
+    let at = ratatui::layout::Position::new(x, y);
+    let panes = panes_on_screen(area, app)?;
+    let hit = panes.iter().position(|r| r.contains(at));
+    Some(match hit {
+        Some(1) => DashPane::Attention,
+        Some(2) => DashPane::Updates,
+        _ => DashPane::Sources,
+    })
+}
+
+/// How far the attention pane can scroll.
+pub(super) fn attention_limit(area: Rect, app: &App) -> usize {
+    panes_on_screen(area, app).map_or(0, |[_, pane, ..]| {
+        let inner = subpane(&app.theme, "").inner(pane);
+        attention_lines(app, &app.update_plan(), inner.width)
+            .len()
+            .saturating_sub(inner.height.into())
+    })
 }
 
 /// Reserve five rows for the source selector and key hints. Never let an
 /// overflow, including wrapped shell commands, become a partial preview.
-fn draw_commands(
-    frame: &mut Frame,
+fn command_lines(
     area: Rect,
     app: &App,
     plan: &crate::model::ActionPlan,
-) -> (Rect, bool) {
+) -> (Vec<Line<'static>>, bool) {
     use super::exec::{PRIME, REFRESH};
     use crate::executor::{effective_command, skip_reason};
     use crate::format::display_command;
     use unicode_width::UnicodeWidthChar;
-    if !app.scan_settled() {
-        return (area, false);
+    // Out of the way until `u` asks for them.
+    if !app.scan_settled() || app.armed.as_ref() != Some(plan) {
+        return (Vec::new(), false);
     }
     let tool = app.privilege_tool();
     let mut lines = Vec::new();
@@ -670,9 +725,6 @@ fn draw_commands(
         }
         push(prefix, style, &command);
     }
-    if lines.is_empty() {
-        return (area, true);
-    }
     let complete = lines.len() <= usize::from(area.height.saturating_sub(5));
     if !complete {
         lines = vec![Line::styled(
@@ -680,10 +732,7 @@ fn draw_commands(
             app.theme.error,
         )];
     }
-    let [body, preview] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(lines.len() as u16)]).areas(area);
-    frame.render_widget(Paragraph::new(lines), preview);
-    (body, complete)
+    (lines, complete)
 }
 
 /// The pre-quadrant layout, kept for small terminals.
@@ -907,10 +956,36 @@ fn mirror_value(label: String, host: &str, room: usize) -> String {
 /// dashboard debut (design §13 "dashboard enrichment").
 fn render_system_pane(frame: &mut Frame, area: Rect, app: &App, plan: &crate::model::ActionPlan) {
     let theme = &app.theme;
-    let pane = subpane(theme, " attention ");
+    let focused = app.dash_focus() == DashPane::Attention;
+    let pane = subpane(theme, " attention ").border_style(if focused {
+        theme.focus
+    } else {
+        theme.border
+    });
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
+    let lines = attention_lines(app, plan, inner.width);
+    let top = app.attention_scroll;
+    let below = lines.len().saturating_sub(top + inner.height as usize);
+    frame.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
+    more_below(frame, area, theme, below);
+}
 
+/// How much a pane hides, on its bottom border.
+fn more_below(frame: &mut Frame, area: Rect, theme: &Theme, below: usize) {
+    if below == 0 {
+        return;
+    }
+    let hint = format!(" {} {below} more ", theme.glyphs.down);
+    let w = hint.chars().count() as u16;
+    if area.width > w + 2 {
+        let rect = Rect::new(area.right() - w - 2, area.bottom() - 1, w, 1);
+        frame.render_widget(Paragraph::new(Span::styled(hint, theme.dim)), rect);
+    }
+}
+
+fn attention_lines(app: &App, plan: &crate::model::ActionPlan, width: u16) -> Vec<Line<'static>> {
+    let theme = &app.theme;
     let kv = |label: &str, value: String, style: Style| {
         Line::from(vec![
             Span::styled(format!("{} ", theme.glyphs.bullet), theme.dim),
@@ -956,7 +1031,7 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App, plan: &crate::mo
     if let (Some(label), crate::analyzer::mirror::Verdict::Behind { host, .. }) =
         (mirror.label(), &mirror)
     {
-        let room = (inner.width as usize).saturating_sub(KV_LABEL + 2);
+        let room = (width as usize).saturating_sub(KV_LABEL + 2);
         found.push(kv(
             "core mirror",
             mirror_value(label, host, room),
@@ -1026,7 +1101,7 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App, plan: &crate::mo
         .filter(|r| *r > 0)
     {
         let value = format!("{} reclaimable", crate::format::human_bytes(r));
-        let room = (inner.width as usize).saturating_sub(KV_LABEL + 2 + value.len() + 1);
+        let room = (width as usize).saturating_sub(KV_LABEL + 2 + value.len() + 1);
         let mut line = kv("cache", value, theme.primary);
         if let Some(all) = app.scan().cache_sizes.pacman_cache_bytes
             && theme.look == Look::Bars
@@ -1081,7 +1156,7 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App, plan: &crate::mo
         Span::styled(format!("{:14}", "scanned"), theme.dim),
         scanned_span(app),
     ]));
-    frame.render_widget(Paragraph::new(lines), inner);
+    lines
 }
 
 /// A title about one source, in that source's colour where it has one.
@@ -1105,7 +1180,7 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
         Some(s) => format!(" pending updates · {} ", s.id),
         None => " pending updates ".to_string(),
     };
-    let focused = app.dash_focus() == crate::tui::app::DashPane::Updates;
+    let focused = app.dash_focus() == DashPane::Updates;
     let pane = Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set)
@@ -1227,23 +1302,7 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(lines).scroll((app.updates_scroll() as u16, 0)),
         inner,
     );
-    if below > 0 {
-        // Scroll indicator on the bottom border.
-        let hint = format!(" {} {below} more ", theme.glyphs.down);
-        let w = hint.chars().count() as u16;
-        if area.width > w + 2 {
-            let rect = Rect {
-                x: area.x + area.width - w - 2,
-                y: area.y + area.height - 1,
-                width: w,
-                height: 1,
-            };
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(hint, theme.dim))),
-                rect,
-            );
-        }
-    }
+    more_below(frame, area, theme, below);
 }
 
 fn scanned_span(app: &App) -> Span<'static> {
@@ -6427,6 +6486,48 @@ mod tests {
         assert!(small.contains("p pacman cache"), "{small}");
         assert!(!text.contains("paru build cache"), "no paru row:\n{text}");
         assert!(!text.contains("paru -Sc --aur"), "{text}");
+    }
+
+    #[test]
+    fn the_wheel_finds_its_pane_and_the_attention_pane_scrolls_to_its_end() {
+        let mut scan = scan_with(Vec::new());
+        scan.packages = vec![rich_pkg("lib", InstallReason::Dependency, Some(1), &[])];
+        scan.cache_sizes.pacman_cache_reclaimable_bytes = Some(1_000_000);
+        scan.stale_processes = vec![crate::analyzer::services::StaleProcess {
+            pid: 1,
+            comm: "pipewire".into(),
+            unit: Some("pipewire.service".into()),
+            scope: Some(crate::analyzer::services::UnitScope::User),
+            file: "/usr/lib/libc.so.6".into(),
+        }];
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        app.set_db_lock(crate::analyzer::dblock::DbLock::Unknown);
+        let area = Rect::new(0, 0, 80, 16);
+        let [sources, attention, updates, _] = panes_on_screen(area, &app).unwrap();
+        let at = |r: Rect| dash_pane_at(area, &app, r.x + 1, r.y + 1);
+        assert_eq!(at(sources), Some(DashPane::Sources));
+        assert_eq!(at(attention), Some(DashPane::Attention));
+        assert_eq!(at(updates), Some(DashPane::Updates));
+        app.open_packages();
+        assert_eq!(dash_pane_at(area, &app, 5, 5), None, "another screen");
+        app.back_packages();
+
+        let limit = attention_limit(area, &app);
+        let text = render(&app, area.width, area.height);
+        assert!(
+            limit > 0 && text.contains(&format!("v {limit} more")),
+            "{text}"
+        );
+        assert!(!text.contains("scanned"), "{text}");
+        app.wheel(Some(DashPane::Attention), 1);
+        app.wheel(Some(DashPane::Attention), 1);
+        assert_eq!(app.dash_focus(), DashPane::Sources, "focus stays");
+        app.attention_scroll = app.attention_scroll.min(limit);
+        let text = render(&app, area.width, area.height);
+        assert!(
+            text.contains("scanned") && !text.contains(" more"),
+            "{text}"
+        );
     }
 
     #[test]

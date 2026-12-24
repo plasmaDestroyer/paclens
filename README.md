@@ -142,6 +142,8 @@ detection and the update step go away.
 | `p` / `a` | cleanup | clean the pacman cache / AUR build files: shows the command, the same key again runs it |
 | `enter` / `l` | history | scroll the selected transaction's packages |
 | `esc` | everywhere | back / unwind |
+| mouse wheel | everywhere | scroll the pane under it, or the output of a run. Hold shift to select text with the mouse |
+| `pgup` / `pgdn` | finished run | scroll its output; with shift while it runs |
 | `v` | dashboard and lists | cycle `plain` (rounded panes), `bars` (open sections and comparisons), `solid` (filled headings and selection). Save a favourite with `look` under `[general]` |
 | `q` | everywhere | quit |
 

@@ -2614,6 +2614,15 @@ YYYY-MM-DD | no --noconfirm for pacman
            | still get post. A session interrupt stops the shell immediately.
            | Report post errors without changing the upgrade exit status.
 
+2026-12-24 | The wheel scrolls what is under it (user request)
+           | Every pane and the run console, which keeps 5000 lines. `l`
+           | twice reaches the attention pane from the keyboard. The cost:
+           | the terminal needs shift held to select text. Buttons are
+           | reported, movement is not. Scrolling is not a key press: it
+           | dismisses no message and cancels no shown command. Prompts are
+           | read from the live screen, so full auto never answers a line
+           | that was scrolled to. In a pager the wheel sends arrow keys.
+
 2026-12-24 | `u` shows the commands, a second `u` runs them (user decision)
            | The block of commands took a third of the dashboard all day for
            | one moment's use. Replaces the always-visible preview

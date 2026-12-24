@@ -80,6 +80,8 @@ impl AppOptions {
 pub enum DashPane {
     Sources,
     Updates,
+    /// What needs a look, when it does not fit.
+    Attention,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,7 +195,23 @@ pub struct ExecView {
     pub done: Option<ExecutionReport>,
 }
 
+/// Lines of a run the console keeps to scroll back through.
+const SCROLLBACK: usize = 5000;
+
 impl ExecView {
+    /// Scroll the output. A full-screen pager has none to scroll: it gets
+    /// arrow keys, as a terminal would send them.
+    pub fn scroll(&mut self, delta: i16) -> Option<Vec<u8>> {
+        let screen = self.parser.screen_mut();
+        if self.done.is_none() && screen.alternate_screen() {
+            let key: &[u8] = if delta < 0 { b"\x1b[A" } else { b"\x1b[B" };
+            return Some(key.repeat(delta.unsigned_abs().into()));
+        }
+        let back = screen.scrollback();
+        screen.set_scrollback(back.saturating_add_signed(-isize::from(delta)));
+        None
+    }
+
     pub fn new(rows: u16, cols: u16) -> Self {
         Self {
             progress: None,
@@ -201,7 +219,7 @@ impl ExecView {
             notified: false,
             quiet_since: std::time::Instant::now(),
             typed: false,
-            parser: vt100::Parser::new(rows.max(2), cols.max(20), 0),
+            parser: vt100::Parser::new(rows.max(2), cols.max(20), SCROLLBACK),
             done: None,
         }
     }
@@ -220,6 +238,7 @@ impl ExecView {
     pub fn manual_input(&mut self) {
         self.typed = true;
         self.waiting = None;
+        self.parser.screen_mut().set_scrollback(0);
     }
 
     /// A quiet screen suggests that input is needed: say so. With full auto
@@ -233,12 +252,17 @@ impl ExecView {
         {
             return None;
         }
-        let screen = self.parser.screen();
+        // The question is on the live screen, wherever the user scrolled to:
+        // full auto must never answer an old line.
+        let screen = self.parser.screen_mut();
+        let back = screen.scrollback();
+        screen.set_scrollback(0);
         let row = screen.cursor_position().0;
         let line = screen
             .rows(0, screen.size().1)
             .nth(usize::from(row))
             .unwrap_or_default();
+        screen.set_scrollback(back);
         let line = line.trim_end();
         if auto
             && !screen.alternate_screen()
@@ -379,6 +403,9 @@ pub struct App {
     dash_focus: DashPane,
     /// Dashboard: scroll offset of the pending-updates pane.
     updates_scroll: usize,
+    /// Dashboard: first visible row of the attention pane. The loop clamps
+    /// it, since only the layout knows how many rows fit.
+    pub(super) attention_scroll: usize,
     /// Package list: first visible row (scrolloff keeps the cursor away from
     /// the viewport edges).
     pkg_offset: usize,
@@ -584,6 +611,7 @@ impl App {
             exec: None,
             dash_focus: DashPane::Sources,
             updates_scroll: 0,
+            attention_scroll: 0,
             pkg_offset: 0,
             pkg_viewport: 0,
             orphans,
@@ -954,6 +982,7 @@ impl App {
                 let max = self.updates_pane_rows().saturating_sub(1);
                 self.updates_scroll = (self.updates_scroll + 1).min(max);
             }
+            (Screen::Dashboard, DashPane::Attention) => self.attention_scroll += 1,
             (Screen::Packages, _) => self.pkg_move(1),
             (Screen::Overlaps, _) => {
                 let max = self.overlap_count().saturating_sub(1);
@@ -995,6 +1024,9 @@ impl App {
             (Screen::Dashboard, DashPane::Updates) => {
                 self.updates_scroll = self.updates_scroll.saturating_sub(1);
             }
+            (Screen::Dashboard, DashPane::Attention) => {
+                self.attention_scroll = self.attention_scroll.saturating_sub(1);
+            }
             (Screen::Packages, _) => self.pkg_move(-1),
             (Screen::Overlaps, _) => {
                 self.overlap_cursor = self.overlap_cursor.saturating_sub(1);
@@ -1029,6 +1061,21 @@ impl App {
     pub fn focus_updates(&mut self) {
         self.dash_focus = DashPane::Updates;
     }
+    /// The wheel moves the pane under it and leaves the focus where it was.
+    /// A row at a time through the sources, three through text.
+    pub fn wheel(&mut self, pane: Option<DashPane>, delta: i16) {
+        let focus = self.dash_focus;
+        self.dash_focus = pane.unwrap_or(focus);
+        let sources = self.screen == Screen::Dashboard && self.dash_focus == DashPane::Sources;
+        for _ in 0..if sources { 1 } else { 3 } {
+            if delta < 0 {
+                self.on_prev()
+            } else {
+                self.on_next()
+            }
+        }
+        self.dash_focus = focus;
+    }
     /// ←/h: the screen decides which pane that is.
     pub fn focus_left(&mut self) {
         match self.screen {
@@ -1040,6 +1087,10 @@ impl App {
     pub fn focus_right(&mut self) {
         match self.screen {
             Screen::History => self.history_focus = HistoryPane::Packages,
+            // Again from the updates: the attention pane below.
+            Screen::Dashboard if self.dash_focus != DashPane::Sources => {
+                self.dash_focus = DashPane::Attention;
+            }
             _ => self.focus_updates(),
         }
     }
@@ -1698,6 +1749,10 @@ impl App {
         if let Some(view) = &mut self.exec {
             view.manual_input();
         }
+    }
+    /// See [`ExecView::scroll`]: keys for the tool, when it is a pager.
+    pub fn scroll_exec(&mut self, delta: i16) -> Option<Vec<u8>> {
+        self.exec.as_mut()?.scroll(delta)
     }
     /// See [`ExecView::check_prompt`]. Full auto answers updates only.
     pub fn check_prompt(&mut self, now: std::time::Instant) -> Option<&'static str> {
@@ -2623,6 +2678,39 @@ mod tests {
             Theme::none(),
             AppOptions::test(),
         )
+    }
+
+    /// A question on screen while the user reads older output: the live line
+    /// decides, in both directions.
+    #[test]
+    fn scrolling_back_never_changes_which_question_is_answered() {
+        let asks = b":: Proceed with installation? [Y/n] ";
+        let mut app = app();
+        app.auto = true;
+        app.start_exec(5, 80, ExecKind::Update);
+        app.exec_feed(b"1\r\n2\r\n");
+        app.exec_feed(asks);
+        app.exec_feed(b"\r\n4\r\n5\r\n6\r\nworking");
+        let row = |app: &App| {
+            let screen = app.exec().unwrap().parser.screen();
+            screen.rows(0, 80).last().unwrap()
+        };
+        app.scroll_exec(-2);
+        assert_eq!(app.exec().unwrap().parser.screen().scrollback(), 2);
+        assert_ne!(row(&app), "working");
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert_eq!(app.check_prompt(later), None, "an old question");
+        app.exec_feed(b"\r\n");
+        app.exec_feed(asks);
+        app.scroll_exec(-2);
+        let back = app.exec().unwrap().parser.screen().scrollback();
+        assert_eq!(app.check_prompt(later), Some("pacman"));
+        assert_eq!(app.exec().unwrap().parser.screen().scrollback(), back);
+        app.manual_input();
+        assert_eq!(app.exec().unwrap().parser.screen().scrollback(), 0);
+        // A pager gets keys, the finished run scrolls.
+        app.exec_feed(b"\x1b[?1049hPKGBUILD");
+        assert_eq!(app.scroll_exec(2), Some(b"\x1b[B\x1b[B".to_vec()));
     }
 
     // --- dashboard (unchanged behavior) ---
