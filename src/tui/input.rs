@@ -13,6 +13,13 @@ pub enum ThemeKey {
 }
 
 pub fn map_theme_key(key: KeyEvent) -> Action {
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return if key.code == KeyCode::Char('c') {
+            Action::Quit
+        } else {
+            Action::Ignore
+        };
+    }
     Action::Theme(match key.code {
         KeyCode::Up | KeyCode::Char('k') => ThemeKey::Previous,
         KeyCode::Down | KeyCode::Char('j') => ThemeKey::Next,
@@ -579,6 +586,20 @@ mod tests {
             map_dashboard_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             Action::Quit
         );
+    }
+
+    #[test]
+    fn theme_picker_reserves_control_c_for_quit() {
+        for (c, action) in [
+            ('c', Action::Quit),
+            ('j', Action::Ignore),
+            ('q', Action::Ignore),
+        ] {
+            assert_eq!(
+                map_theme_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)),
+                action
+            );
+        }
     }
 
     #[test]
