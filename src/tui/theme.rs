@@ -75,6 +75,10 @@ impl Theme {
         }
     }
 
+    pub fn badge(&self) -> Style {
+        self.focus.add_modifier(Modifier::REVERSED)
+    }
+
     pub fn colored(&self) -> bool {
         self.success.fg.is_some()
     }

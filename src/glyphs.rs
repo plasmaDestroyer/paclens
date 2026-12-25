@@ -101,6 +101,40 @@ pub const ASCII: Glyphs = Glyphs {
 };
 
 impl Glyphs {
+    /// Five terminal rows, four bits per digit. The ASCII path uses #.
+    pub fn figures(self, number: u64) -> [String; 5] {
+        const DIGITS: [[u8; 5]; 10] = [
+            [15, 9, 9, 9, 15],
+            [2, 6, 2, 2, 7],
+            [15, 1, 15, 8, 15],
+            [15, 1, 7, 1, 15],
+            [9, 9, 15, 1, 1],
+            [15, 8, 15, 1, 15],
+            [15, 8, 15, 9, 15],
+            [15, 1, 2, 4, 4],
+            [15, 9, 15, 9, 15],
+            [15, 9, 15, 1, 15],
+        ];
+        let number = number.to_string();
+        std::array::from_fn(|row| {
+            let mut line = String::new();
+            for digit in number.bytes() {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                let mask = DIGITS[usize::from(digit - b'0')][row];
+                for bit in (0..4).rev() {
+                    line.push_str(if mask & (1 << bit) == 0 {
+                        " "
+                    } else {
+                        self.bar
+                    });
+                }
+            }
+            line
+        })
+    }
+
     /// Punctuation in paclens prose. Never apply to an argv preview, a
     /// filename, the child terminal or a transcript.
     pub fn prose(self, text: String) -> String {
@@ -182,4 +216,10 @@ mod tests {
         assert_eq!(ASCII.available, "*");
         assert_eq!(ASCII.unavailable, "-");
     }
+}
+
+#[test]
+fn figures_keep_zeroes_and_use_the_terminal_alphabet() {
+    assert_eq!(ASCII.figures(10)[0], "  #  ####");
+    assert_eq!(UNICODE.figures(0)[1], "█  █");
 }
