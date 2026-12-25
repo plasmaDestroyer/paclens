@@ -20,7 +20,6 @@ use crossterm::terminal;
 
 use crate::cli::history::{TAIL_BYTES, read_tail};
 use crate::cli::style::Styles;
-use crate::config::{Layout, Motif};
 use crate::executor::pty::{exit_code, mute_eof, reap, signal, spawn, spawn_shared};
 use crate::executor::sudo::{self, KNOWN};
 use crate::executor::{InteractiveRunner, StepRunner, UpdateLog, full_auto};
@@ -31,7 +30,7 @@ use super::log_line::{LineBuffer, classify_log};
 use super::medians::hook_medians;
 use super::model::Run;
 use super::region::{CursorGuard, Painter};
-use super::render::{View, candy_enabled, closing, closing_frames};
+use super::render::closing;
 use super::screen::Settler;
 use super::screen_line::{answering, may_be_question, question_rows};
 
@@ -55,8 +54,6 @@ pub fn is_pacman_transaction(argv: &[String]) -> bool {
 }
 
 pub struct ViewOptions {
-    pub layout: Layout,
-    pub motif: Motif,
     pub styles: Styles,
     /// stdout is a TTY: draw the live region. Otherwise print settled lines.
     pub live: bool,
@@ -208,11 +205,6 @@ pub fn run(
             "paclens: no transcript ({err}); pacman's output stays as printed"
         )?;
     }
-    let view = View {
-        layout: opts.layout,
-        motif: opts.motif,
-        candy: fs::read_to_string("/etc/pacman.conf").is_ok_and(|c| candy_enabled(&c)),
-    };
 
     let mut pty = if shared {
         spawn_shared(argv, rows, cols)?
@@ -335,7 +327,7 @@ pub fn run(
             pty.resize(r, c);
             settler.resize(c);
         }
-        painter.tick(out, &model, &view, now, idle.as_deref(), &opts.styles)?;
+        painter.tick(out, &model, now, idle.as_deref(), &opts.styles)?;
         painter.prompt(out, &settler.partial(), idle.is_some())?;
         if let Some(status) = exited {
             break status;
@@ -368,7 +360,7 @@ pub fn run(
     }
     read_log(&mut log, &mut model, &mut transcript, now);
     // One more frame, so what came in after the last tick goes up too.
-    painter.tick(out, &model, &view, now, None, &opts.styles)?;
+    painter.tick(out, &model, now, None, &opts.styles)?;
     let code = exit_code(&status);
     model.finish(code, now);
     let transcript_path = opts
@@ -377,9 +369,8 @@ pub fn run(
         .filter(|_| transcript.is_some())
         .map(|d| d.join(TRANSCRIPT).display().to_string())
         .unwrap_or_default();
-    let lines = closing(&model, &view, cols, &transcript_path, &opts.styles);
-    let frames = closing_frames(&model, &view, cols, &transcript_path, &opts.styles);
-    painter.close(out, &model, &lines, &frames)?;
+    let lines = closing(&model, cols, &transcript_path, &opts.styles);
+    painter.close(out, &model, &lines)?;
     // Folded is not hidden only if it can be read back (design §13,
     // 2026-10-16): a transcript that stopped short says so.
     drop(_raw);
@@ -875,8 +866,6 @@ mod tests {
         let log = dir.join("pacman.log");
         fs::write(&log, "[2026-10-20T10:00:00+0530] [PACMAN] synchronizing\n").unwrap();
         let o = ViewOptions {
-            layout: Layout::Inline,
-            motif: Motif::Subtle,
             styles: Styles::resolve(true, crate::config::ColorTheme::Dark, false),
             live: false,
             keys: false,

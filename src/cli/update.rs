@@ -274,7 +274,7 @@ fn execute_flow(
     let runner = ViewRunner {
         opts: crate::update_view::live::ViewOptions {
             auto,
-            ..crate::cli::pacman::view_options(config, styles, primed)
+            ..crate::cli::pacman::view_options(styles, primed)
         },
     };
     let mut log = UpdateLog::open_default()?;

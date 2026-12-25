@@ -47,7 +47,7 @@ pub fn run(
     let report = executor::execute(
         &plan,
         &ViewRunner {
-            opts: view_options(config, styles, false),
+            opts: view_options(styles, false),
         },
         &mut UpdateLog::open_default()?,
         executor::sudo::detect(config),
@@ -57,10 +57,8 @@ pub fn run(
 
 /// How the view runs here and in `update`. `primed`: a `sudo -v` on this
 /// terminal came first (see [`ViewOptions::primed`]).
-pub(crate) fn view_options(config: &Config, styles: &Styles, primed: bool) -> ViewOptions {
+pub(crate) fn view_options(styles: &Styles, primed: bool) -> ViewOptions {
     ViewOptions {
-        layout: config.update.layout(),
-        motif: config.update.motif(),
         styles: styles.clone(),
         live: std::io::stdout().is_terminal(),
         keys: true,

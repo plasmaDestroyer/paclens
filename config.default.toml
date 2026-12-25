@@ -223,12 +223,6 @@ sudo_loop = true
 # Seconds between refreshes, below sudo's timeout (5 minutes by default).
 sudo_loop_interval = 60
 
-# Layout of the live pacman view (`paclens pacman`, `update`'s pacman step): lands | inline | inline-grow | nom | receipt (#81).
-layout = "lands"
-
-# Motif on top of the layout: subtle | arcade (chosen by trial, #81).
-motif = "subtle"
-
 # Stale services after an update: ask | auto | never.
 # auto (and full auto under "ask") restarts only small system helpers such as
 # upower, and none while a new kernel waits for a reboot.

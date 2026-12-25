@@ -102,10 +102,11 @@ pub struct Update {
     pub sudo_loop: bool,
     /// How often to refresh, in seconds, below sudo's `timestamp_timeout`.
     pub sudo_loop_interval: u64,
-    /// How `paclens pacman` lays out its live view (#81). See [`Layout`].
-    pub layout: String,
-    /// Decoration on top of the layout (#81). See [`Motif`].
-    pub motif: String,
+    // The trial layouts are gone; files that name them still load.
+    #[serde(rename = "layout")]
+    pub(crate) _legacy_layout: Option<String>,
+    #[serde(rename = "motif")]
+    pub(crate) _legacy_motif: Option<String>,
     /// Sources whose failed step is still shown, marked ignored, but does not
     /// fail the run (#23). Never pacman: see [`Update::ignores`].
     pub ignore_failures: Vec<String>,
@@ -117,11 +118,6 @@ pub struct Update {
 }
 
 impl Update {
-    /// Validated layout, falling back to the default on an invalid value.
-    pub fn layout(&self) -> Layout {
-        Layout::parse(&self.layout).unwrap_or_default()
-    }
-
     /// Validated `restart_services`, falling back to the default.
     pub fn restart_services(&self) -> RestartServices {
         RestartServices::parse(&self.restart_services).unwrap_or_default()
@@ -134,11 +130,6 @@ impl Update {
             RestartServices::Ask => full_auto,
             RestartServices::Never => false,
         }
-    }
-
-    /// Validated motif, falling back to the default on an invalid value.
-    pub fn motif(&self) -> Motif {
-        Motif::parse(&self.motif).unwrap_or_default()
     }
 
     /// Whether a failed step of `source` leaves the run's outcome alone. Never
@@ -182,8 +173,8 @@ impl Default for Update {
             post_commands: Vec::new(),
             sudo_loop: true,
             sudo_loop_interval: 60,
-            layout: "lands".to_string(),
-            motif: "subtle".to_string(),
+            _legacy_layout: None,
+            _legacy_motif: None,
             ignore_failures: Vec::new(),
             restart_services: "ask".to_string(),
             notify_reboot: true,
@@ -388,39 +379,6 @@ impl ColorTheme {
     }
 }
 
-/// Layout of the live pacman view (#81). Defaults to `Lands`, the
-/// 2026-11-18 rebuild; the trial layouts stay available.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Layout {
-    #[default]
-    Lands,
-    Inline,
-    InlineGrow,
-    Nom,
-    Receipt,
-}
-
-impl Layout {
-    pub const ALL: [Self; 5] = [
-        Self::Lands,
-        Self::Inline,
-        Self::InlineGrow,
-        Self::Nom,
-        Self::Receipt,
-    ];
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "lands" => Some(Self::Lands),
-            "inline" => Some(Self::Inline),
-            "inline-grow" => Some(Self::InlineGrow),
-            "nom" => Some(Self::Nom),
-            "receipt" => Some(Self::Receipt),
-            _ => None,
-        }
-    }
-}
-
 /// What an update does about services still running replaced files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RestartServices {
@@ -455,26 +413,6 @@ impl RestartServices {
             "ask" => Some(Self::Ask),
             "auto" => Some(Self::Auto),
             "never" => Some(Self::Never),
-            _ => None,
-        }
-    }
-}
-
-/// Motif of the live pacman view (#81). Chosen by trial; defaults to `Subtle`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Motif {
-    #[default]
-    Subtle,
-    Arcade,
-}
-
-impl Motif {
-    pub const ALL: [Self; 2] = [Self::Subtle, Self::Arcade];
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "subtle" => Some(Self::Subtle),
-            "arcade" => Some(Self::Arcade),
             _ => None,
         }
     }
@@ -559,18 +497,6 @@ impl Config {
             warnings.push(format!(
                 "overlap.min_confidence: invalid value {:?}, using default \"Inferred\"",
                 self.overlap.min_confidence
-            ));
-        }
-        if Layout::parse(&self.update.layout).is_none() {
-            warnings.push(format!(
-                "update.layout: invalid value {:?}, using default \"inline\"",
-                self.update.layout
-            ));
-        }
-        if Motif::parse(&self.update.motif).is_none() {
-            warnings.push(format!(
-                "update.motif: invalid value {:?}, using default \"subtle\"",
-                self.update.motif
             ));
         }
         if RestartServices::parse(&self.update.restart_services).is_none() {

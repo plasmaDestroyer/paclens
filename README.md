@@ -211,8 +211,7 @@ paclens transcript --prompt     # the last failed run as a prompt for an AI chat
 `~/.config/paclens/config.toml`, created with defaults on first run. See
 [`config.default.toml`](config.default.toml) for the full annotated schema:
 cache TTL, source toggles, provider timeout, why depth, overlap ignore list
-and extra mappings, orphan ignore list, color theme, log level, and the
-pacman view's `[update] layout` and `motif`.
+and extra mappings, orphan ignore list, color theme and log level.
 
 ### Terminal colours
 

@@ -48,7 +48,7 @@ CLI/TUI  →  Application core (state, planner, event bus)
          →  Cache layer (scan cache; graph & overlaps recomputed on load)
 ```
 
-Modules: `main.rs`, `lib.rs`, `cli/`, `tui/`, `model/`, `providers/`, `scanner/`, `analyzer/`, `executor/`, `config/`, `update_view/`, plus `planner.rs`, `format.rs`, `fuzzy.rs`, `glyphs.rs`, `logging.rs`. `lib.rs` exists so `examples/replay.rs` can reach `cli`, `config` and `update_view`; `main.rs` only calls `paclens::cli::run()`.
+Modules: `main.rs`, `lib.rs`, `cli/`, `tui/`, `model/`, `providers/`, `scanner/`, `analyzer/`, `executor/`, `config/`, `update_view/`, plus `planner.rs`, `format.rs`, `fuzzy.rs`, `glyphs.rs`, `logging.rs`, `skin.rs` (Pac-Man, and what other tools' output says about their progress). `lib.rs` exists so `examples/replay.rs` can reach `cli`, `config` and `update_view`; `main.rs` only calls `paclens::cli::run()`.
 
 Module contracts (design §6):
 - **Provider** — accepts an injectable `CommandRunner` (the testing seam); returns `Ok(vec![])` when nothing is installed; `Err` only when the binary exists but the command failed; never calls sudo; never knows about other providers.

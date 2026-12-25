@@ -14,7 +14,7 @@ use super::log_line::classify_log;
 use super::medians::hook_medians;
 use super::model::Run;
 use super::region::{CursorGuard, Painter};
-use super::render::{View, closing, closing_frames};
+use super::render::closing;
 use super::screen::Settler;
 use super::screen_line::{may_be_question, question_rows};
 
@@ -103,7 +103,6 @@ pub struct Play<'a> {
     pub chunks: &'a [Chunk],
     /// pacman.log lines as `log_schedule` gives them.
     pub log: &'a [(Duration, String)],
-    pub view: View,
     /// 1.0 = recorded speed; 0 = no sleeping.
     pub speed: f64,
     pub exit: Option<i32>,
@@ -170,7 +169,7 @@ pub fn play(out: &mut impl Write, p: &Play) -> io::Result<()> {
                 painter.resize(r, c);
             }
             let idle = (waiting && waited >= IDLE).then(|| idle_rows(&settler));
-            painter.tick(out, &run, &p.view, now + waited, idle.as_deref(), &p.styles)?;
+            painter.tick(out, &run, now + waited, idle.as_deref(), &p.styles)?;
             painter.prompt(out, &settler.partial(), idle.is_some())?;
         }
         now += c.delay;
@@ -188,11 +187,10 @@ pub fn play(out: &mut impl Write, p: &Play) -> io::Result<()> {
     // Log lines after the last write (pacman's post-transaction hooks race
     // its exit) still land before the end.
     catch_up(&mut log, &mut run, now.max(end));
-    painter.tick(out, &run, &p.view, now.max(end), None, &p.styles)?;
+    painter.tick(out, &run, now.max(end), None, &p.styles)?;
     run.finish(p.exit, now);
-    let lines = closing(&run, &p.view, p.width, p.transcript, &p.styles);
-    let frames = closing_frames(&run, &p.view, p.width, p.transcript, &p.styles);
-    painter.close(out, &run, &lines, &frames)
+    let lines = closing(&run, p.width, p.transcript, &p.styles);
+    painter.close(out, &run, &lines)
 }
 
 /// Apply every log line due by `now`.
@@ -211,7 +209,7 @@ fn catch_up<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ColorTheme, Layout, Motif};
+    use crate::config::ColorTheme;
 
     const OUT: &[u8] = include_bytes!("../../tests/fixtures/pacman-run/2026-10-16.out");
     const TIMING: &str = include_str!("../../tests/fixtures/pacman-run/2026-10-16.timing");
@@ -228,7 +226,7 @@ mod tests {
         assert_eq!(header_field(b"no header", "COLUMNS"), None);
     }
 
-    fn play_fixture(layout: Layout, motif: Motif, exit: Option<i32>, live: bool) -> String {
+    fn play_fixture(exit: Option<i32>, live: bool) -> String {
         let chunks = parse_recording(OUT, TIMING).unwrap();
         let log = log_schedule(LOG, start());
         let mut out = Vec::new();
@@ -236,11 +234,6 @@ mod tests {
             typescript: OUT,
             chunks: &chunks,
             log: &log,
-            view: View {
-                layout,
-                motif,
-                candy: true,
-            },
             speed: 0.0,
             exit,
             width: 120,
@@ -255,25 +248,15 @@ mod tests {
     }
 
     #[test]
-    fn fixture_plays_in_every_layout_and_motif() {
-        for layout in Layout::ALL {
-            for motif in Motif::ALL {
-                let s = play_fixture(layout, motif, Some(0), true);
-                assert!(s.contains("38"), "{layout:?} {motif:?}");
-                if motif == Motif::Subtle && layout == Layout::Lands {
-                    assert!(s.contains("38 upgraded"), "{layout:?}");
-                } else if motif == Motif::Subtle {
-                    assert!(s.contains("38 eaten in "), "{layout:?}");
-                }
-                assert!(!s.contains("\x1b[?1049h"), "{layout:?} {motif:?}");
-                assert!(!s.contains("/tmp/last.out"), "{layout:?} {motif:?}");
-            }
-        }
+    fn the_fixture_plays_to_its_receipt() {
+        let s = play_fixture(Some(0), true);
+        assert!(s.contains("38 upgraded"));
+        assert!(!s.contains("\x1b[?1049h") && !s.contains("/tmp/last.out"));
     }
 
     #[test]
     fn failed_exit_points_at_the_transcript() {
-        let s = play_fixture(Layout::Inline, Motif::Subtle, Some(1), true);
+        let s = play_fixture(Some(1), true);
         assert!(s.contains("/tmp/last.out"));
         // The region stays: the last frame drawn is not moved over.
         let tail = &s[s.rfind("\x1b[?2026h").unwrap_or(0)..];
@@ -293,11 +276,6 @@ mod tests {
             typescript: b"Script started on 2026-10-16 11:35:31+05:30 [COMMAND=\"pacman -S x\"]\n",
             chunks: &chunks,
             log: &[],
-            view: View {
-                layout: Layout::Inline,
-                motif: Motif::Subtle,
-                candy: false,
-            },
             speed: 0.0,
             exit: Some(1),
             width: 80,
@@ -314,7 +292,7 @@ mod tests {
 
     #[test]
     fn plain_replay_has_no_cursor_moves() {
-        let s = play_fixture(Layout::Inline, Motif::Subtle, Some(0), false);
+        let s = play_fixture(Some(0), false);
         assert!(
             !s.contains('\x1b') && !s.contains('\r'),
             "escape in plain output"
@@ -323,7 +301,7 @@ mod tests {
             s.matches(":: Proceed with installation? [Y/n]\n").count(),
             1
         );
-        assert!(s.ends_with('\n') && s.contains("38 eaten"));
+        assert!(s.ends_with('\n') && s.contains("38 upgraded"));
     }
 
     fn start() -> DateTime<FixedOffset> {

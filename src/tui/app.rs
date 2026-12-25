@@ -283,6 +283,9 @@ impl ExecView {
     pub fn feed(&mut self, bytes: &[u8]) {
         let row = self.parser.screen().cursor_position().0;
         self.parser.process(bytes);
+        if let Some(d) = &mut self.dashboard {
+            d.follow(bytes);
+        }
         if let Some(d) = &mut self.dashboard
             && d.foreground.is_none()
             && bytes.contains(&b'\n')
@@ -299,6 +302,11 @@ impl ExecView {
                 d.answered();
             }
         }
+    }
+
+    /// No output for a while: Pac-Man shuts his mouth.
+    pub fn stalled(&self) -> bool {
+        self.quiet_since.elapsed() >= std::time::Duration::from_secs(2)
     }
 
     pub fn manual_input(&mut self) {

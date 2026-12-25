@@ -3002,6 +3002,25 @@ YYYY-MM-DD | no --noconfirm for pacman
            | the keys. A clear question takes keys after 80 ms instead of
            | 600, since keys typed before that are lost. Full auto keeps 600.
 
+2026-12-25 | One Pac-Man for every source (user request)
+           | The owner likes the pacman skin and asked to extract it, make it
+           | as small as it goes, and use it for paru and the others. The bar
+           | is now `src/skin.rs`: pieces without colours, painted by the
+           | shell and by the dashboard, which had plain bars. The trial
+           | layouts (inline, inline-grow, nom, receipt), the arcade motif
+           | and `[update] layout`/`motif` are removed; old config files
+           | still load. `lands` is the only one. This ends the trial of
+           | 2026-10-16 and the "stay selectable" of 2026-11-18.
+           | For a tool that is not pacman, `skin::Work` reads its output:
+           | makepkg's headings, curl's table, git, cargo and ninja counts,
+           | any figure before a `%`. It shows the package, the step, a bar
+           | only where a real figure is printed, and what is finished. An
+           | AUR build without figures gets no bar: a share of its steps
+           | would be a guess (§3). He chews as output arrives and shuts his
+           | mouth after two seconds without any. Five lines of output stay
+           | below; F4 has all of it. In the shell, tools other than pacman
+           | still print as they are.
+
 2026-12-25 | T previews the palette on the active screen
            | Default to terminal (also old dark and light). Leave the
            | terminal background alone unless a named palette supplies it.

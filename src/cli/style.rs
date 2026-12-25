@@ -19,14 +19,6 @@ pub struct Styles {
     glyphs: Glyphs,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Ghost {
-    Blinky,
-    Pinky,
-    Inky,
-    Clyde,
-}
-
 impl Styles {
     /// Resolve styling from the `--no-color` flag, the configured theme, and
     /// whether the target stream is a terminal.
@@ -58,21 +50,9 @@ impl Styles {
         self.color
     }
 
-    /// `s` in the colour of one ghost (arcade motif): Blinky red = error,
-    /// Pinky pink = `.pacnew`, Inky cyan = optdepends, Clyde orange =
-    /// scriptlet warning. No colour → plain text.
-    pub fn ghost(&self, g: Ghost, s: &str) -> String {
-        let color = match g {
-            Ghost::Blinky => Color::Red,
-            Ghost::Pinky => Color::Magenta,
-            Ghost::Inky => Color::Cyan,
-            Ghost::Clyde => Color::Rgb {
-                r: 255,
-                g: 184,
-                b: 82,
-            },
-        };
-        self.paint(s, |t| t.with(color))
+    /// A repo's share of the download, in the plan's rule.
+    pub fn share(&self, s: &str) -> String {
+        self.paint(s, |t| t.with(Color::Cyan))
     }
 
     /// The active bullet separator ("·" with Unicode glyphs, "-" in the ASCII path).
@@ -243,18 +223,6 @@ mod tests {
         assert!(plain().plain());
         assert!(!colored().plain());
         assert!(!Styles::resolve(false, ColorTheme::Dark, false).plain());
-    }
-
-    #[test]
-    fn ghosts_have_their_own_colours() {
-        assert_eq!(plain().ghost(Ghost::Blinky, "G"), "G");
-        let c = colored();
-        let all = [Ghost::Blinky, Ghost::Pinky, Ghost::Inky, Ghost::Clyde].map(|g| c.ghost(g, "G"));
-        assert!(all.iter().all(|s| s.contains(ESC) && s.contains('G')));
-        for (i, a) in all.iter().enumerate() {
-            assert!(all[i + 1..].iter().all(|b| a != b), "{all:?}");
-        }
-        assert!(all[3].contains("255;184;82"), "{:?}", all[3]);
     }
 
     #[test]

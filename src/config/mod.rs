@@ -5,7 +5,7 @@
 
 pub mod schema;
 
-pub use schema::{ColorTheme, Config, ExtraMapping, Layout, MinConfidence, Motif};
+pub use schema::{ColorTheme, Config, ExtraMapping, MinConfidence};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -295,46 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn layout_and_motif_default_to_lands_subtle() {
-        let update = parse_config("").unwrap().config.update;
-        assert_eq!(update.layout(), Layout::Lands);
-        assert_eq!(update.motif(), Motif::Subtle);
-    }
-
-    #[test]
-    fn layout_accepts_each_trial_value() {
-        for (raw, want) in [
-            ("lands", Layout::Lands),
-            ("inline", Layout::Inline),
-            ("inline-grow", Layout::InlineGrow),
-            ("nom", Layout::Nom),
-            ("receipt", Layout::Receipt),
-        ] {
-            let text = format!("[update]\nlayout = \"{raw}\"\n");
-            let loaded = parse_config(&text).unwrap();
-            assert_eq!(loaded.config.update.layout(), want, "{raw}");
-            assert!(loaded.config.validation_warnings().is_empty(), "{raw}");
-        }
-        assert_eq!(Layout::ALL.len(), 5);
-    }
-
-    #[test]
-    fn motif_accepts_arcade() {
-        let loaded = parse_config("[update]\nmotif = \"arcade\"\n").unwrap();
-        assert_eq!(loaded.config.update.motif(), Motif::Arcade);
-        assert_eq!(Motif::ALL.len(), 2);
-    }
-
-    #[test]
-    fn invalid_layout_produces_validation_warning() {
-        let loaded = parse_config("[update]\nlayout = \"sideways\"\n").unwrap();
-        assert_eq!(loaded.config.update.layout(), Layout::Lands);
-        let warnings = loaded.config.validation_warnings();
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("update.layout"));
-    }
-
-    #[test]
     fn ignore_failures_parses_and_never_covers_pacman() {
         use crate::model::SourceId;
         let loaded =
@@ -377,21 +337,20 @@ mod tests {
     }
 
     #[test]
-    fn invalid_motif_produces_validation_warning() {
-        let loaded = parse_config("[update]\nmotif = \"neon\"\n").unwrap();
-        assert_eq!(loaded.config.update.motif(), Motif::Subtle);
-        let warnings = loaded.config.validation_warnings();
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("update.motif"));
-    }
-
-    #[test]
     fn legacy_looks_load_without_warnings() {
         for name in ["plain", "bars", "solid", "color"] {
             let loaded = parse_config(&format!("[general]\nlook = {name:?}")).unwrap();
             assert!(loaded.unknown_keys.is_empty());
             assert!(loaded.config.validation_warnings().is_empty());
         }
+    }
+
+    #[test]
+    fn retired_layouts_load_without_warnings() {
+        let text = "[update]\nlayout = \"nom\"\nmotif = \"arcade\"\n";
+        let loaded = parse_config(text).unwrap();
+        assert!(loaded.unknown_keys.is_empty());
+        assert!(loaded.config.validation_warnings().is_empty());
     }
 
     #[test]

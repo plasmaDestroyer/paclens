@@ -1,35 +1,24 @@
 //! Play a `script` recording of a pacman run through the live view (#81):
 //!
 //! cargo run --example replay -- <typescript> --timing <file> [--log <file>]
-//!     [--layout lands|inline|inline-grow|nom|receipt] [--motif subtle|arcade]
 //!     [--speed F] [--exit N] [--width W]
 
 use std::io::IsTerminal;
 
 use anyhow::{Context, Result, bail};
 use paclens::cli::style::Styles;
-use paclens::config::{ColorTheme, Layout, Motif};
-use paclens::update_view::render::{View, candy_enabled};
+use paclens::config::ColorTheme;
 use paclens::update_view::replay::{Play, log_schedule, parse_recording, play, script_start};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut typescript, mut timing, mut log) = (None, None, None);
-    let (mut layout, mut motif) = (Layout::default(), Motif::Subtle);
     let (mut speed, mut exit, mut width) = (1.0, Some(0), None);
     while let Some(a) = args.next() {
         let mut value = || args.next().with_context(|| format!("{a} needs a value"));
         match a.as_str() {
             "--timing" => timing = Some(value()?),
             "--log" => log = Some(value()?),
-            "--layout" => {
-                let v = value()?;
-                layout = Layout::parse(&v).with_context(|| format!("unknown layout {v}"))?;
-            }
-            "--motif" => {
-                let v = value()?;
-                motif = Motif::parse(&v).with_context(|| format!("unknown motif {v}"))?;
-            }
             "--speed" => {
                 speed = value()?.parse()?;
                 // 0 = no sleeping; a tiny speed would overflow the sleep.
@@ -45,7 +34,7 @@ fn main() -> Result<()> {
     }
     let (Some(typescript), Some(timing)) = (typescript, timing) else {
         bail!(
-            "usage: replay <typescript> --timing <file> [--log <file>] [--layout L] [--motif M] [--speed F] [--exit N] [--width W]"
+            "usage: replay <typescript> --timing <file> [--log <file>] [--speed F] [--exit N] [--width W]"
         );
     };
     let out = std::fs::read(&typescript).with_context(|| typescript.clone())?;
@@ -70,11 +59,6 @@ fn main() -> Result<()> {
         typescript: &out,
         chunks: &chunks,
         log: &log,
-        view: View {
-            layout,
-            motif,
-            candy: std::fs::read_to_string("/etc/pacman.conf").is_ok_and(|c| candy_enabled(&c)),
-        },
         speed,
         exit,
         width: width.unwrap_or(cols),

@@ -639,7 +639,10 @@ fn draw_update(
             };
             lines.push(Line::styled(text, t.title));
         }
-        // No parser for these: the end of their own output.
+        if let Some(lane) = active.filter(|_| !question) {
+            lines = work_lines(t, lane, view.stalled(), content.width.into());
+        }
+        // Then the end of their own output.
         let command = active.map_or("", |l| l.command.as_str());
         let mut rows = output_rows(screen, command);
         if question {
@@ -648,8 +651,18 @@ fn draw_update(
                 rows.pop();
             }
         }
-        let rows = wrap_lines(rows, content.width);
-        let room = usize::from(content.height).saturating_sub(lines.len());
+        let mut room = usize::from(content.height).saturating_sub(lines.len());
+        // The bar and the step are read from these: a glimpse is enough,
+        // F4 has all of it.
+        if !lines.is_empty() && active.is_some() {
+            if active.is_some_and(|l| l.work.pct.is_some()) {
+                rows.pop();
+            }
+            rows.retain(|l| l.width() > 0 && !crate::skin::is_meter(&l.to_string()));
+            room = room.min(5);
+        } else {
+            rows = wrap_lines(rows, content.width);
+        }
         lines.extend(rows.into_iter().rev().take(room).rev());
     }
     if view.waiting.is_some() && d.focus == Focus::Watch {
@@ -669,10 +682,19 @@ fn draw_update(
             lines.push(Line::styled("In parallel", t.title));
             first = false;
         }
-        lines.push(Line::from(vec![
-            Span::styled(format!("{}  ", g.prose(l.name.clone())), t.focus),
-            Span::styled(l.last.clone(), t.dim),
-        ]));
+        let mut row = Line::from(Span::styled(
+            format!("{}  ", g.prose(l.name.clone())),
+            t.focus,
+        ));
+        let mut work = crate::skin::Work::default();
+        work.live(&l.last);
+        if let Some(pct) = work.pct {
+            row.extend(pac_bar(t, pct, false, 16));
+            row.push_span(Span::styled(format!(" {pct:>3}%"), t.primary));
+        } else {
+            row.push_span(Span::styled(l.last.clone(), t.dim));
+        }
+        lines.push(row);
     }
     if view.done.is_some() {
         lines = wrap_lines(lines, content.width);
@@ -782,6 +804,11 @@ fn render_phases(frame: &mut Frame, area: Rect, t: &Theme, d: &super::dashboard:
         frame.render_widget(Span::styled("No pacman step", t.dim), inner);
         return;
     }
+    // pacman is gone: its last hook ended with it.
+    let over = d
+        .lanes
+        .iter()
+        .any(|l| l.pacman && l.result == Some(crate::executor::StepStatus::Succeeded));
     let compact = inner.height < 7;
     let mut lines = Vec::new();
     let mut active = 0;
@@ -795,7 +822,9 @@ fn render_phases(frame: &mut Frame, area: Rect, t: &Theme, d: &super::dashboard:
         } else {
             phase_name(p.kind)
         };
-        let state = if merged && d.run.current() == Some(PhaseKind::Sync) {
+        let state = if over && p.state == PhaseState::Running {
+            PhaseState::Done
+        } else if merged && d.run.current() == Some(PhaseKind::Sync) {
             PhaseState::Running
         } else {
             p.state
@@ -846,20 +875,8 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
     }
     let width = usize::from(content.width);
     let meter = |pct: u8| {
-        let label = format!("{pct:>3}%  ");
-        let n = width.saturating_sub(label.len());
-        let mut spans = vec![Span::styled(label, t.primary)];
-        if t.colored() {
-            spans.extend(ratio_bar(t.focus, t.border, pct.into(), 100, n));
-        } else {
-            let filled = n * usize::from(pct.min(100)) / 100;
-            spans.push(Span::raw(format!(
-                "{}{}",
-                g.bar.repeat(filled),
-                g.rule.repeat(n - filled)
-            )));
-        }
-        Line::from(spans)
+        let still = !run.in_flight.is_empty() && run.in_flight.iter().all(|f| f.stalled);
+        meter(t, pct, still && kind == K::Download, width)
     };
     match kind {
         K::Plan => {
@@ -945,7 +962,7 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
                 };
                 let mut row = vec![Span::styled(format!("{name:room$} "), t.primary)];
                 if width >= 66 && t.colored() && !f.queued {
-                    row.extend(ratio_bar(t.focus, t.border, f.pct.into(), 100, width - 50));
+                    row.extend(pac_bar(t, f.pct, f.stalled, width - 50));
                     row.push(Span::raw("  "));
                 }
                 row.push(Span::styled(info, t.primary));
@@ -1015,6 +1032,68 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
                 lines.push(Line::raw(format!("{name:<14} {pct:>3}%  {detail}")));
             }
         }
+    }
+    lines
+}
+
+/// Pac-Man in this theme's colours, `width` columns.
+fn pac_bar(t: &Theme, pct: u8, still: bool, width: usize) -> Vec<Span<'static>> {
+    use crate::skin::{Mouth, Part, bar};
+    let mouth = if still { Mouth::Wait } else { Mouth::Chew };
+    bar(pct, width, mouth, t.colored())
+        .into_iter()
+        .map(|(part, text)| {
+            let style = match part {
+                Part::Track => t.dim,
+                Part::Pac => t.accent.add_modifier(Modifier::BOLD),
+                Part::Full => t.success,
+            };
+            Span::styled(text, style)
+        })
+        .collect()
+}
+
+/// ` 45%  ────ᗧ ·  ·  •`, the whole width.
+fn meter(t: &Theme, pct: u8, still: bool, width: usize) -> Line<'static> {
+    let label = format!("{pct:>3}%  ");
+    let bar = pac_bar(t, pct, still, width.saturating_sub(label.len()));
+    let mut line = Line::from(Span::styled(label, t.primary));
+    line.extend(bar);
+    line
+}
+
+/// A tool without a view of its own: what it is on, how far, what is done.
+/// Empty until it says something `Work` can read.
+fn work_lines(
+    t: &Theme,
+    lane: &super::dashboard::Lane,
+    still: bool,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let w = &lane.work;
+    let mut lines = Vec::new();
+    if w.item.is_some() || w.step.is_some() {
+        let name = w.item.clone().unwrap_or_else(|| lane.name.clone());
+        let mut head = vec![Span::styled(name, t.title)];
+        if let Some(step) = w.step {
+            head.push(Span::styled(format!("   {step}"), t.focus));
+        }
+        if let Some(n) = w.total.filter(|n| *n > 1) {
+            let at = (w.done.len() + 1).min(n);
+            head.push(Span::styled(format!("   {at} / {n}"), t.dim));
+        }
+        lines.push(Line::from(head));
+    }
+    lines.extend(w.pct.map(|pct| meter(t, pct, still, width)));
+    lines.extend(w.detail.clone().map(|d| Line::styled(d, t.primary)));
+    for name in w.done.iter().rev().take(3) {
+        lines.push(Line::styled(
+            format!("{} {name}", t.glyphs.check),
+            t.success,
+        ));
+    }
+    if !lines.is_empty() {
+        lines.push(Line::default());
     }
     lines
 }
@@ -8491,6 +8570,97 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// paru gets Pac-Man too: what it is on, how far, and a glimpse of its
+    /// output without curl's table. A source beside it gets a small one.
+    #[test]
+    fn a_tool_that_is_not_pacman_shows_its_step_and_bar() {
+        use super::super::dashboard::Lane;
+        for theme in [Theme::dark(), Theme::none()] {
+            let mut app = App::new(scan_with(vec![]), theme, AppOptions::test());
+            app.start_update(40, 126, &app.update_plan());
+            let d = app.dashboard_mut().unwrap();
+            let lane = |id: SourceId| Lane {
+                name: id.to_string(),
+                source_id: id,
+                command: "tool".into(),
+                pacman: false,
+                start: None,
+                result: None,
+                last: String::new(),
+                work: Default::default(),
+            };
+            d.lanes = vec![lane(SourceId::aur()), lane(SourceId::cargo())];
+            let last = "    Building [=====>     ] 30/60: serde".to_string();
+            d.status("0 running\n1 background\n", vec![(1, last)]);
+            app.exec_feed(
+                b"==> Making package: zen 1.13-1 (today)\r\n==> Retrieving sources...\r\n",
+            );
+            app.exec_feed(b"  % Total    % Received % Xferd  Average Speed\r\n");
+            app.exec_feed(
+                b"\r 49 57.21M  49 28.59M   0      0 28.07M      0   00:02   00:01   00:01 28.07M",
+            );
+            let text = render(&app, 130, 44);
+            for want in [
+                "zen 1.13-1   Download",
+                " 49%  ",
+                "28.59M / 57.21M   28.07M/s",
+                "==> Retrieving sources...",
+                "50%",
+            ] {
+                assert!(text.contains(want), "no {want}:\n{text}");
+            }
+            assert!(!text.contains("% Received"), "{text}");
+            let pac = if app.theme.colored() {
+                ['ᗧ', '●']
+            } else {
+                ['C', 'c']
+            };
+            let row = text.lines().find(|l| l.contains(" 49%  ")).unwrap();
+            assert!(row.contains(pac), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_meter_wider_than_the_terminal_still_moves() {
+        let mut app = App::new(scan_with(vec![]), Theme::dark(), AppOptions::test());
+        app.start_update(24, 60, &app.update_plan());
+        let d = app.dashboard_mut().unwrap();
+        d.lanes.truncate(1);
+        d.lanes[0].pacman = false;
+        d.status("0 running\n", vec![]);
+        app.exec_feed(b"==> Making package: zen 1.13-1 (today)\r\n==> Retrieving sources...\r\n");
+        for pct in [1, 2, 49] {
+            let row = format!(
+                "\r {pct:>2} 57.21M  {pct:>2} 28.59M   0      0 28.07M      0   00:02   00:01   00:01 28.07M"
+            );
+            app.exec_feed(row.as_bytes());
+        }
+        let text = render(&app, 80, 24);
+        assert!(text.contains(" 49%  "), "{text}");
+        assert!(!text.contains("00:02"), "{text}");
+    }
+
+    /// pacman is done, so its phases are, while the next tool runs.
+    #[test]
+    fn no_phase_stays_open_after_pacman() {
+        let mut app = pkg_app();
+        app.back_packages();
+        app.start_update(40, 126, &app.update_plan());
+        let d = app.dashboard_mut().unwrap();
+        d.status("0 running\n", vec![]);
+        d.feed(b":: Running post-transaction hooks...\r\n(1/2) Arming ConditionNeedsUpdate...\r\n");
+        let hooks = |app: &App| {
+            let text = render(app, 130, 44);
+            text.lines()
+                .find(|l| l.contains("Post-hooks "))
+                .unwrap()
+                .to_string()
+        };
+        assert!(!hooks(&app).contains("done"), "{}", hooks(&app));
+        app.dashboard_mut().unwrap().status("0 0\n", vec![]);
+        assert!(hooks(&app).contains("done"), "{}", hooks(&app));
     }
 
     /// sudo, pacman and any other tool ask in one place, in one way.

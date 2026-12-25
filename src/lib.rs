@@ -13,5 +13,6 @@ mod model;
 mod planner;
 mod providers;
 mod scanner;
+pub mod skin;
 mod tui;
 pub mod update_view;

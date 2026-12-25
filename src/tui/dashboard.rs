@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use crate::executor::{ExecutionReport, StepStatus, full_auto};
 use crate::model::{ActionPlan, ScanResult};
+use crate::skin::Work;
 use crate::update_view::live::{LogTail, read_log};
 use crate::update_view::{model::Run, screen::Settler};
 
@@ -29,6 +30,8 @@ pub struct Lane {
     pub start: Option<Instant>,
     pub result: Option<StepStatus>,
     pub last: String,
+    /// What it is on, for the tools paclens has no full view of.
+    pub work: Work,
 }
 
 pub struct Dashboard {
@@ -40,6 +43,8 @@ pub struct Dashboard {
     pub run: Run,
     pub pacman: Option<Instant>,
     screen: Settler,
+    /// Everything but pacman's own step, line by line.
+    others: Settler,
     log: LogTail,
     pub offset: usize,
     pub notices: Vec<String>,
@@ -78,6 +83,7 @@ impl Dashboard {
                     pacman: crate::update_view::live::is_pacman_transaction(&s.command),
                     start: None,
                     last: String::new(),
+                    work: Work::default(),
                     result: crate::executor::skip_reason(s, tool)
                         .map(|why| StepStatus::Skipped { reason: why.into() }),
                 })
@@ -89,6 +95,9 @@ impl Dashboard {
             pacman: None,
             log: LogTail::open(PACMAN_LOG.as_ref()),
             screen: Settler::new(cols.max(20)),
+            // Wider than any line: `\r` returns to the start of a line, and a
+            // wrapped one would only ever show its first figure.
+            others: Settler::new(400),
             offset: 0,
             notices: Vec::new(),
             error: Vec::new(),
@@ -143,6 +152,18 @@ impl Dashboard {
         let at = self.pacman.get_or_insert_with(Instant::now).elapsed();
         for line in self.screen.feed(bytes) {
             self.run.apply_line(&line, at);
+        }
+    }
+
+    /// Follow a tool that is not pacman.
+    pub fn follow(&mut self, bytes: &[u8]) {
+        let lines = self.others.feed(bytes);
+        let live = self.others.partial();
+        if let Some(lane) = self.foreground.and_then(|i| self.lanes.get_mut(i))
+            && !lane.pacman
+        {
+            lines.iter().for_each(|l| lane.work.line(l));
+            lane.work.live(&live);
         }
     }
 

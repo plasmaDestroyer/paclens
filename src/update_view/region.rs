@@ -13,13 +13,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::cli::style::Styles;
 
 use super::model::{Outcome, Run};
-use super::render::{Delivered, Frame, View, frame};
-
-/// The cursor is hidden while the view draws: a block blinking under the
-/// region says "type here" when there is nothing to type. Where pacman waits
-/// for an answer, a cursor is drawn in the text instead.
-/// One frame of the receipt's eat-in.
-const EAT_BEAT: Duration = Duration::from_millis(40);
+use super::render::{Delivered, Frame, frame};
 
 const HIDE: &str = "\x1b[?25l";
 const SHOW: &str = "\x1b[?25h";
@@ -288,7 +282,6 @@ impl Painter {
         &mut self,
         out: &mut impl Write,
         run: &Run,
-        view: &View,
         now: Duration,
         idle: Option<&[String]>,
         s: &Styles,
@@ -299,7 +292,7 @@ impl Painter {
         // One column short of the edge: a row filled to the last column
         // sits in the terminal's wrap limbo, and terminals differ there.
         let w = self.cols.saturating_sub(1).max(1);
-        let (f, d) = frame(run, view, self.sent, w, self.rows, now, idle, s);
+        let (f, d) = frame(run, self.sent, w, self.rows, now, idle, s);
         self.sent = d;
         self.region.draw(out, &f, self.rows, self.cols)?;
         // Terminal progress (OSC 9;4): the running phase's share done.
@@ -312,15 +305,7 @@ impl Painter {
 
     /// The end: on exit 0 the region gives way to `lines`; on a failure it
     /// stays, with `lines` under it.
-    /// On success, `frames` play first in the region (the receipt's
-    /// eat-in), a beat each.
-    pub fn close(
-        &mut self,
-        out: &mut impl Write,
-        run: &Run,
-        lines: &[String],
-        frames: &[Vec<String>],
-    ) -> io::Result<()> {
+    pub fn close(&mut self, out: &mut impl Write, run: &Run, lines: &[String]) -> io::Result<()> {
         let failed = matches!(run.outcome(), Outcome::Failed(_));
         if !self.live {
             if !self.shown.is_empty() {
@@ -335,14 +320,6 @@ impl Painter {
             self.region.leave(out, lines)?;
             write!(out, "\x1b]9;4;2;100\x07")?;
         } else {
-            for f in frames {
-                let f = Frame {
-                    region: f.clone(),
-                    ..Frame::default()
-                };
-                self.region.draw(out, &f, self.rows, self.cols)?;
-                std::thread::sleep(EAT_BEAT);
-            }
             self.region.close(out, lines)?;
             write!(out, "\x1b]9;4;0;0\x07")?;
         }
@@ -501,24 +478,19 @@ mod tests {
     #[test]
     fn plain_painter_appends_and_shows_the_prompt_once() {
         let run = Run::new("pacman -S foo", Default::default(), Default::default());
-        let view = View {
-            layout: crate::config::Layout::Inline,
-            motif: crate::config::Motif::Subtle,
-            candy: false,
-        };
         let s = Styles::resolve(true, crate::config::ColorTheme::Dark, false);
         let mut p = Painter::new(false, 24, 80);
         let mut out = Vec::new();
         p.line(&mut out, "resolving dependencies...").unwrap();
         let idle = vec![":: Proceed with installation? [Y/n]".to_string()];
         for _ in 0..3 {
-            p.tick(&mut out, &run, &view, Duration::ZERO, Some(&idle), &s)
+            p.tick(&mut out, &run, Duration::ZERO, Some(&idle), &s)
                 .unwrap();
             p.prompt(&mut out, &idle[0], true).unwrap();
         }
         p.line(&mut out, ":: Proceed with installation? [Y/n] y")
             .unwrap();
-        p.close(&mut out, &run, &["end".to_string()], &[]).unwrap();
+        p.close(&mut out, &run, &["end".to_string()]).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "resolving dependencies...\n:: Proceed with installation? [Y/n] y\nend\n"

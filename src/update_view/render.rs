@@ -6,21 +6,14 @@ use std::time::Duration;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::cli::style::{Ghost, Styles};
-use crate::config::{Layout, Motif};
+use crate::cli::style::Styles;
+use crate::skin::{self, Mouth, Part};
 
-use super::medians::Median;
-use super::model::{BEAT, Hook, Note, NoteKind, Outcome, Phase, PhaseKind, PhaseState, Run};
+use super::model::{Note, NoteKind, Outcome, Phase, PhaseKind, PhaseState, Run};
 use super::screen_line::{ScreenEvent, classify_screen, is_prompt};
 
 #[path = "lands.rs"]
 mod lands;
-
-pub struct View {
-    pub layout: Layout,
-    pub motif: Motif,
-    pub candy: bool,
-}
 
 /// `above` = lines to print permanently over the region; `region` = the
 /// live lines, redrawn each frame; `cursor` = pacman waits for an answer, so
@@ -38,7 +31,6 @@ pub struct Frame {
 pub struct Delivered {
     pub lines: usize,
     pub unknown: usize,
-    pub phases: usize,
 }
 
 /// How one segment is painted, once it has been fitted to the width.
@@ -48,10 +40,10 @@ enum Paint {
     Dim,
     Bold,
     Ok,
-    Bad,
     /// Bold yellow: the running mark, the Pac-Man head.
     Warn,
-    Ghost(Ghost),
+    /// A repo's part of the download.
+    Share,
 }
 
 type Seg = (Paint, String);
@@ -69,9 +61,8 @@ fn paint(p: Paint, t: &str, s: &Styles) -> String {
         Paint::Dim => s.dim(t),
         Paint::Bold => s.title(t),
         Paint::Ok => s.success(t),
-        Paint::Bad => s.error(t),
         Paint::Warn => s.warn(t),
-        Paint::Ghost(g) => s.ghost(g, t),
+        Paint::Share => s.share(t),
     }
 }
 
@@ -157,37 +148,13 @@ fn name(k: PhaseKind) -> &'static str {
     }
 }
 
-fn count(p: &Phase) -> String {
-    match (p.state, p.total) {
-        (PhaseState::Pending, _) => String::new(),
-        // No total: which steps run depends on pacman's build and config
-        // (keyring, CheckSpace), so the count is the step it is on.
-        (PhaseState::Running, _) if p.kind == PhaseKind::Checks => format!("step {}", p.done),
-        (PhaseState::Running, None) if p.done == 0 => String::new(),
-        (PhaseState::Running, Some(t)) => format!("{}/{t}", p.done),
-        _ => p.done.to_string(),
-    }
-}
-
 fn took(started: Option<Duration>, ended: Option<Duration>, now: Duration) -> Option<Duration> {
     Some(ended.unwrap_or(now).saturating_sub(started?))
-}
-
-fn phase(run: &Run, k: PhaseKind) -> Option<&Phase> {
-    run.phases.iter().find(|p| p.kind == k)
 }
 
 fn all_notes(run: &Run) -> impl Iterator<Item = &Note> {
     let hooks = run.pre_hooks.iter().chain(&run.post_hooks);
     run.notes.iter().chain(hooks.flat_map(|h| &h.notes))
-}
-
-fn download_size(run: &Run, s: &Styles) -> String {
-    run.totals
-        .iter()
-        .find(|t| t.0 == "Total Download Size")
-        .map(|t| format!(" {} {}", s.bullet(), t.1))
-        .unwrap_or_default()
 }
 
 /// Time since pacman's first phase began: the password prompt before it
@@ -200,104 +167,6 @@ fn elapsed(run: &Run, now: Duration) -> Duration {
     run.ended.unwrap_or(now).saturating_sub(t0)
 }
 
-/// `pacman -Syu · packages · 2m00s`, plus one ghost per kind of note that
-/// wants the user (arcade).
-fn header(run: &Run, view: &View, now: Duration, s: &Styles) -> Vec<Seg> {
-    let b = s.bullet();
-    let mut segs = vec![
-        seg(Paint::Bold, run.command.clone()),
-        seg(Paint::Dim, format!(" {b} {}", duration(elapsed(run, now)))),
-    ];
-    if view.motif == Motif::Arcade {
-        let ghosts = [
-            (Ghost::Blinky, NoteKind::Error { recovered: false }),
-            (Ghost::Pinky, NoteKind::Pacnew),
-            (Ghost::Inky, NoteKind::Optdepends),
-            (Ghost::Clyde, NoteKind::Warning),
-        ];
-        for (ghost, kind) in ghosts {
-            if all_notes(run).any(|n| n.kind == kind) {
-                segs.push(seg(Paint::Ghost(ghost), format!(" {}", g(s, "ᗣ", "G"))));
-            }
-        }
-    }
-    segs
-}
-
-/// What the running plan does while it has no count: `resolving`, or
-/// `waiting [Y/n]` while pacman's question is on screen unanswered.
-fn plan_state(asking: Option<&str>) -> Option<String> {
-    match asking {
-        Some(q) => Some(format!("waiting {q}")),
-        // The table pacman prints is its answer, not progress: still one word.
-        None => Some("resolving".to_string()),
-    }
-}
-
-/// `asking`: pacman's unanswered answer choices, if any (see [`plan_state`]).
-fn phase_row(p: &Phase, asking: Option<&str>, now: Duration, s: &Styles) -> Vec<Seg> {
-    let state = (p.kind == PhaseKind::Plan && p.state == PhaseState::Running)
-        .then(|| plan_state(asking))
-        .flatten();
-    let waits = state.is_some() && asking.is_some();
-    let (mark_paint, mark) = match p.state {
-        // Nothing runs while pacman waits for the answer: no spinner.
-        // `?`: pacman's question sits unanswered.
-        PhaseState::Running if waits => (Paint::Warn, "?"),
-        PhaseState::Done => (Paint::Ok, s.check()),
-        // The running mark in its phase's colour, turning while paclens
-        // watches: it says alive, never how far.
-        PhaseState::Running => (kind_paint(p.kind), spinner(now, s)),
-        PhaseState::Pending => (Paint::Dim, g(s, "·", ".")),
-    };
-    let time = took(p.started, p.ended, now)
-        .map(duration)
-        .unwrap_or_default();
-    let n = count(p);
-    let noun = match (p.kind, n.is_empty()) {
-        (_, true) => "",
-        (PhaseKind::Checks, _) if p.state == PhaseState::Running => "",
-        (PhaseKind::Checks, _) => "steps",
-        (PhaseKind::Sync, _) if p.state == PhaseState::Running => "done",
-        (PhaseKind::Sync, _) => "dbs",
-        (PhaseKind::PreHooks | PhaseKind::PostHooks, _) => "hooks",
-        _ => "pkgs",
-    };
-    // The running phase stands out; finished ones step back — but a phase
-    // that just finished stays lit for a beat, and a count that just rose
-    // lights green: each real step lands.
-    let fresh = |t: Option<Duration>| t.is_some_and(|t| now.saturating_sub(t) < BEAT);
-    let text_paint = match p.state {
-        PhaseState::Done if fresh(p.ended) => Paint::Ok,
-        PhaseState::Running => Paint::Bold,
-        PhaseState::Done | PhaseState::Pending => Paint::Dim,
-    };
-    let count_paint = if p.state == PhaseState::Running && fresh(p.bumped) {
-        Paint::Ok
-    } else {
-        text_paint
-    };
-    let rest = format!(" {noun:<5}  {time}");
-    let mut row = vec![
-        seg(mark_paint, mark),
-        seg(text_paint, format!(" {:<10} ", name(p.kind))),
-    ];
-    match state {
-        Some(word) => {
-            let word = format!("{} {word}", s.bullet());
-            row.push(seg(
-                text_paint,
-                format!("{word:<13}  {time}").trim_end().to_string(),
-            ));
-        }
-        None => {
-            row.push(seg(count_paint, format!("{n:>7}")));
-            row.push(seg(text_paint, rest.trim_end().to_string()));
-        }
-    }
-    row
-}
-
 /// A braille spinner turning ten steps a second; `>` without colour.
 fn spinner(now: Duration, s: &Styles) -> &'static str {
     const STEPS: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -305,201 +174,6 @@ fn spinner(now: Duration, s: &Styles) -> &'static str {
         return ">";
     }
     STEPS[(now.as_millis() / 100 % 10) as usize]
-}
-
-/// A phase's colour: download cyan, packages green, hooks magenta, the
-/// rest amber.
-fn kind_paint(k: PhaseKind) -> Paint {
-    match k {
-        PhaseKind::Download => Paint::Ghost(Ghost::Inky),
-        PhaseKind::Packages => Paint::Ok,
-        PhaseKind::PreHooks | PhaseKind::PostHooks => Paint::Ghost(Ghost::Pinky),
-        _ => Paint::Warn,
-    }
-}
-
-/// Done phases folded into one row: `✓ sync 5 · plan 38 · download 38  1m17s`.
-fn done_summary(run: &Run, now: Duration, s: &Styles) -> Option<Vec<Seg>> {
-    let done: Vec<&Phase> = run
-        .phases
-        .iter()
-        .filter(|p| p.state == PhaseState::Done)
-        .collect();
-    if done.is_empty() {
-        return None;
-    }
-    let list: Vec<String> = done
-        .iter()
-        .map(|p| format!("{} {}", name(p.kind), p.done))
-        .collect();
-    let total: Duration = done
-        .iter()
-        .filter_map(|p| took(p.started, p.ended, now))
-        .sum();
-    let sep = format!(" {} ", s.bullet());
-    Some(vec![
-        seg(Paint::Ok, s.check()),
-        seg(
-            Paint::Dim,
-            format!(" {}  {}", list.join(&sep), duration(total)),
-        ),
-    ])
-}
-
-/// `12s · usually 23s`: the time so far, and the median of past runs.
-fn hook_time(h: &Hook, now: Duration, s: &Styles) -> String {
-    let t = took(h.started, h.ended, now)
-        .map(duration)
-        .unwrap_or_default();
-    match h.median {
-        // Only while it runs: once done, its own time says it all.
-        Some(Median { secs, .. }) if h.ended.is_none() => format!(
-            "{t} {} usually {}",
-            s.bullet(),
-            duration(Duration::from_secs(secs))
-        ),
-        _ => t,
-    }
-}
-
-/// What the running phase is on now: a package, a hook, the download.
-fn item(run: &Run, now: Duration, s: &Styles) -> Option<Vec<Seg>> {
-    let k = run.current()?;
-    let ph = phase(run, k)?;
-    let total = ph.total.map_or_else(|| "?".to_string(), |t| t.to_string());
-    match k {
-        PhaseKind::Packages => {
-            // The model keeps packages in plan order; the one on screen now
-            // is the last `(i/n) verb name` line pacman settled.
-            let (verb, pname) =
-                run.lines
-                    .iter()
-                    .rev()
-                    .find_map(|l| match classify_screen(l, false) {
-                        ScreenEvent::Package { verb, name, .. } => Some((verb, name)),
-                        _ => None,
-                    })?;
-            let p = run.packages.iter().find(|p| p.name == pname)?;
-            let mut segs = vec![seg(
-                Paint::Plain,
-                format!("({}/{total}) {verb} {pname}", ph.done),
-            )];
-            if let (Some(old), Some(new)) = (&p.old, &p.new) {
-                segs.push(seg(Paint::Dim, format!("  {old} {} {new}", s.arrow())));
-            }
-            Some(segs)
-        }
-        PhaseKind::PreHooks | PhaseKind::PostHooks => {
-            let list = if k == PhaseKind::PreHooks {
-                &run.pre_hooks
-            } else {
-                &run.post_hooks
-            };
-            let (i, h) = list
-                .iter()
-                .enumerate()
-                .rfind(|(_, h)| h.started.is_some())?;
-            let desc = h.desc.as_deref().or(h.file.as_deref()).unwrap_or_default();
-            Some(vec![
-                seg(Paint::Plain, format!("({}/{total}) {desc}", i + 1)),
-                seg(Paint::Dim, format!("  {}", hook_time(h, now, s))),
-            ])
-        }
-        PhaseKind::Download => {
-            let mut segs = vec![seg(
-                Paint::Plain,
-                format!("{}/{total}{}", ph.done, download_size(run, s)),
-            )];
-            if let Some(d) = &ph.detail {
-                segs.push(seg(Paint::Dim, format!("  {d}")));
-            }
-            Some(segs)
-        }
-        PhaseKind::Sync => Some(vec![seg(Paint::Plain, run.dbs.last()?.clone())]),
-        PhaseKind::Checks => Some(vec![seg(Paint::Plain, ph.detail.clone()?)]),
-        _ => None,
-    }
-}
-
-/// Arcade's package lane under the tree, once packages are known; the
-/// measured bar itself sits on the running phase's row.
-fn arcade_lane(run: &Run, view: &View, w: usize, s: &Styles) -> Option<String> {
-    (view.motif == Motif::Arcade && !run.packages.is_empty()).then(|| lane(run, w, s))
-}
-
-/// One `·` per real package, `ᗧ` at the done count, a pellet `●` at the end
-/// when a reboot is due. Scaled down only when it would not fit.
-fn lane(run: &Run, w: usize, s: &Styles) -> String {
-    let n = run.packages.len();
-    let done = run.packages.iter().filter(|p| p.done).count().min(n);
-    let room = w.saturating_sub(3).max(1);
-    let (cells, eaten) = if n > room {
-        (room, done * room / n)
-    } else {
-        (n, done)
-    };
-    let mut segs = vec![
-        seg(Paint::Plain, " ".repeat(eaten)),
-        seg(Paint::Warn, g(s, "ᗧ", "C")),
-        seg(Paint::Dim, g(s, "·", ".").repeat(cells - eaten)),
-    ];
-    if all_notes(run).any(|n| n.kind == NoteKind::Reboot) {
-        segs.push(seg(Paint::Bold, format!(" {}", g(s, "●", "o"))));
-    }
-    line(&segs, w, s)
-}
-
-/// Width of a phase row's label: mark, name, count, noun, time.
-const PHASE_W: usize = 35;
-/// `1048.1/1223.3 MiB`, `10.12 MiB/s`, `00:02:51`.
-const SIZE_W: usize = 17;
-const RATE_W: usize = 11;
-const ETA_W: usize = 8;
-
-/// Columns the running phase row and its download rows share, so every bar
-/// starts and ends in the same place: `left` columns of label, `[` + `cells`
-/// + `] `, the percent, then the numbers that fit.
-struct Gauge {
-    left: usize,
-    cells: usize,
-    size: bool,
-    rate: bool,
-}
-
-fn gauge(run: &Run, w: usize) -> Gauge {
-    // One set of columns for the whole run, so no phase moves the bars:
-    // `  ├─ ` + the longest planned name + a space, unless the phase label
-    // is wider; a third of the screen at most.
-    let name_w = run
-        .packages
-        .iter()
-        .map(|p| p.name.width())
-        .max()
-        .unwrap_or(0)
-        .min(w / 3);
-    let mut g = Gauge {
-        left: PHASE_W.max(5 + name_w + 1),
-        cells: 0,
-        size: true,
-        rate: true,
-    };
-    // Numbers give way before the bar gets short: the rate first, then sizes.
-    loop {
-        g.cells = w.saturating_sub(g.left + numbers_w(&g) + 3 + 5 + 1);
-        if g.cells >= 24 || !(g.size || g.rate) {
-            return g;
-        }
-        if g.rate {
-            g.rate = false;
-        } else {
-            g.size = false;
-        }
-    }
-}
-
-/// Columns the numbers before a bar take, gaps included.
-fn numbers_w(g: &Gauge) -> usize {
-    (if g.size { SIZE_W + 2 } else { 0 }) + if g.rate { RATE_W + 2 + ETA_W + 2 } else { 0 }
 }
 
 /// `"53.7 MiB"` or `"939 KiB/s"` in bytes.
@@ -549,99 +223,6 @@ fn rate(t: &str) -> String {
     )
 }
 
-/// `  53.7/155.5 MiB  2.86 MiB/s  00:29  [----C o  o ]  42%`, pacman's
-/// own order: the numbers by the name, the bar after them. Columns the
-/// gauge has no room for are left out whole. `approx`: the percent is an
-/// estimate (`~42%`).
-fn gauge_tail(
-    g: &Gauge,
-    pct: u8,
-    approx: bool,
-    heavy: bool,
-    from: Option<u8>,
-    numbers: Option<(String, String, String)>,
-    s: &Styles,
-) -> Vec<Seg> {
-    let (size, rate, eta) = numbers.unwrap_or_default();
-    // A second or two without bytes is ordinary jitter: shown dim, the
-    // mouth shut. Three is a stall: amber, and the ghost comes.
-    let stall = [&size, &rate]
-        .iter()
-        .find(|t| t.starts_with("stalled"))
-        .map(|t| {
-            let n = t.trim_start_matches("stalled").trim().trim_end_matches('s');
-            if n.is_empty() {
-                0
-            } else {
-                n.parse::<u64>().unwrap_or(u64::MAX)
-            }
-        });
-    let stall_paint = if stall.is_some_and(|n| n >= 3) {
-        Paint::Warn
-    } else {
-        Paint::Dim
-    };
-    // Live figures read plain.
-    let mut segs = Vec::new();
-    if g.size {
-        let p = if size.starts_with("stalled") {
-            stall_paint
-        } else {
-            Paint::Plain
-        };
-        // A stall reads from the cell's left, so its count grows rightward.
-        segs.push(seg(
-            p,
-            if size.starts_with("stalled") {
-                format!("{size:<SIZE_W$}")
-            } else {
-                format!("{size:>SIZE_W$}")
-            },
-        ));
-        segs.push(seg(Paint::Plain, "  "));
-    }
-    if g.rate {
-        let p = if rate.starts_with("stalled") {
-            stall_paint
-        } else {
-            Paint::Plain
-        };
-        segs.push(seg(
-            p,
-            if rate.starts_with("stalled") {
-                format!("{rate:<RATE_W$}")
-            } else {
-                format!("{rate:>RATE_W$}")
-            },
-        ));
-        segs.push(seg(Paint::Plain, format!("  {eta:>ETA_W$}  ")));
-    }
-    if g.cells >= 6 {
-        let mouth = match stall {
-            // A file row at 100%: all its bytes came. Full, green.
-            _ if pct >= 100 && !heavy && !approx => Mouth::Done,
-            Some(n) if n >= 3 => Mouth::Haunt,
-            Some(_) => Mouth::Wait,
-            None => Mouth::Chew,
-        };
-        segs.push(seg(
-            Paint::Plain,
-            // The phase's own bar leads its files' bars: a heavier track.
-            format!("{} ", {
-                let t = comet(pct, g.cells, mouth, from, s);
-                if heavy { t.replace('─', "━") } else { t }
-            }),
-        ));
-    }
-    let p = if approx {
-        format!("~{pct}%")
-    } else {
-        format!("{pct}%")
-    };
-    segs.push(seg(Paint::Plain, format!("{p:>4}")));
-    segs
-}
-
 /// pacman's `363.0 MiB 5.12 MiB/s 00:02:51` split into its three parts.
 fn split_detail(d: &str) -> (String, String, String) {
     let t: Vec<&str> = d.split_whitespace().collect();
@@ -651,608 +232,6 @@ fn split_detail(d: &str) -> (String, String, String) {
         two(2),
         t.get(4).copied().unwrap_or_default().to_string(),
     )
-}
-
-/// The running phase's own row: its label, then — when there is a measure —
-/// the bar, in the same columns as its children's.
-fn running_row(run: &Run, p: &Phase, g: &Gauge, now: Duration, s: &Styles) -> Vec<Seg> {
-    // Sync counts the dbs done; how many there are is not on screen until
-    // each starts (pacman prints a name as its transfer begins), so no total.
-    let synced;
-    let p = if p.kind == PhaseKind::Sync {
-        let mut q = p.clone();
-        q.done = dbs_done(run);
-        synced = q;
-        &synced
-    } else {
-        p
-    };
-    let mut row = phase_row(p, run.asking.as_deref(), now, s);
-    let pct = match p.kind {
-        // Resolving has no measure; waiting for the answer, nothing runs.
-        PhaseKind::Plan => None,
-        // Each check fills its own bar in a blink; its name says more.
-        PhaseKind::Checks => None,
-        // The count says how many hooks are done; the one bar is the
-        // running hook's own, under it.
-        PhaseKind::PreHooks | PhaseKind::PostHooks => None,
-        _ => run.progress(now),
-    };
-    if p.kind == PhaseKind::Checks {
-        row.extend(check_now(run, p, g, &row, s));
-        return row;
-    }
-    let Some(pct) = pct else {
-        if let Some(d) = &p.detail {
-            row.push(seg(Paint::Dim, format!("  {d}")));
-        }
-        return row;
-    };
-    let used: usize = row.iter().map(|(_, t)| t.width()).sum();
-    row.push(seg(Paint::Plain, " ".repeat(g.left.saturating_sub(used))));
-    let numbers = (p.kind == PhaseKind::Download).then(|| {
-        let (got, r, eta) = split_detail(p.detail.as_deref().unwrap_or_default());
-        let total = run
-            .totals
-            .iter()
-            .find(|t| t.0 == "Total Download Size")
-            .map(|t| t.1.as_str());
-        // At 100% pacman's last figure is the time taken, not time left.
-        let eta = if p.pct.unwrap_or(0) >= 100 {
-            String::new()
-        } else {
-            known_eta(&r, eta)
-        };
-        (size_pair(&got, total), rate(&r), eta)
-    });
-    // Packages: how fast they go, counted here — done over time so far.
-    let numbers = numbers.or_else(|| {
-        let t = took(p.started, p.ended, now)?.as_secs_f64();
-        let r = p.done as f64 / t;
-        // Shown once there is enough to divide: early on it swings.
-        (p.kind == PhaseKind::Packages && t >= 3.0 && p.done >= 10 && r >= 0.1)
-            .then(|| (String::new(), format!("{r:.1} pkgs/s"), String::new()))
-    });
-    row.extend(gauge_tail(g, pct, false, true, None, numbers, s));
-    row
-}
-
-/// The children of the running phase: what pacman is doing right now, one
-/// row each — files downloading, the packages being upgraded, the hook that
-/// runs and its last lines of output.
-fn children(
-    run: &Run,
-    ga: &Gauge,
-    w: usize,
-    room: usize,
-    now: Duration,
-    s: &Styles,
-) -> Vec<Vec<Seg>> {
-    let Some(k) = run.current() else {
-        return Vec::new();
-    };
-    let mut rows: Vec<Vec<Seg>> = match k {
-        PhaseKind::Download => {
-            // The name column ends where the phase label does, so the bars
-            // line up with the phase's own.
-            let name_w = ga.left.saturating_sub(5 + 1);
-            let mut rows: Vec<Vec<Seg>> = run
-                .in_flight
-                .iter()
-                .filter(|f| !f.queued)
-                .map(|f| {
-                    let name = format!("{:<name_w$} ", cut_plain(&f.name, name_w));
-                    let (got, r, eta) = f.parts();
-                    let total = run
-                        .packages
-                        .iter()
-                        .find(|p| p.name == f.name)
-                        .and_then(|p| p.download.as_deref());
-                    // Stalled: the last bytes pacman drew, and for how long
-                    // no new ones came.
-                    let stall = f.stalled.then(|| {
-                        let t = f
-                            .stalled_since
-                            .map(|t| now.saturating_sub(t))
-                            .unwrap_or_default();
-                        // Under a second it is not yet a figure to show.
-                        if t.as_secs() == 0 {
-                            "stalled".to_string()
-                        } else {
-                            format!("stalled {}", duration(t))
-                        }
-                    });
-                    let (r, eta) = match &stall {
-                        Some(st) => (st.clone(), String::new()),
-                        None => (rate(&r), eta),
-                    };
-                    // No rate column: the size column says it instead.
-                    // Finished: all of it came, so it reads full.
-                    let size = match stall {
-                        Some(st) if !ga.rate => st,
-                        _ if f.done_at.is_some() && total.is_some() => {
-                            size_pair(total.unwrap_or_default(), total)
-                        }
-                        _ => size_pair(&got, total),
-                    };
-                    // Just finished: the name lights green for its beat.
-                    let done = f.done_at.is_some();
-                    let mut row = vec![seg(if done { Paint::Ok } else { Paint::Plain }, name)];
-                    row.extend(gauge_tail(
-                        ga,
-                        f.pct,
-                        false,
-                        false,
-                        f.tail_from().filter(|_| !done),
-                        Some((size, r, eta)),
-                        s,
-                    ));
-                    row
-                })
-                .collect();
-            // The queue on one line: names until the width runs out.
-            let queued: Vec<&str> = run
-                .in_flight
-                .iter()
-                .filter(|f| f.queued)
-                .map(|f| f.name.as_str())
-                .collect();
-            // Done files are counted on the phase row (`7/79`); the one grey
-            // row here is the queue, and it says so.
-            // Every file not done and not moving waits, listed by pacman or
-            // not yet: the count is the plan's, the names the ones on screen.
-            // Until pacman prints its own Total row, the total is the plan's,
-            // and cached packages never wait: count only names on screen.
-            // pacman skips that row when a single file downloads.
-            let waits = phase(run, k).map_or(0, |p| {
-                if p.pct.is_none() {
-                    return queued.len();
-                }
-                let active = run
-                    .in_flight
-                    .iter()
-                    .filter(|f| !f.queued && f.done_at.is_none())
-                    .count();
-                p.total.unwrap_or(0).saturating_sub(p.done + active)
-            });
-            // Never more names than wait: done, moving and queued add up
-            // to the total on every frame.
-            let listed = &queued[..queued.len().min(waits)];
-            if waits > 0 {
-                rows.push(vec![seg(
-                    Paint::Dim,
-                    queued_row(listed, waits, w.saturating_sub(5), s),
-                )]);
-            }
-            rows
-        }
-        PhaseKind::Packages => {
-            // The last `(i/n) verb name` lines that fit: done ones dim, the
-            // current one bold. Columns fixed for the whole phase from the
-            // plan, so the arrows never move; the verb only when it is not
-            // the usual `upgrading`.
-            // Settled lines are the packages done; the live row (when
-            // pacman is still on one) is the current one, with its percent.
-            let live = run.live_package.as_ref();
-            let cap = room.clamp(1, 8);
-            let mut recent: Vec<(String, String, Option<u8>)> = run
-                .lines
-                .iter()
-                .rev()
-                .filter_map(|l| match classify_screen(l, false) {
-                    ScreenEvent::Package { verb, name, .. } => Some((verb, name, None)),
-                    _ => None,
-                })
-                .filter(|(_, n, _)| live.is_none_or(|(_, l, _)| l != n))
-                .take(cap - usize::from(live.is_some() && cap > 1))
-                .collect();
-            recent.reverse();
-            if let Some((v, n, p)) = live {
-                recent.push((v.clone(), n.clone(), Some(*p)));
-            }
-            recent.reverse();
-            let n = recent.len();
-            let verb_of = |v: &str| {
-                if v == "upgrading" {
-                    String::new()
-                } else {
-                    format!("{v} ")
-                }
-            };
-            let verb_w = recent
-                .iter()
-                .map(|(v, _, _)| verb_of(v).width())
-                .max()
-                .unwrap_or(0);
-            let name_w = run
-                .packages
-                .iter()
-                .map(|p| p.name.width())
-                .max()
-                .unwrap_or(0)
-                .min(w / 3);
-            // As wide as the longest old version, while the row keeps room
-            // for the new one beside it; past that, cut where versions agree.
-            let longest = |f: fn(&Pkg) -> Option<&str>| {
-                run.packages
-                    .iter()
-                    .filter_map(f)
-                    .map(UnicodeWidthStr::width)
-                    .max()
-                    .unwrap_or(0)
-            };
-            // With bars on, the row ends before the bar column, so the
-            // running package's bar starts where every other bar does.
-            let lim = if ga.cells >= 6 {
-                ga.left + numbers_w(ga)
-            } else {
-                w
-            };
-            let room =
-                lim.saturating_sub(7 + verb_w + name_w + 2 + 3 + longest(|p| p.new.as_deref()) + 4);
-            let old_w = longest(|p| p.old.as_deref()).min(room.max(16));
-            recent
-                .into_iter()
-                .rev()
-                .enumerate()
-                .map(|(i, (verb, name, pct))| {
-                    // Bold is the package pacman is on now, by its own
-                    // percent; a settled last row stays dim.
-                    let current = i + 1 == n && pct.is_some();
-                    // The newest one pacman finished lights green: each
-                    // package lands, then steps back as the next lands.
-                    let newest = pct.is_none() && i + 1 + usize::from(live.is_some()) == n;
-                    // Each row says its state: done `✓`, the live one `▸`.
-                    let mark = if pct.is_some() {
-                        seg(Paint::Ok, format!("{} ", g(s, "▸", ">")))
-                    } else {
-                        seg(Paint::Ok, format!("{} ", s.check()))
-                    };
-                    let mut row = vec![
-                        mark,
-                        seg(Paint::Dim, format!("{:<verb_w$}", verb_of(&verb))),
-                        seg(
-                            if current {
-                                Paint::Bold
-                            } else if newest {
-                                Paint::Ok
-                            } else {
-                                Paint::Dim
-                            },
-                            format!("{:<name_w$}  ", cut_plain(&name, name_w)),
-                        ),
-                    ];
-                    let pkg = run.packages.iter().find(|p| p.name == name);
-                    if let Some((Some(old), Some(new))) = pkg.map(|p| (&p.old, &p.new)) {
-                        let old = cut_version(old, Some(new), old_w);
-                        row.push(seg(
-                            Paint::Plain,
-                            " ".repeat(old_w.saturating_sub(old.width())),
-                        ));
-                        if current {
-                            let (o, n) = version_diff(&old, new);
-                            row.extend(o);
-                            row.push(seg(Paint::Dim, format!(" {} ", s.arrow())));
-                            row.extend(n);
-                        } else if newest {
-                            // Its new version lands green with it.
-                            row.push(seg(Paint::Dim, format!("{old} {} ", s.arrow())));
-                            row.push(seg(Paint::Ok, new.clone()));
-                        } else {
-                            row.push(seg(Paint::Dim, format!("{old} {} {new}", s.arrow())));
-                        }
-                    }
-                    // pacman's own percent for the one it is on, in the run's
-                    // percent column, under the phase's own.
-                    if let Some(p) = pct {
-                        // Where it is in the whole: pacman's own `(i/n)`.
-                        if let Some(at) = run.live_at.map(position) {
-                            row.push(seg(Paint::Dim, at));
-                        }
-                        let mut used: usize = 5 + row.iter().map(|(_, t)| t.width()).sum::<usize>();
-                        // Narrow: the live row gives up its old version so
-                        // its bar still starts in the bar column.
-                        let at = ga.left + numbers_w(ga);
-                        // A shorter bar first; the old version goes only when
-                        // even that would not fit.
-                        if ga.cells >= 6
-                            && (at + ga.cells).saturating_sub(used + 2) < 8
-                            && let Some(new) = pkg.and_then(|p| p.new.as_deref())
-                        {
-                            // The name's padding goes, then the old version is
-                            // cut where it agrees with the new: both sides of
-                            // the change stay in view.
-                            row.truncate(3);
-                            row[2].1 = format!("{}  ", row[2].1.trim_end());
-                            let pos = run.live_at.map(position).unwrap_or_default();
-                            let arrow = format!(" {} ", s.arrow());
-                            let fixed = 5
-                                + row.iter().map(|(_, t)| t.width()).sum::<usize>()
-                                + arrow.width()
-                                + new.width()
-                                + pos.width();
-                            let room = (at + ga.cells).saturating_sub(8 + 2 + fixed);
-                            match pkg.and_then(|p| p.old.as_deref()) {
-                                Some(old) if room >= 6 => {
-                                    row.push(seg(Paint::Dim, cut_version(old, Some(new), room)));
-                                    row.push(seg(Paint::Dim, arrow));
-                                }
-                                _ => row.push(seg(Paint::Dim, format!("{} ", s.arrow()))),
-                            }
-                            row.push(seg(Paint::Ok, new.to_string()));
-                            if !pos.is_empty() {
-                                row.push(seg(Paint::Dim, pos));
-                            }
-                            used = 5 + row.iter().map(|(_, t)| t.width()).sum::<usize>();
-                        }
-                        // Its own bar in the run's bar column, when the row
-                        // leaves it free: pacman's percent for this package.
-                        // Still too long: a shorter bar, its right end on
-                        // the column's, rather than none.
-                        let col = ga.left + numbers_w(ga);
-                        let at = col.max(used + 2);
-                        let cells = (col + ga.cells).saturating_sub(at);
-                        if ga.cells >= 6 && cells >= 8 {
-                            row.push(seg(Paint::Plain, " ".repeat(at - used)));
-                            row.push(seg(Paint::Plain, track(p, cells, Mouth::Chew, s)));
-                            row.push(seg(Paint::Plain, format!(" {:>4}", format!("{p}%"))));
-                            return row;
-                        }
-                        let end = ga.left
-                            + numbers_w(ga)
-                            + if ga.cells >= 6 { ga.cells + 3 } else { 0 }
-                            + 4;
-                        let gap = end.saturating_sub(used + 4).max(2);
-                        row.push(seg(
-                            Paint::Dim,
-                            format!("{}{:>4}", " ".repeat(gap), format!("{p}%")),
-                        ));
-                    }
-                    row
-                })
-                .collect()
-        }
-        PhaseKind::PreHooks | PhaseKind::PostHooks => {
-            let list = if k == PhaseKind::PreHooks {
-                &run.pre_hooks
-            } else {
-                &run.post_hooks
-            };
-            // The one before (done, dim) and the one running (bold), each
-            // whole. Under the running one, when it usually takes a while,
-            // its time so far against the median of past runs: a bar in
-            // the run's columns, marked as the estimate it is (`~`).
-            let started: Vec<&Hook> = list.iter().filter(|h| h.started.is_some()).collect();
-            let mut from = started.len().saturating_sub(2);
-            // A hook that just beat its usual time stays in view for a
-            // beat, even when quick ones start after it.
-            let won = |h: &Hook| match (h.started, h.ended, h.median) {
-                (Some(a), Some(z), Some(m)) => {
-                    z.saturating_sub(a) + Duration::from_secs(1) <= Duration::from_secs(m.secs)
-                        && now.saturating_sub(z) < BEAT * 2
-                }
-                _ => false,
-            };
-            // Held: the winner and the running one only; quick hooks in
-            // between are in the phase's count.
-            let shown: Vec<&Hook> = match started.iter().rposition(|h| won(h)) {
-                Some(i) if i < from => vec![started[i], started[started.len() - 1]],
-                _ => started[from..].to_vec(),
-            };
-            from = started.len() - shown.len();
-            // pacman's trailing `...` says "running" and a `.` ends a
-            // sentence; the mark says the first, the row needs neither.
-            let desc_of = |h: &Hook| {
-                h.desc
-                    .as_deref()
-                    .or(h.file.as_deref())
-                    .unwrap_or_default()
-                    .trim_end_matches('.')
-                    .to_string()
-            };
-            // Done times in one column after the longest name shown.
-            let desc_w = shown
-                .iter()
-                .map(|h| desc_of(h).width())
-                .max()
-                .unwrap_or(0)
-                .min(w.saturating_sub(5 + 2 + 8));
-            let mut rows = Vec::new();
-            // Every hook time ends in one column: the end of the number
-            // cells, just before the bar column (or a short way after the
-            // longest name when there are no number cells).
-            let cells_w = numbers_w(ga).saturating_sub(2);
-            let edge = if cells_w >= 6 {
-                ga.left + cells_w
-            } else {
-                5 + 2 + desc_w + 2 + 6
-            };
-            for (i, h) in shown.iter().enumerate() {
-                let desc = desc_of(h);
-                let running = h.ended.is_none() && from + i + 1 == started.len();
-                let took = took(h.started, h.ended, now).unwrap_or_default();
-                let median = h.median.filter(|m| m.secs >= 2).filter(|_| running);
-                let times = match median {
-                    Some(Median { secs, .. }) => format!(
-                        "{} {} usually {}",
-                        duration(took),
-                        s.bullet(),
-                        duration(Duration::from_secs(secs))
-                    ),
-                    None => duration(took),
-                };
-                // Room for the name before the times on the same row.
-                let room = edge.saturating_sub(5 + 2 + 2 + times.width());
-                let (mark, paint) = if running {
-                    (seg(Paint::Warn, g(s, "▸", ">")), Paint::Bold)
-                } else {
-                    (seg(Paint::Ok, s.check()), Paint::Dim)
-                };
-                let one_row = desc.width() <= room;
-                // A finished hook too long for the time column keeps its
-                // whole name (to the screen's edge), its time just after.
-                // The running one too long for the row is cut, so its bar
-                // stays on its own row on a narrow screen.
-                // The running one keeps its whole name too: cut, it can lose
-                // what it does (`Checking which packages…`).
-                let cut_running = false;
-                let one_row = one_row || cut_running;
-                let shown = if cut_running {
-                    cut_words(&desc, room)
-                } else if one_row {
-                    desc.clone()
-                } else if !running {
-                    cut_plain(&desc, w.saturating_sub(5 + 2 + 2 + times.width() + 1))
-                } else {
-                    desc.clone()
-                };
-                let mut row = vec![mark, seg(paint, format!(" {shown}"))];
-                let used = 5 + 2 + shown.width();
-                let pad = |used: usize| " ".repeat(edge.saturating_sub(used + times.width()));
-                let Some(Median { secs, .. }) = median else {
-                    let gap = if one_row { pad(used) } else { "  ".to_string() };
-                    row.push(seg(Paint::Dim, format!("{gap}{times}")));
-                    // Done: its time against the usual one, in words.
-                    if let Some(u) = h.median.filter(|_| !running) {
-                        row.extend(vs_usual(took, Duration::from_secs(u.secs), s));
-                    }
-                    rows.push(row);
-                    continue;
-                };
-                // The time so far against the median of past runs: a bar in
-                // the run's bar column, marked as the estimate it is (`~`).
-                // Past the median by a second or more the bar is full,
-                // Pac-Man waits dim at its end, and the overrun counts up.
-                let typical = Duration::from_secs(secs);
-                let over = took.saturating_sub(typical);
-                // The worded label (`est 52%`, `4s over`) takes four more
-                // columns than a percent: the bar gives them up, so the row
-                // still ends where every other row does.
-                let rail_w = ga.cells.saturating_sub(4);
-                let (rail, label) = if over.as_secs() == 0 {
-                    // From the seconds shown beside it, so `0s` never sits
-                    // next to `est 40%`.
-                    let pct = u8::try_from(took.as_secs() * 100 / typical.as_secs().max(1))
-                        .unwrap_or(99)
-                        .min(99);
-                    (track(pct, rail_w, Mouth::Guess, s), format!("est {pct}%"))
-                } else {
-                    (
-                        track(100, rail_w, Mouth::Over, s),
-                        format!("{} over", duration(over)),
-                    )
-                };
-                let mut tail = Vec::new();
-                if ga.cells >= 6 {
-                    tail.push(seg(Paint::Plain, format!("  {rail}")));
-                }
-                tail.push(seg(Paint::Plain, format!(" {label:>8}")));
-                if one_row {
-                    row.push(seg(Paint::Dim, format!("{}{times}", pad(used))));
-                    row.extend(tail);
-                    rows.push(row);
-                } else {
-                    // A long name keeps its own row; times and bar go under
-                    // it, in the same columns.
-                    rows.push(row);
-                    let mut under = vec![seg(Paint::Dim, format!("{NESTED}{}{times}", pad(5)))];
-                    under.extend(tail);
-                    rows.push(under);
-                }
-            }
-            // A running name too long for its row put its times under it:
-            // the done hook above gives up its row, so the tree keeps its height.
-            if rows.len() > shown.len() && shown.len() > 1 {
-                rows.remove(0);
-            }
-            rows
-        }
-        PhaseKind::Checks => {
-            // Each check pacman finished (its line settled), then the one
-            // it is on.
-            let mut names: Vec<String> = Vec::new();
-            for l in &run.lines {
-                if let ScreenEvent::Check { name, .. } = classify_screen(l, false)
-                    && !names.contains(&name)
-                {
-                    names.push(name);
-                }
-            }
-            // The one it is on is named on the checks row itself.
-            let now_on = phase(run, k).and_then(|p| p.detail.clone());
-            names
-                .iter()
-                .filter(|n| Some(*n) != now_on.as_ref())
-                .map(|n| vec![seg(Paint::Ok, s.check()), seg(Paint::Dim, format!(" {n}"))])
-                .collect()
-        }
-        PhaseKind::Sync => sync_rows(run, ga, now, s),
-        _ => item(run, now, s).into_iter().collect(),
-    };
-    // After the answer: the transaction's own output (hooks, scriptlets),
-    // last few lines, under what produced it; the newest one reads plain.
-    let tail = log_lines(run, LOG_TAIL);
-    let n = tail.len();
-    for (i, l) in tail.into_iter().enumerate() {
-        let paint = if i + 1 == n { Paint::Plain } else { Paint::Dim };
-        // The same dim gutter as a package's message: source, then output.
-        rows.push(vec![
-            seg(Paint::Dim, format!("{NESTED}  {} ", g(s, "▎", "|"))),
-            seg(paint, l.trim_end().to_string()),
-        ]);
-    }
-    rows
-}
-
-/// `  41/79`: the live package's place in the transaction.
-fn position((i, n): (usize, usize)) -> String {
-    format!("  {i}/{n}")
-}
-
-/// A done hook's time against its usual one: `· 6s under usual` (green) or
-/// `· 6s over usual` (dim). Within a second: nothing.
-fn vs_usual(took: Duration, usual: Duration, s: &Styles) -> Option<Seg> {
-    let b = s.bullet();
-    // From the whole seconds on screen, so `20s · 10s under usual` adds up
-    // to the `usually 30s` the running row showed.
-    let (t, u) = (took.as_secs(), usual.as_secs());
-    let under = u.saturating_sub(t);
-    let over = t.saturating_sub(u);
-    let d = |n| duration(Duration::from_secs(n));
-    // Said only when the real difference is a second or more: a hook
-    // 0.1s under its usual time is not `1s under`.
-    let one = Duration::from_secs(1);
-    if under >= 1 && usual.saturating_sub(took) >= one {
-        Some(seg(Paint::Ok, format!(" {b} {} under usual", d(under))))
-    } else if over >= 1 && took.saturating_sub(usual) >= one {
-        Some(seg(Paint::Dim, format!(" {b} {} over usual", d(over))))
-    } else {
-        None
-    }
-}
-
-/// The check pacman is on, after the checks row's label: its name, and
-/// pacman's own percent as a bar in the run's bar column when it draws one.
-fn check_now(run: &Run, p: &Phase, ga: &Gauge, label: &[Seg], s: &Styles) -> Vec<Seg> {
-    let Some(n) = &p.detail else {
-        return Vec::new();
-    };
-    let mut segs = vec![seg(Paint::Bold, format!("  {n}"))];
-    let used = label.iter().map(|(_, t)| t.width()).sum::<usize>() + 2 + n.width();
-    // In the run's bar column; a name that passes it pushes the bar right
-    // and shortens it, so the right end stays where every bar's does.
-    let col = ga.left + numbers_w(ga);
-    let at = col.max(used + 2);
-    let cells = (col + ga.cells).saturating_sub(at);
-    if let Some((_, pct)) = run.live_check.as_ref().filter(|(c, _)| c == n)
-        && ga.cells >= 6
-        && cells >= 6
-    {
-        segs.push(seg(Paint::Plain, " ".repeat(at - used)));
-        segs.push(seg(Paint::Plain, track(*pct, cells, Mouth::Chew, s)));
-        segs.push(seg(Paint::Plain, format!(" {:>4}", format!("{pct}%"))));
-    }
-    segs
 }
 
 /// pacman's time left, or `--:--` while nothing moves: at zero speed its
@@ -1271,42 +250,6 @@ fn dbs_done(run: &Run) -> usize {
         .iter()
         .filter(|d| run.db_live.get(*d).is_some_and(|l| l.0 >= 100))
         .count()
-}
-
-/// One row per db pacman has started: `✓ core` done, the spinner and its
-/// bar while it downloads. No row for a db not yet started: its name is
-/// not on screen until then.
-fn sync_rows(run: &Run, ga: &Gauge, now: Duration, s: &Styles) -> Vec<Vec<Seg>> {
-    let name_w = ga.left.saturating_sub(5 + 2 + 1);
-    run.dbs
-        .iter()
-        .map(|d| match run.db_live.get(d) {
-            Some((pct, _)) if *pct >= 100 => {
-                vec![seg(Paint::Ok, s.check()), seg(Paint::Dim, format!(" {d}"))]
-            }
-            live => {
-                let mut row = vec![
-                    seg(Paint::Warn, spinner(now, s)),
-                    seg(Paint::Bold, format!(" {}", cut_plain(d, name_w))),
-                ];
-                if let Some((pct, words)) = live {
-                    let pad = name_w.saturating_sub(d.width()) + 1;
-                    row.push(seg(Paint::Plain, " ".repeat(pad)));
-                    let (got, r, eta) = split_detail(words);
-                    row.extend(gauge_tail(
-                        ga,
-                        *pct,
-                        false,
-                        false,
-                        None,
-                        Some((size_pair(&got, None), rate(&r), eta)),
-                        s,
-                    ));
-                }
-                row
-            }
-        })
-        .collect()
 }
 
 /// `52 queued  fwupd · obsidian · php · …`: the count first, then the names
@@ -1339,10 +282,6 @@ fn queued_row(names: &[&str], n: usize, w: usize, s: &Styles) -> String {
     }
     text
 }
-
-/// Marks a child row that hangs under the one before it (output of the
-/// running hook), so the tree gives it no branch of its own.
-const NESTED: &str = "\u{0}";
 
 /// `v` in `w` columns, cut where it agrees with `other` first: the front
 /// both share, back to a component edge (`…8.2110-1` against `2026.8.2115-1`);
@@ -1385,19 +324,6 @@ fn cut_version(v: &str, other: Option<&str>, w: usize) -> String {
     cut_plain(&rest, w)
 }
 
-/// `t` cut to `w` columns at a word's end, with an ellipsis.
-fn cut_words(t: &str, w: usize) -> String {
-    if t.width() <= w {
-        return t.to_string();
-    }
-    let c = cut_plain(t, w);
-    let body = c.trim_end_matches('…');
-    match body.rfind(' ') {
-        Some(i) if i > w / 2 => format!("{}…", body[..i].trim_end_matches([',', ';', ':'])),
-        _ => c,
-    }
-}
-
 /// `name` cut to `w` columns with an ellipsis, uncoloured (it is padded after).
 fn cut_plain(name: &str, w: usize) -> String {
     if name.width() <= w {
@@ -1412,207 +338,6 @@ fn cut_plain(name: &str, w: usize) -> String {
     }
     out.push('…');
     out
-}
-
-/// The tree: header, each finished phase on one line, the running phase
-/// open with its children, the pending ones on one dim line. At most `max`
-/// rows: finished phases fold into one line first, then children give way
-/// ("+N more").
-fn tree(run: &Run, view: &View, w: usize, max: usize, now: Duration, s: &Styles) -> Vec<String> {
-    let fit = |segs: &Vec<Seg>| line(segs, w, s);
-    let gauge = gauge(run, w);
-    let (branch, last, pipe, blank) = s.tree_glyphs();
-    let done: Vec<Vec<Seg>> = run
-        .phases
-        .iter()
-        .filter(|p| p.state == PhaseState::Done)
-        .map(|p| {
-            let mut row = phase_row(p, None, now, s);
-            // The download keeps what it moved, and how fast on average,
-            // in the columns those figures had while it ran.
-            if p.kind == PhaseKind::Download
-                && let Some(t) = run.totals.iter().find(|t| t.0 == "Total Download Size")
-                && let Some(b) = bytes(&t.1)
-            {
-                let secs = took(p.started, p.ended, now)
-                    .unwrap_or_default()
-                    .as_secs_f64();
-                let avg = if secs > 0.0 {
-                    rate(&format!("{} B", b / secs))
-                } else {
-                    String::new()
-                };
-                let size = size_pair(&t.1, None);
-                let used: usize = row.iter().map(|(_, t)| t.width()).sum();
-                if gauge.size {
-                    let mut cells = format!(
-                        "{}{size:>SIZE_W$}",
-                        " ".repeat(gauge.left.saturating_sub(used))
-                    );
-                    if gauge.rate {
-                        cells += &format!("  {avg:>RATE_W$}");
-                    }
-                    row.push(seg(Paint::Dim, cells));
-                } else {
-                    row.push(seg(Paint::Dim, format!("  {size} {} {avg}", s.bullet())));
-                }
-            }
-            row
-        })
-        .collect();
-    let running: Option<Vec<Seg>> = run
-        .phases
-        .iter()
-        .find(|p| p.state == PhaseState::Running)
-        .map(|p| running_row(run, p, &gauge, now, s));
-    let pending: Vec<&str> = run
-        .phases
-        .iter()
-        .filter(|p| p.state == PhaseState::Pending)
-        .map(|p| name(p.kind))
-        .collect();
-    let pending = (!pending.is_empty()).then(|| {
-        // The route still ahead, in order.
-        let dot = g(s, "·", ".");
-        let to = g(s, "›", ">");
-        vec![seg(
-            Paint::Dim,
-            format!("{dot} next  {}", pending.join(&format!(" {to} "))),
-        )]
-    });
-    let fixed = 1 + usize::from(running.is_some()) + usize::from(pending.is_some());
-    // Folded by the screen's size alone, so the shape does not flip as
-    // children come and go: a dozen rows for them, or fold.
-    let done_rows: Vec<Vec<Seg>> = if fixed + done.len() + 12 > max {
-        done_summary(run, now, s).into_iter().collect()
-    } else {
-        done
-    };
-    let room = max.saturating_sub(fixed + done_rows.len());
-    // Room left after the transaction's output tail.
-    let kids = children(run, &gauge, w, room.saturating_sub(LOG_TAIL), now, s);
-    let kid_rows: Vec<Vec<Seg>> = if kids.len() > room {
-        let keep = room.saturating_sub(1);
-        let mut v: Vec<Vec<Seg>> = kids.iter().take(keep).cloned().collect();
-        if room > 0 {
-            let what = if run.current() == Some(PhaseKind::Download) {
-                " in flight"
-            } else {
-                ""
-            };
-            v.push(vec![seg(
-                Paint::Dim,
-                format!("+{} more{what}", kids.len() - keep),
-            )]);
-        }
-        v
-    } else {
-        kids
-    };
-
-    let mut head = header(run, view, now, s);
-    // No room for the rate on the rows: the header carries the total's.
-    if run.current() == Some(PhaseKind::Download) && !gauge.rate {
-        let d = phase(run, PhaseKind::Download).and_then(|p| p.detail.as_deref());
-        if let Some(d) = d {
-            let (_, r, eta) = split_detail(d);
-            let b = s.bullet();
-            let done = phase(run, PhaseKind::Download)
-                .and_then(|p| p.pct)
-                .unwrap_or(0)
-                >= 100;
-            if !done {
-                let eta = known_eta(&r, eta);
-                head.push(seg(Paint::Dim, format!(" {b} {} {b} {eta} left", rate(&r))));
-            }
-        }
-    }
-    let mut rows = vec![fit(&head)];
-    rows.extend(done_rows.iter().map(fit));
-    if let Some(r) = &running {
-        rows.push(fit(r));
-        let nested = |k: &Vec<Seg>| k.first().is_some_and(|(_, t)| t.starts_with(NESTED));
-        let last_branch = kid_rows.iter().rposition(|k| !nested(k));
-        for (i, mut k) in kid_rows.into_iter().enumerate() {
-            if nested(&k) {
-                if let Some(first) = k.first_mut() {
-                    first.1 = first.1.replacen(NESTED, "", 1);
-                }
-                let up = if last_branch.is_some_and(|l| i > l) {
-                    blank
-                } else {
-                    pipe
-                };
-                k.insert(0, seg(Paint::Dim, format!("  {up}")));
-            } else {
-                let glyph = if Some(i) == last_branch { last } else { branch };
-                k.insert(0, seg(Paint::Dim, format!("  {glyph}")));
-            }
-            rows.push(fit(&k));
-        }
-    }
-    rows.extend(pending.iter().map(fit));
-    rows.truncate(max.max(1));
-    rows
-}
-
-fn live(run: &Run, view: &View, w: usize, height: usize, now: Duration, s: &Styles) -> Vec<String> {
-    // Nothing of pacman's has started (sudo may be about to ask for the
-    // password): draw nothing, so its prompt comes up alone.
-    if !run.finished && run.phases.iter().all(|p| p.started.is_none()) {
-        return Vec::new();
-    }
-    let fit = |segs: &Vec<Seg>| line(segs, w, s);
-    let room = height.saturating_sub(1).max(1);
-    match view.layout {
-        Layout::Lands => lands::live(run, w, height, now, s),
-        Layout::Inline => {
-            // All but two rows: every download in flight gets a row, and
-            // a line of what came before stays in view.
-            let h = height.saturating_sub(2).max(6).min(room);
-            let lane = arcade_lane(run, view, w, s);
-            let mut rows = tree(
-                run,
-                view,
-                w,
-                h.saturating_sub(usize::from(lane.is_some())).max(1),
-                now,
-                s,
-            );
-            rows.extend(lane);
-            rows.truncate(h);
-            rows
-        }
-        Layout::InlineGrow | Layout::Nom => {
-            let lane = arcade_lane(run, view, w, s);
-            let mut rows = tree(
-                run,
-                view,
-                w,
-                room.saturating_sub(usize::from(lane.is_some())).max(1),
-                now,
-                s,
-            );
-            rows.extend(lane);
-            rows
-        }
-        Layout::Receipt => {
-            let one = match run.current().and_then(|k| phase(run, k)) {
-                Some(p) => {
-                    let mut segs = phase_row(p, run.asking.as_deref(), now, s);
-                    if let Some(it) = item(run, now, s) {
-                        segs.push(seg(Paint::Plain, "  "));
-                        segs.extend(it);
-                    }
-                    segs
-                }
-                None => header(run, view, now, s),
-            };
-            let mut rows = log_tail(run, w, s);
-            rows.push(fit(&one));
-            rows
-        }
-    }
 }
 
 /// `old → new` with the shared front dimmed and the changed part green:
@@ -2130,7 +855,7 @@ fn plan_rows(
             head.push(seg(Paint::Plain, " ".repeat(rule_at.saturating_sub(used))));
             let len = w.saturating_sub(rule_at.max(used) + 1);
             let heavy = ((by / all * len as f64).round() as usize).min(len);
-            head.push(seg(Paint::Ghost(Ghost::Inky), g(s, "━", "=").repeat(heavy)));
+            head.push(seg(Paint::Share, g(s, "━", "=").repeat(heavy)));
             head.push(seg(Paint::Dim, g(s, "─", "-").repeat(len - heavy)));
         }
         out.push(line(&head, w, s));
@@ -2330,9 +1055,6 @@ fn in_hooks(run: &Run, at: usize) -> bool {
     hooks
 }
 
-/// How many lines of the transaction's output the live region shows.
-const LOG_TAIL: usize = 5;
-
 /// The last `n` unrecognised lines of the transaction (hook and scriptlet
 /// chatter), oldest first. The full text stays in the transcript; a failure
 /// shows its own context.
@@ -2389,15 +1111,6 @@ fn log_lines(run: &Run, n: usize) -> Vec<&String> {
     tail
 }
 
-/// [`log_lines`] as dim region rows, for the one-line receipt layout.
-fn log_tail(run: &Run, w: usize, s: &Styles) -> Vec<String> {
-    let (_, _, pipe, _) = s.tree_glyphs();
-    log_lines(run, LOG_TAIL)
-        .into_iter()
-        .map(|l| line(&[seg(Paint::Dim, format!("{pipe} {}", l.trim_end()))], w, s))
-        .collect()
-}
-
 /// The plan as pacman printed it: from `Package (N)` to the last total
 /// (`start..end` in `run.lines`), and where its prompt line settled, if it has.
 fn plan(run: &Run) -> Option<(usize, usize, Option<usize>)> {
@@ -2426,7 +1139,6 @@ fn plan(run: &Run) -> Option<(usize, usize, Option<usize>)> {
 #[allow(clippy::too_many_arguments)]
 pub fn frame(
     run: &Run,
-    view: &View,
     sent: Delivered,
     width: u16,
     height: u16,
@@ -2438,7 +1150,6 @@ pub fn frame(
     let height = usize::from(height);
     let mut above = Vec::new();
     let mut d = sent;
-    let from = |v: &[String], i: usize| v.get(i..).unwrap_or_default().to_vec();
     // pacman's own lines as it coloured them, when colour is on.
     let shown: &[String] = if s.colored() && run.styled.len() == run.lines.len() {
         &run.styled
@@ -2553,20 +1264,13 @@ pub fn frame(
         }
         d.unknown = d.unknown.max(stop);
     };
-    if view.layout == Layout::Nom {
-        // Every settled line goes up as printed, unrecognised ones included.
-        above.extend(from(shown, sent.lines));
-        d.lines = run.lines.len();
-        d.unknown = run.lines.len();
-    } else {
-        // Unknown lines inside a plan not yet sent wait: the plan goes up
-        // whole, in place, so sending them now would print them twice.
-        let stop = match plan {
-            Some((a, _, p)) if p.is_none_or(|p| sent.lines <= p) => a.max(sent.lines),
-            _ => usize::MAX,
-        };
-        unknown(&mut above, &mut d, stop, true);
-    }
+    // Unknown lines inside a plan not yet sent wait: the plan goes up
+    // whole, in place, so sending them now would print them twice.
+    let stop = match plan {
+        Some((a, _, p)) if p.is_none_or(|p| sent.lines <= p) => a.max(sent.lines),
+        _ => usize::MAX,
+    };
+    unknown(&mut above, &mut d, stop, true);
 
     // Once answered, the plan is gone: it was there to decide on, and the
     // region redraws over it. Nothing of it goes to scrollback.
@@ -2580,50 +1284,18 @@ pub fn frame(
         unknown(&mut above, &mut d, usize::MAX, true);
     }
 
-    if view.layout == Layout::Receipt {
-        // One permanent line per phase as it completes; a phase that never
-        // ran is passed over once a later one has started.
-        while let Some(p) = run.phases.get(d.phases) {
-            let later = run.phases[d.phases + 1..]
-                .iter()
-                .any(|q| q.state != PhaseState::Pending);
-            match p.state {
-                PhaseState::Done => above.push(phase_done(run, p, w, s)),
-                PhaseState::Pending if later => {}
-                _ => break,
-            }
-            d.phases += 1;
-        }
-    }
-
     let region = match idle_prompt {
         Some(rows) => {
             let prompt = rows.last().cloned().unwrap_or_default();
             match plan {
-                Some((_, _, None)) if is_prompt(&prompt) && view.layout == Layout::Lands => {
-                    lands::plan_rows(run, &prompt, w, height, now, s)
-                }
-                // The plan, grouped by repo; it lives in the region only, so
-                // answering wipes it.
                 Some((_, _, None)) if is_prompt(&prompt) => {
-                    let mut r = compact_plan(run, w, height.saturating_sub(3), s);
-                    // A blank row, then pacman's question as it asked it,
-                    // bold, its answers amber: the one thing to do now.
-                    r.push(String::new());
-                    r.push(match prompt.rsplit_once('[') {
-                        Some((q, a)) if !q.contains('\u{1b}') => {
-                            format!("{}{}", s.title(q), s.warn(&format!("[{a}")))
-                        }
-                        _ => prompt,
-                    });
-                    r
+                    lands::plan_rows(run, &prompt, w, height, now, s)
                 }
                 // Verbatim: a cut prompt can lose its answer choices.
                 _ => rows.to_vec(),
             }
         }
-        None if view.layout == Layout::Lands => lands::live(run, w, height, now, s),
-        None => live(run, view, w, height, now, s),
+        None => lands::live(run, w, height, now, s),
     };
     let cursor = idle_prompt.is_some();
     (
@@ -2634,347 +1306,6 @@ pub fn frame(
         },
         d,
     )
-}
-
-/// `✓ download 38 · 702.91 MiB · 1m17s`
-fn phase_done(run: &Run, p: &Phase, w: usize, s: &Styles) -> String {
-    let size = match p.kind {
-        PhaseKind::Download => download_size(run, s),
-        _ => String::new(),
-    };
-    let time = took(p.started, p.ended, Duration::ZERO)
-        .map(duration)
-        .unwrap_or_default();
-    let text = format!(" {} {}{size} {} {time}", name(p.kind), p.done, s.bullet());
-    line(&[seg(Paint::Ok, s.check()), seg(Paint::Plain, text)], w, s)
-}
-
-/// The receipt on exit 0; the failure block otherwise.
-pub fn closing(run: &Run, view: &View, width: u16, transcript: &str, s: &Styles) -> Vec<String> {
-    if view.layout == Layout::Lands {
-        return lands::closing(run, usize::from(width), transcript, s);
-    }
-    closing_at(run, view, width, transcript, s, None)
-}
-
-/// The receipt's way in, on success with colour: the finished tree for two
-/// beats, then the receipt with its rows dropping in and its result
-/// lighting last; the last frame is the receipt itself. Drawn once the run
-/// is over, so it shows no progress that is not done.
-pub fn closing_frames(
-    run: &Run,
-    view: &View,
-    width: u16,
-    transcript: &str,
-    s: &Styles,
-) -> Vec<Vec<String>> {
-    // `lands` folds straight to its receipt: no extra beat on success.
-    if !s.colored() || run.outcome() != Outcome::Succeeded || view.layout == Layout::Lands {
-        return Vec::new();
-    }
-    // First the finished tree, the last phase lit (its latch), two beats.
-    let end = run
-        .phases
-        .iter()
-        .filter_map(|p| p.ended)
-        .max()
-        .unwrap_or_default();
-    let tree = live(run, view, usize::from(width), 40, end, s);
-    let mut frames = vec![tree.clone(), tree];
-    // Then the receipt: its to-do and note rows drop in a few a frame,
-    // and the result lights on the last one.
-    let last = closing(run, view, width, transcript, s);
-    let base = last
-        .iter()
-        .enumerate()
-        .skip(3)
-        .find(|(_, l)| l.is_empty())
-        .map_or(last.len(), |(i, _)| i);
-    let rest = last.len() - base;
-    for i in 1..=EAT_IN {
-        let f = i as f64 / EAT_IN as f64;
-        let mut fr = closing_at(run, view, width, transcript, s, Some(f));
-        fr.truncate(base);
-        let shown = (rest * i).div_ceil(EAT_IN);
-        fr.extend(last[base..base + shown].iter().cloned());
-        frames.push(fr);
-    }
-    frames
-}
-
-/// Frames in the receipt's eat-in.
-pub const EAT_IN: usize = 8;
-
-fn closing_at(
-    run: &Run,
-    view: &View,
-    width: u16,
-    transcript: &str,
-    s: &Styles,
-    reveal: Option<f64>,
-) -> Vec<String> {
-    let w = usize::from(width);
-    // Set apart from pacman's own last lines, under the command it is for.
-    // While the rows drop in, the result waits dim; it lands last.
-    let head = if reveal.is_some_and(|f| f < 1.0) {
-        let plain: String = end_segs(run, view.motif, s)
-            .into_iter()
-            .map(|x| x.1)
-            .collect();
-        line(&[seg(Paint::Dim, plain)], w, s)
-    } else {
-        line(&end_segs(run, view.motif, s), w, s)
-    };
-    let mut out = vec![
-        String::new(),
-        line(&[seg(Paint::Dim, run.command.clone())], w, s),
-        head,
-    ];
-    if let Outcome::Failed(_) = run.outcome() {
-        // pacman's errors verbatim, a little context, where the rest is.
-        let errors = all_notes(run).filter(|n| matches!(n.kind, NoteKind::Error { .. }));
-        out.extend(errors.map(|n| format!("error: {}", n.text)));
-        let context: Vec<&String> = run
-            .lines
-            .iter()
-            .rev()
-            .filter(|l| !l.trim().is_empty() && !l.starts_with("error: "))
-            .take(5)
-            .collect();
-        out.extend(context.into_iter().rev().map(|l| s.dim(l)));
-        out.push(format!("transcript: {transcript}"));
-        return out;
-    }
-    let arcade = view.motif == Motif::Arcade;
-    let texts = |want: &dyn Fn(&NoteKind) -> bool| -> Vec<String> {
-        run.needs_you()
-            .into_iter()
-            .filter(|n| want(&n.kind))
-            .map(|n| n.text.clone())
-            .collect()
-    };
-    // Two tiers. To do: a command or step the run's own output asked for,
-    // with whose words they were. Good to know: records and notes that ask
-    // nothing. Counts of what is already in scrollback are not repeated.
-    let mut todo: Vec<(String, String, String)> = Vec::new();
-    let mut know: Vec<(String, String)> = Vec::new();
-    if let Some(t) = texts(&|k| *k == NoteKind::Reboot).first() {
-        // The hook's own reason, when it gives one.
-        // The hook's own words.
-        todo.push((
-            "reboot".into(),
-            sentence_head(t),
-            hook_of(run, t).unwrap_or_default(),
-        ));
-    }
-    let rebuild: Vec<String> = texts(&|k| *k == NoteKind::Rebuild)
-        .iter()
-        .filter_map(|t| t.split_whitespace().last().map(str::to_string))
-        .collect();
-    if !rebuild.is_empty() {
-        todo.push(("rebuild".into(), rebuild.join(", "), String::new()));
-    }
-    // "local is newer than repo" was shown before the plan and asks nothing.
-    for w in texts(&|k| *k == NoteKind::Warning)
-        .into_iter()
-        .filter(|w| !w.contains(" is newer than "))
-    {
-        let whose = run
-            .lines
-            .iter()
-            .position(|l| l.contains(w.as_str()))
-            .and_then(|at| package_at(run, at))
-            .unwrap_or_default();
-        let (cmd, why) = action(&w);
-        todo.push((cmd, why, whose));
-    }
-    let pacnew = texts(&|k| *k == NoteKind::Pacnew);
-    if !pacnew.is_empty() {
-        todo.push((".pacnew".into(), pacnew.join(", "), String::new()));
-    }
-    // Package messages: a `$ command` line is a step to do, in the
-    // package's words; a message that asks nothing is good to know.
-    let from = transaction_from(run).unwrap_or(usize::MAX);
-    let mut said: Vec<(String, Vec<&String>)> = Vec::new();
-    for (at, l) in run.unknown_at.iter().zip(&run.unknown) {
-        if *at < from || in_hooks(run, *at) || l.trim().is_empty() {
-            continue;
-        }
-        let Some(p) = package_at(run, *at) else {
-            continue;
-        };
-        match said.iter_mut().find(|x| x.0 == p) {
-            Some(x) => x.1.push(l),
-            None => said.push((p, vec![l])),
-        }
-    }
-    for (p, lines) in &said {
-        let mut asked = false;
-        for (i, l) in lines.iter().enumerate() {
-            let t = l.trim_start();
-            if let Some(cmd) = t.strip_prefix("$ ").or_else(|| t.strip_prefix("# ")) {
-                let why = i
-                    .checked_sub(1)
-                    .and_then(|j| lines.get(j))
-                    .map(|w| {
-                        // The step itself is the command; its lead-in
-                        // ("… by running the following command") is not.
-                        let w = w.trim().trim_end_matches(':');
-                        [
-                            " by running the following",
-                            " using the following",
-                            " with the following",
-                        ]
-                        .iter()
-                        .find_map(|x| w.split_once(x).map(|(a, _)| a))
-                        .unwrap_or(w)
-                        .to_string()
-                    })
-                    .unwrap_or_default();
-                todo.push((cmd.trim().to_string(), why, p.clone()));
-                asked = true;
-            }
-        }
-        if !asked && !lines.iter().any(|l| asks_user(l)) {
-            // Whole above, in scrollback; here its start, to recognise it.
-            let text: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
-            know.push((p.clone(), text.join(" ")));
-        }
-    }
-    let opt = texts(&|k| *k == NoteKind::Optdepends);
-    if !opt.is_empty() {
-        know.push(("optional".into(), opt.join("; ")));
-    }
-    let retried = texts(&|k| *k == NoteKind::Error { recovered: true });
-    for t in &retried {
-        // Keyed by the package, like the other rows: `luajit  retried · …`.
-        let r = retry(run, t, s.bullet());
-        let sep = format!(" {} ", s.bullet());
-        know.push(match r.split_once(&sep) {
-            Some((p, rest)) => (p.to_string(), format!("retried{sep}{rest}")),
-            None => ("retried".into(), r),
-        });
-    }
-    // Snapshots by config, first → last: `snap-pac root 1001 → 1002`.
-    let mut snaps: Vec<(&str, u64, u64)> = Vec::new();
-    for n in run.needs_you() {
-        if let NoteKind::Snapshot { config, number } = &n.kind {
-            match snaps.iter_mut().find(|x| x.0 == config) {
-                Some(x) => x.2 = *number,
-                None => snaps.push((config, *number, *number)),
-            }
-        }
-    }
-    if !snaps.is_empty() {
-        let list: Vec<String> = snaps
-            .iter()
-            .map(|(c, a, b)| {
-                if a == b {
-                    format!("{c} {a}")
-                } else {
-                    format!("{c} {a} {} {b}", s.arrow())
-                }
-            })
-            .collect();
-        know.push(("snap-pac".into(), list.join(", ")));
-    }
-    // Not cut to the width: the receipt stays on screen, and a cut line loses
-    // the part that says what to do. The terminal wraps it.
-    let todo_mark = if arcade {
-        paint(Paint::Ghost(Ghost::Clyde), g(s, "ᗣ", "G"), s)
-    } else {
-        s.warn(g(s, "▲", "!"))
-    };
-    // One column at every width: `to do` first (it asks for action), `good
-    // to know` under it. A second column sat far from the eye on a wide
-    // screen and could leave it.
-    let tw = w;
-    let mut left: Vec<String> = Vec::new();
-    if !todo.is_empty() || !know.is_empty() {
-        out.push(String::new());
-    }
-    if !todo.is_empty() {
-        // The end line says there is something to do, and how much.
-        if let Some(end) = out.get_mut(2) {
-            *end += &format!(
-                "{}{}",
-                s.dim(&format!(" {} ", s.bullet())),
-                s.warn(&format!("{} {} to do", g(s, "▲", "!"), todo.len()))
-            );
-        }
-        left.push(format!("  {todo_mark} {}", s.title("to do")));
-        // A reboot ends the session: it goes last, after the steps that
-        // can be done before it.
-        todo.sort_by_key(|t| t.0 == "reboot");
-        let cw = todo.iter().map(|t| t.0.width()).max().unwrap_or(0).min(28);
-        let nw = todo.len().to_string().len();
-        // Columns: number, command, why, source. Why wraps inside its own
-        // column; a source that does not fit after it takes its own row.
-        let ind = 4 + nw + 1 + cw + 2;
-        let avail = tw.saturating_sub(ind).max(20);
-        let sw = todo.iter().map(|t| t.2.width() + 4).max().unwrap_or(0);
-        let ww = todo
-            .iter()
-            .map(|t| t.1.width())
-            .max()
-            .unwrap_or(0)
-            .min(avail.saturating_sub(sw));
-        // Wide enough: one row each, the reason cut with `…` (its source
-        // is whole above), sources in one column. Too narrow for that: the
-        // reason wraps in its column and every source goes under it.
-        let one_row = ww >= 30;
-        for (i, (cmd, why, whose)) in todo.iter().enumerate() {
-            let src = (!whose.is_empty()).then(|| format!("{} {whose}", g(s, "←", "<-")));
-            let lead = format!(
-                "    {} {}{}",
-                s.dim(&format!("{:>nw$}", i + 1)),
-                s.title(cmd),
-                " ".repeat(cw.saturating_sub(cmd.width()) + 2)
-            );
-            let mut rows = if one_row {
-                let why = cut_words(why, ww);
-                vec![match &src {
-                    Some(src) => format!("{why}{}  {}", " ".repeat(ww - why.width()), s.dim(src)),
-                    None => why,
-                }]
-            } else {
-                let mut r = wrap_flat(why, avail);
-                r.extend(src.iter().map(|x| s.dim(x)));
-                r
-            };
-            rows.retain(|r| !r.is_empty());
-            for (k, r) in rows.iter().enumerate() {
-                let head = if k == 0 {
-                    lead.clone()
-                } else {
-                    " ".repeat(ind)
-                };
-                left.push(format!("{head}{r}"));
-            }
-        }
-    }
-    if !todo.is_empty() && !know.is_empty() {
-        left.push(String::new());
-    }
-    if !know.is_empty() {
-        left.push(format!("  {} {}", s.dim(s.bullet()), s.dim("good to know")));
-        let kw = know.iter().map(|k| k.0.width()).max().unwrap_or(0).min(24);
-        for (k, t) in &know {
-            let t = preview(t, w.saturating_sub(8 + kw));
-            // A path in the note reads plain: the part to act on.
-            let path = t
-                .split_whitespace()
-                .find(|x| x.contains('/') && !x.contains("://"))
-                .map(|x| x.trim_end_matches(['.', ',', ':', ';']));
-            let t = match path.and_then(|p| t.split_once(p).map(|(a, z)| (a, p, z))) {
-                Some((a, p, z)) => format!("{}{p}{}", s.dim(a), s.dim(z)),
-                None => s.dim(&t),
-            };
-            left.push(format!("      {k:<kw$}  {t}"));
-        }
-    }
-    out.extend(left);
-    out
 }
 
 /// A warning as the thing to do: `systemctl daemon-reload` and why,
@@ -2993,25 +1324,6 @@ fn action(w: &str) -> (String, String) {
     match (cmd, unit) {
         (Some(c), Some(_)) => (c.to_string(), sentence_head(w)),
         _ => ("warning".to_string(), w.to_string()),
-    }
-}
-
-/// `t` in `w` columns: whole when it fits; else its start and, when it
-/// names a path, that path whole (`You can add … · .config/x/flags.conf`).
-fn preview(t: &str, w: usize) -> String {
-    if t.width() <= w {
-        return t.to_string();
-    }
-    let path = t
-        .split_whitespace()
-        .find(|x| x.contains('/') && !x.contains("://"))
-        .map(|x| x.trim_end_matches(['.', ',', ':', ';']));
-    match path {
-        Some(p) if p.width() + 12 < w => {
-            let head = t.split_once(p).map_or(t, |(a, _)| a).trim_end();
-            format!("{} {p}", cut_words(head, w - p.width() - 1))
-        }
-        _ => cut_words(t, w),
     }
 }
 
@@ -3037,233 +1349,6 @@ fn hook_of(run: &Run, t: &str) -> Option<String> {
         .map(|d| d.trim_end_matches(".hook").to_string())
 }
 
-/// `luajit · archlinux.cachyos.org 404` from pacman's `failed retrieving
-/// file 'luajit-2.1…pkg.tar.zst' from archlinux.cachyos.org : The requested
-/// URL returned error: 404`; the line whole when it does not read so.
-fn retry(run: &Run, t: &str, b: &str) -> String {
-    let file = t
-        .split_once('\'')
-        .and_then(|(_, r)| r.split_once('\''))
-        .map(|(f, _)| f);
-    let pkg = file.and_then(|f| {
-        run.packages
-            .iter()
-            .filter(|p| f.starts_with(&format!("{}-", p.name)))
-            .max_by_key(|p| p.name.len())
-    });
-    let host = t
-        .split_once(" from ")
-        .and_then(|(_, r)| r.split_whitespace().next());
-    let code = t.rsplit_once("error: ").map(|(_, c)| c.trim());
-    match (pkg, host, code) {
-        (Some(p), Some(h), Some(c)) => format!("{} {b} {h} {c}", p.name),
-        _ => t.to_string(),
-    }
-}
-
-fn end_segs(run: &Run, motif: Motif, s: &Styles) -> Vec<Seg> {
-    let arcade = motif == Motif::Arcade;
-    let ok = if arcade {
-        (Paint::Warn, g(s, "ᗧ··", "C.."))
-    } else {
-        (Paint::Ok, s.check())
-    };
-    let fail = if arcade {
-        (Paint::Ghost(Ghost::Blinky), g(s, "ᗣ", "G"))
-    } else {
-        (Paint::Bad, s.cross())
-    };
-    let took = duration(elapsed(run, Duration::ZERO));
-    let eaten = run.packages.iter().filter(|p| p.done).count();
-    let b = s.bullet();
-    let ((p, mark), text) = match run.outcome() {
-        Outcome::Succeeded => {
-            let total = |name: &str| run.totals.iter().find(|t| t.0 == name).map(|t| &t.1);
-            // What came down and how fast on average, then what it did to
-            // the disk: pacman's own figures.
-            let dl = phase(run, PhaseKind::Download)
-                .and_then(|p| p.ended.zip(p.started).map(|(e, s)| e.saturating_sub(s)))
-                .filter(|t| t.as_secs() > 0);
-            let mut got = total("Total Download Size")
-                .map(|t| {
-                    let at = dl
-                        .zip(bytes(t))
-                        .map(|(d, b)| {
-                            format!(" at {}", rate(&format!("{} B", b / d.as_secs_f64())))
-                        })
-                        .unwrap_or_default();
-                    format!(" {b} {} downloaded{at}", size_pair(t, None))
-                })
-                .unwrap_or_default();
-            if let Some(n) = total("Net Upgrade Size") {
-                let n = tidy_size(n);
-                let sign = if n.starts_with('-') { "" } else { "+" };
-                got += &format!(" {b} {sign}{n} on disk");
-            }
-            (ok, format!(" {eaten} eaten in {took}{got}"))
-        }
-        Outcome::NothingChanged => {
-            let mark = if arcade {
-                (Paint::Warn, g(s, "ᗧ", "C"))
-            } else {
-                ok
-            };
-            (mark, format!(" nothing to do {b} clean board"))
-        }
-        Outcome::Unknown => (
-            (Paint::Warn, "?"),
-            format!(" pacman exit 0 {b} result unknown (no pacman.log entry)"),
-        ),
-        Outcome::Failed(Some(n)) => (fail, format!(" pacman exit {n}")),
-        Outcome::Failed(None) => (fail, " pacman stopped by a signal".to_string()),
-        Outcome::Running => (
-            (Paint::Dim, g(s, "…", "...")),
-            " pacman running".to_string(),
-        ),
-    };
-    vec![seg(p, mark), seg(Paint::Bold, text)]
-}
-
-/// `ᗧ·· 38 eaten in 2m04s` and its clean-board, unknown and failure variants.
-pub fn end_line(run: &Run, motif: Motif, s: &Styles) -> String {
-    line(&end_segs(run, motif, s), usize::MAX, s)
-}
-
-/// pacman's own progress bar, `cells` wide — pacman 7 `callback.c`
-/// `fill_progress`. `eaten = pct * cells / 100` (integer division).
-///
-/// No candy: `#` for each eaten cell, `-` for the rest.
-/// Candy (`ILoveCandy`): cell `j` (0 = left) is `-` while `j < eaten`; the
-/// head sits at `j == eaten` (none at 100%); past it, counting `i = cells - j`
-/// down from the right as pacman does, `o` where `i % 3 == 0`, else a space.
-/// pacman flips the mouth each time the head moves; that needs state across
-/// frames, so here the mouth follows the percent: `C` even, `c` odd. The
-/// head is bold yellow, as in pacman; the track is dim, and the cell right
-/// after the head is never a pellet.
-pub fn bar(pct: u8, cells: usize, candy: bool, s: &Styles) -> String {
-    let pct = usize::from(pct.min(100));
-    let eaten = pct * cells / 100;
-    if !candy {
-        return "#".repeat(eaten) + &s.dim(&"-".repeat(cells - eaten));
-    }
-    // The track steps back so the mouths stand out down a column of bars.
-    let mut rest = String::new();
-    for j in eaten + 1..cells {
-        // No pellet right at the mouth: `C o`, never `Co`.
-        let pellet = j > eaten + 1 && (cells - j).is_multiple_of(3);
-        rest.push(if pellet { 'o' } else { ' ' });
-    }
-    let head = if eaten < cells {
-        s.warn(if pct.is_multiple_of(2) { "C" } else { "c" })
-    } else {
-        String::new()
-    };
-    s.dim(&"-".repeat(eaten)) + &head + &s.dim(&rest)
-}
-
-/// How the head of a bar looks: chewing while the figure moves; shut and
-/// dim while a file waits for bytes, with a ghost behind it once that is a
-/// stall; on an estimate (a hook's time against its usual time) a dashed
-/// track and hollow pellets, never chewing, and past the usual time shut at
-/// the end of the track with the ghost behind.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mouth {
-    Done,
-    Chew,
-    Wait,
-    Haunt,
-    Guess,
-    Over,
-}
-
-/// The run's bar, `cells + 2` columns wide. Without colour: pacman's own,
-/// in brackets. With colour, the maze: the eaten track a thin dim line,
-/// Pac-Man `ᗧ` at the real position in half cells — open and shut on
-/// alternate half steps, so it chews only as bytes arrive — pellets `·`
-/// ahead every third cell as pacman spaces them, and a power pellet `•` on
-/// the file's last byte.
-fn track(pct: u8, cells: usize, mouth: Mouth, s: &Styles) -> String {
-    comet(pct, cells, mouth, None, s)
-}
-
-/// `track` with a comet tail: the cells eaten since the file stood at
-/// `from` percent (two seconds ago, as seen) drawn heavy and amber — a
-/// long tail is a fast file, none is a still one. Measured, not smoothed.
-fn comet(pct: u8, cells: usize, mouth: Mouth, from: Option<u8>, s: &Styles) -> String {
-    if !s.colored() {
-        return match mouth {
-            Mouth::Over => format!("[{}c]", "-".repeat(cells.saturating_sub(1))),
-            _ => format!("[{}]", bar(pct, cells, true, s)),
-        };
-    }
-    let n = cells + 2;
-    let guess = matches!(mouth, Mouth::Guess | Mouth::Over);
-    let line = if guess {
-        g(s, "╌", "-")
-    } else {
-        g(s, "─", "-")
-    };
-    let (pellet, power) = if guess {
-        (g(s, "◦", "."), g(s, "○", "o"))
-    } else {
-        (g(s, "·", "."), g(s, "•", "o"))
-    };
-    let ghost = || s.ghost(Ghost::Pinky, g(s, "ᗣ", "G"));
-    let shut = || s.dim(g(s, "●", "o"));
-    if mouth == Mouth::Done {
-        return paint(Paint::Ok, &g(s, "━", "=").repeat(n.saturating_sub(1)), s)
-            + &paint(Paint::Ok, s.check(), s);
-    }
-    if mouth == Mouth::Over {
-        return s.dim(&line.repeat(n.saturating_sub(3))) + &ghost() + &s.dim(line) + &shut();
-    }
-    let pct = usize::from(pct.min(100));
-    let halves = pct * n * 2 / 100;
-    let at = (halves / 2).min(n);
-    // All eaten: the power pellet's cell becomes the done mark.
-    if at >= n {
-        return s.dim(&line.repeat(n.saturating_sub(1))) + &paint(Paint::Ok, s.check(), s);
-    }
-    let head = match mouth {
-        Mouth::Wait | Mouth::Haunt => shut(),
-        // Shut one half step in four: a chew, still read as Pac-Man.
-        Mouth::Chew if halves % 4 == 3 => s.warn(g(s, "●", "o")),
-        _ => s.warn(g(s, "ᗧ", "C")),
-    };
-    let eaten = if mouth == Mouth::Haunt && at >= 3 {
-        s.dim(&line.repeat(at - 2)) + &ghost() + &s.dim(line)
-    } else if let Some(f) = from.filter(|_| mouth == Mouth::Chew) {
-        let mut tail_at = (usize::from(f.min(100)) * n * 2 / 100 / 2).min(at);
-        // At most six cells: past that a long tail says more about the
-        // file's size than its speed.
-        tail_at = tail_at.max(at.saturating_sub(6));
-        // Bytes moved but under a cell: still one cell of tail.
-        if f < pct as u8 && tail_at == at && at > 0 {
-            tail_at = at - 1;
-        }
-        s.dim(&line.repeat(tail_at)) + &s.warn(&g(s, "━", "=").repeat(at - tail_at))
-    } else {
-        s.dim(&line.repeat(at))
-    };
-    let mut dots = String::new();
-    for j in at + 1..n.saturating_sub(1) {
-        dots.push_str(if j > at + 1 && (n - 1 - j).is_multiple_of(3) {
-            pellet
-        } else {
-            " "
-        });
-    }
-    let end = if at + 1 < n { power } else { "" };
-    eaten + &head + &s.dim(&dots) + end
-}
-
-/// An uncommented `ILoveCandy` line in pacman.conf.
-pub fn candy_enabled(pacman_conf: &str) -> bool {
-    pacman_conf
-        .lines()
-        .any(|l| l.split('#').next().unwrap_or_default().trim() == "ILoveCandy")
-}
-
 /// `12s`, `2m04s`, `1h02m`.
 pub fn duration(d: Duration) -> String {
     let t = d.as_secs();
@@ -3272,6 +1357,23 @@ pub fn duration(d: Duration) -> String {
         60..3600 => format!("{}m{:02}s", t / 60, t % 60),
         _ => format!("{}h{:02}m", t / 3600, t % 3600 / 60),
     }
+}
+
+/// The receipt on exit 0; the failure block otherwise.
+pub fn closing(run: &Run, width: u16, transcript: &str, s: &Styles) -> Vec<String> {
+    lands::closing(run, usize::from(width), transcript, s)
+}
+
+/// Pac-Man's bar, `cells + 2` columns wide, in the shell's colours.
+fn track(pct: u8, cells: usize, mouth: Mouth, s: &Styles) -> String {
+    skin::bar(pct, cells + 2, mouth, s.colored())
+        .iter()
+        .map(|(part, t)| match part {
+            Part::Track => s.dim(t),
+            Part::Pac => s.warn(t),
+            Part::Full => s.success(t),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -3310,16 +1412,8 @@ mod tests {
         r
     }
 
-    fn view(layout: Layout, motif: Motif) -> View {
-        View {
-            layout,
-            motif,
-            candy: true,
-        }
-    }
-
-    fn draw(r: &Run, v: &View, h: u16, s: &Styles) -> Frame {
-        frame(r, v, Delivered::default(), 120, h, secs(120), None, s).0
+    fn draw(r: &Run, h: u16, s: &Styles) -> Frame {
+        frame(r, Delivered::default(), 120, h, secs(120), None, s).0
     }
 
     fn secs(n: u64) -> Duration {
@@ -3340,44 +1434,12 @@ mod tests {
         out
     }
 
-    fn all_views() -> Vec<View> {
-        Layout::ALL
-            .iter()
-            .flat_map(|&l| Motif::ALL.iter().map(move |&m| view(l, m)))
-            .collect()
-    }
-
-    #[test]
-    fn every_layout_and_motif_renders_the_fixture() {
-        let r = fixture_run();
-        for v in all_views() {
-            let f = draw(&r, &v, 40, &plain());
-            assert!(!f.region.is_empty(), "{:?}/{:?}", v.layout, v.motif);
-            let c = closing(&r, &v, 120, "/t", &plain());
-            if v.layout == Layout::Lands {
-                // Its own receipt: covered by its own tests.
-                assert!(c[0].contains("38 upgraded"), "{c:?}");
-                continue;
-            }
-            // A blank row and the command set the receipt apart.
-            assert_eq!(c[..2], ["", "pacman -Syu"], "{c:?}");
-            assert!(c[2].contains("38 eaten"), "{c:?}");
-            assert!(c.len() <= 14, "{c:?}");
-        }
-    }
-
     #[test]
     fn receipt_keeps_actionable_warnings_whole() {
         let mut r = fixture_run();
         let w = "Warning: The unit file of warp-svc.service changed on disk. Run 'systemctl daemon-reload' to reload units.";
         r.apply_line(w, Z);
-        let c = closing(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            120,
-            "/t",
-            &plain(),
-        );
+        let c = closing(&r, 120, "/t", &plain());
         // The thing to do, with what it is about.
         assert!(
             c.iter().any(|l| l.contains("systemctl daemon-reload")
@@ -3388,13 +1450,7 @@ mod tests {
         let mut r = fixture_run();
         let odd = "Warning: something odd happened and nothing says what to run about it.";
         r.apply_line(odd, Z);
-        let c = closing(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            120,
-            "/t",
-            &plain(),
-        );
+        let c = closing(&r, 120, "/t", &plain());
         assert!(
             c.iter()
                 .any(|l| l.ends_with("nothing says what to run about it.")),
@@ -3407,10 +1463,9 @@ mod tests {
     fn coloured_lines_go_up_in_colour_only_when_colour_is_on() {
         let mut r = empty();
         r.apply_line_styled("odd line", "\u{1b}[0;1modd line\u{1b}[0m", Z);
-        let v = view(Layout::Inline, Motif::Subtle);
-        let (f, _) = frame(&r, &v, Delivered::default(), 120, 40, Z, None, &colour());
+        let (f, _) = frame(&r, Delivered::default(), 120, 40, Z, None, &colour());
         assert_eq!(f.above, ["\u{1b}[0;1modd line\u{1b}[0m"]);
-        let (f, _) = frame(&r, &v, Delivered::default(), 120, 40, Z, None, &plain());
+        let (f, _) = frame(&r, Delivered::default(), 120, 40, Z, None, &plain());
         assert_eq!(f.above, ["odd line"]);
     }
 
@@ -3418,30 +1473,14 @@ mod tests {
     fn warnings_go_up_in_screen_order() {
         let mut r = empty();
         r.apply_line("warning: foo: local (2-1) is newer than extra (1-1)", Z);
-        let (f, _) = frame(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            Delivered::default(),
-            120,
-            40,
-            Z,
-            None,
-            &plain(),
-        );
+        let (f, _) = frame(&r, Delivered::default(), 120, 40, Z, None, &plain());
         assert_eq!(f.above, [">= newer than repo  foo  2-1 > extra 1-1"]);
     }
 
     #[test]
-    fn receipt_names_reboot_rebuild_snapshot_and_mirror() {
-        let c = closing(
-            &fixture_run(),
-            &view(Layout::Inline, Motif::Subtle),
-            120,
-            "/t",
-            &uni(),
-        )
-        .join("\n");
-        for want in ["reboot", "wps-office", "root 1001 → 1002", "luajit"] {
+    fn receipt_names_reboot_and_rebuild() {
+        let c = closing(&fixture_run(), 120, "/t", &uni()).join("\n");
+        for want in ["reboot", "wps-office"] {
             assert!(c.contains(want), "{want} missing in\n{c}");
         }
         assert!(!c.contains("not recognised"), "{c}");
@@ -3451,7 +1490,7 @@ mod tests {
     fn receipt_does_not_recount_what_scrollback_holds() {
         let mut r = fixture_run();
         r.unknown = vec!["odd".into(), "odder".into()];
-        let c = closing(&r, &view(Layout::Inline, Motif::Subtle), 120, "/t", &uni());
+        let c = closing(&r, 120, "/t", &uni());
         assert!(
             !c.iter()
                 .any(|l| l.contains("more lines") || l.contains("quiet")),
@@ -3464,8 +1503,8 @@ mod tests {
         let mut r = partial(151);
         r.apply_line("error: failed to commit transaction (conflicting files)", Z);
         r.finish(Some(1), secs(64));
-        let c = closing(&r, &view(Layout::Inline, Motif::Subtle), 120, "/t", &uni());
-        assert_eq!(c[2], "✗ pacman exit 1");
+        let c = closing(&r, 120, "/t", &uni());
+        assert!(c[0].starts_with("✗ pacman exit 1"), "{c:?}");
         assert!(
             c.iter()
                 .any(|l| l == "error: failed to commit transaction (conflicting files)")
@@ -3473,7 +1512,10 @@ mod tests {
         // The mirror error never recovered on a failed run: pinned too.
         assert!(c.iter().any(|l| l.contains("failed retrieving file")));
         assert!(c.iter().any(|l| l.contains("( 3/38) upgrading zstd")));
-        assert_eq!(c.last().map(String::as_str), Some("transcript: /t"));
+        assert_eq!(
+            c.last().map(String::as_str),
+            Some("full output: paclens transcript (/t)")
+        );
     }
 
     #[test]
@@ -3530,39 +1572,8 @@ mod tests {
     fn signal_failure_says_so() {
         let mut r = empty();
         r.finish(None, Z);
-        let c = closing(&r, &view(Layout::Nom, Motif::Arcade), 80, "/t", &uni());
-        assert!(c[2].contains("pacman stopped by a signal"), "{c:?}");
-    }
-
-    #[test]
-    fn inline_leaves_two_rows_and_no_blank_rows() {
-        let mid = partial(161);
-        for h in [40u16, 15, 6] {
-            let f = draw(&mid, &view(Layout::Inline, Motif::Subtle), h, &plain());
-            let cap = (usize::from(h) - 2).max(6).min(usize::from(h) - 1);
-            assert!(f.region.len() <= cap, "h={h}: {:?}", f.region);
-            assert!(
-                f.region.iter().all(|l| !l.is_empty()),
-                "h={h}: {:?}",
-                f.region
-            );
-        }
-    }
-
-    #[test]
-    fn inline_shows_header_phases_item_and_bar() {
-        let f = draw(
-            &partial(161),
-            &view(Layout::Inline, Motif::Subtle),
-            40,
-            &uni(),
-        );
-        let t = f.region.join("\n");
-        assert!(f.region[0].starts_with("pacman -Syu · 2m00s"), "{t}");
-        assert!(t.contains("download"), "{t}");
-        assert!(t.contains("13/38"), "{t}");
-        assert!(t.contains("openssh"), "{t}");
-        assert!(t.contains("] 34%") || t.contains("]  34%"), "{t}");
+        let c = closing(&r, 80, "/t", &uni());
+        assert!(c[0].contains("pacman stopped by a signal"), "{c:?}");
     }
 
     #[test]
@@ -3588,21 +1599,11 @@ mod tests {
         );
         r.apply_line(":: Running post-transaction hooks...", secs(1));
         r.apply_line("(1/2) Doing x...", secs(3));
-        let f = frame(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            Delivered::default(),
-            120,
-            40,
-            secs(15),
-            None,
-            &uni(),
-        )
-        .0;
+        let f = frame(&r, Delivered::default(), 120, 40, secs(15), None, &uni()).0;
         assert!(
             f.region
                 .iter()
-                .any(|l| l.contains("12s · usually 23s") && l.ends_with("est 52%")),
+                .any(|l| l.ends_with("60-x.hook  12s · usual 23s")),
             "{:?}",
             f.region
         );
@@ -3631,19 +1632,9 @@ mod tests {
         );
         r.apply_line(":: Running post-transaction hooks...", secs(1));
         r.apply_line("(1/2) Doing x...", secs(3));
-        let f = frame(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            Delivered::default(),
-            120,
-            40,
-            secs(30),
-            None,
-            &uni(),
-        )
-        .0;
+        let f = frame(&r, Delivered::default(), 120, 40, secs(30), None, &uni()).0;
         let t = f.region.join("\n");
-        assert!(t.contains("4s over") && !t.contains("est 99%"), "{t}");
+        assert!(t.contains("27s · usual 23s"), "{t}");
     }
 
     #[test]
@@ -3651,11 +1642,11 @@ mod tests {
         let runs = [partial(30), partial(120), partial(161), fixture_run()];
         for s in [plain(), colour()] {
             for r in &runs {
-                for v in all_views() {
-                    let f = frame(r, &v, Delivered::default(), 40, 30, secs(99), None, &s).0;
+                {
+                    let f = frame(r, Delivered::default(), 40, 30, secs(99), None, &s).0;
                     for l in &f.region {
                         let bare = strip(l);
-                        assert!(bare.width() <= 40, "{:?}: {bare:?}", v.layout);
+                        assert!(bare.width() <= 40, "{bare:?}");
                         // The last escape in a line is a reset (all, or colour).
                         if let Some(i) = l.rfind(ESC) {
                             let tail = &l[i..];
@@ -3674,71 +1665,28 @@ mod tests {
 
     #[test]
     fn colour_reaches_the_region() {
-        let f = draw(
-            &partial(161),
-            &view(Layout::Inline, Motif::Subtle),
-            40,
-            &colour(),
-        );
+        let f = draw(&partial(161), 40, &colour());
         assert!(f.region.iter().any(|l| l.contains(ESC)));
     }
 
     #[test]
     fn permanent_lines_are_delivered_once() {
         let mut r = partial(120);
-        for v in all_views() {
-            let (f1, d1) = frame(&r, &v, Delivered::default(), 120, 40, Z, None, &plain());
-            let (f2, d2) = frame(&r, &v, d1, 120, 40, Z, None, &plain());
-            assert!(f2.above.is_empty(), "{:?}: {:?}", v.layout, f2.above);
+        {
+            let (f1, d1) = frame(&r, Delivered::default(), 120, 40, Z, None, &plain());
+            let (f2, d2) = frame(&r, d1, 120, 40, Z, None, &plain());
+            assert!(f2.above.is_empty(), "{:?}", f2.above);
             assert_eq!(d1, d2);
             let _ = f1;
         }
-        let v = view(Layout::Inline, Motif::Subtle);
-        let (_, d) = frame(&r, &v, Delivered::default(), 120, 40, Z, None, &plain());
+        let (_, d) = frame(&r, Delivered::default(), 120, 40, Z, None, &plain());
         r.apply_line(":: Running post-transaction hooks...", Z);
         for l in ["odd one", "odd two", "odd three"] {
             r.apply_line(l, Z);
         }
         // Hook chatter: the live tail, never scrollback.
-        let (f, _) = frame(&r, &v, d, 120, 40, Z, None, &plain());
+        let (f, _) = frame(&r, d, 120, 40, Z, None, &plain());
         assert!(f.above.is_empty(), "{:?}", f.above);
-        assert!(
-            f.region.iter().any(|l| l.ends_with("odd three")),
-            "{:?}",
-            f.region
-        );
-    }
-
-    #[test]
-    fn nom_prints_settled_lines_once() {
-        let r = partial(12);
-        let v = view(Layout::Nom, Motif::Subtle);
-        let (f, d) = frame(&r, &v, Delivered::default(), 120, 40, Z, None, &plain());
-        assert_eq!(f.above, fixture_lines()[..12]);
-        assert_eq!(d.lines, 12);
-    }
-
-    #[test]
-    fn receipt_layout_prints_each_done_phase_once() {
-        let r = fixture_run();
-        let v = view(Layout::Receipt, Motif::Subtle);
-        let (f, d) = frame(&r, &v, Delivered::default(), 120, 40, Z, None, &uni());
-        assert_eq!(f.region.len(), 1);
-        assert!(
-            f.above
-                .contains(&"✓ download 38 · 702.91 MiB · 0s".to_string()),
-            "{:?}",
-            f.above
-        );
-        assert_eq!(d.phases, 7);
-        let mid = partial(120);
-        let (f, d) = frame(&mid, &v, Delivered::default(), 120, 40, Z, None, &uni());
-        assert!(
-            f.above.iter().any(|l| l.starts_with("✓ sync 5")),
-            "{:?}",
-            f.above
-        );
-        assert_eq!(d.phases, 2);
     }
 
     #[test]
@@ -3746,10 +1694,8 @@ mod tests {
         let lines = fixture_lines();
         let r = partial(58);
         let prompt = vec![lines[58].clone()];
-        let v = view(Layout::Inline, Motif::Subtle);
         let (f, d) = frame(
             &r,
-            &v,
             Delivered::default(),
             120,
             49,
@@ -3757,7 +1703,7 @@ mod tests {
             Some(&prompt),
             &plain(),
         );
-        assert!(f.region[0].starts_with("38 packages"), "{:?}", f.region);
+        assert!(f.region[2].contains("plan"), "{:?}", f.region);
         for repo in ["cachyos (", "core (", "extra (", "multilib ("] {
             assert!(
                 f.region.iter().any(|l| l.starts_with(repo)),
@@ -3773,12 +1719,11 @@ mod tests {
         assert_eq!(f.region.last(), Some(&lines[58]));
         // Lives in the region only.
         assert!(f.above.iter().all(|l| !l.contains("zed")), "{:?}", f.above);
-        let (f, _) = frame(&r, &v, d, 120, 49, Z, Some(&prompt), &plain());
+        let (f, _) = frame(&r, d, 120, 49, Z, Some(&prompt), &plain());
         assert!(f.above.is_empty());
         // Too short for all groups: the rest is counted, not dropped silently.
         let (f, _) = frame(
             &r,
-            &v,
             Delivered::default(),
             120,
             12,
@@ -3935,16 +1880,7 @@ mod tests {
     fn plan_is_wiped_after_the_answer() {
         let lines = fixture_lines();
         let r = partial(60);
-        let (f, _) = frame(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            Delivered::default(),
-            120,
-            49,
-            Z,
-            None,
-            &plain(),
-        );
+        let (f, _) = frame(&r, Delivered::default(), 120, 49, Z, None, &plain());
         assert!(
             !f.above.contains(&lines[15]) && !f.above.contains(&lines[58]),
             "{:?}",
@@ -3959,16 +1895,7 @@ mod tests {
             "…".to_string(),
             ":: Proceed with installation? [Y/n]".to_string(),
         ];
-        let (f, _) = frame(
-            &r,
-            &view(Layout::Receipt, Motif::Arcade),
-            Delivered::default(),
-            120,
-            40,
-            Z,
-            Some(&rows),
-            &plain(),
-        );
+        let (f, _) = frame(&r, Delivered::default(), 120, 40, Z, Some(&rows), &plain());
         assert_eq!(f.region, rows);
     }
 
@@ -3980,7 +1907,6 @@ mod tests {
             }
         };
         let hook = "[2026-10-16T11:37:25+0530] [ALPM] running 'rebuild-detector.hook'...";
-        let v = view(Layout::Inline, Motif::Subtle);
         for frame_between in [true, false] {
             let mut r = empty();
             log(
@@ -3996,12 +1922,12 @@ mod tests {
             }
             let mut d = Delivered::default();
             if frame_between {
-                let (f, sent) = frame(&r, &v, d, 120, 40, Z, None, &plain());
+                let (f, sent) = frame(&r, d, 120, 40, Z, None, &plain());
                 assert!(f.above.contains(&"foreign foo".to_string()));
                 d = sent;
             }
             log(&mut r, hook);
-            let (f, _) = frame(&r, &v, d, 120, 40, Z, None, &plain());
+            let (f, _) = frame(&r, d, 120, 40, Z, None, &plain());
             assert!(
                 !f.above.contains(&"foreign foo".to_string()),
                 "{:?}",
@@ -4030,17 +1956,11 @@ mod tests {
         r.apply_line(&format!("{} y", lines[58]), Z);
         r.apply_line(":: Running post-transaction hooks...", Z);
         r.apply_line("custom hook notice", Z);
-        let v = view(Layout::Inline, Motif::Subtle);
-        let (f, _) = frame(&r, &v, Delivered::default(), 120, 49, Z, None, &plain());
+        let (f, _) = frame(&r, Delivered::default(), 120, 49, Z, None, &plain());
         assert!(
             !f.above.contains(&"custom hook notice".to_string()),
             "{:?}",
             f.above
-        );
-        assert!(
-            f.region.iter().any(|l| l.ends_with("custom hook notice")),
-            "{:?}",
-            f.region
         );
     }
 
@@ -4057,14 +1977,14 @@ mod tests {
             r.apply_line(l, Z);
         }
         let _ = lines;
-        let f = draw(&r, &view(Layout::Inline, Motif::Subtle), 40, &plain());
+        let f = draw(&r, 40, &plain());
         assert!(
             !f.region.iter().any(|l| l.contains("Building image")),
             "{:?}",
             f.region
         );
         r.apply_line("mime output", Z);
-        let f = draw(&r, &view(Layout::Inline, Motif::Subtle), 40, &plain());
+        let f = draw(&r, 40, &plain());
         assert!(
             f.region.iter().any(|l| l.contains("mime output")),
             "{:?}",
@@ -4082,20 +2002,10 @@ mod tests {
             queued: false,
             stalled: false,
             stalled_since: None,
-            seen: Vec::new(),
             done_at: None,
         });
         for w in [1u16, 10, 23, 24] {
-            let _ = frame(
-                &r,
-                &view(Layout::Inline, Motif::Subtle),
-                Delivered::default(),
-                w,
-                40,
-                Z,
-                None,
-                &plain(),
-            );
+            let _ = frame(&r, Delivered::default(), w, 40, Z, None, &plain());
         }
     }
 
@@ -4109,19 +2019,15 @@ mod tests {
             queued: false,
             stalled: false,
             stalled_since: None,
-            seen: Vec::new(),
             done_at: None,
         });
         // Colour too: the bar's escape codes must not eat the line's width.
         for st in [plain(), colour()] {
             for w in [80u16, 120, 154, 181] {
-                let v = view(Layout::Inline, Motif::Subtle);
-                let f = frame(&r, &v, Delivered::default(), w, 40, Z, None, &st).0;
+                let f = frame(&r, Delivered::default(), w, 40, Z, None, &st).0;
                 let row = f.region.iter().find(|l| l.contains("zed")).unwrap();
                 let row = strip(row);
-                // A narrow screen drops the numbers whole rather than cut them.
                 assert!(row.ends_with("40%"), "w={w}: {row:?}");
-                assert_eq!(row.contains("00:02:51"), w >= 120, "w={w}: {row:?}");
                 assert!(row.width() < usize::from(w), "w={w}");
             }
         }
@@ -4142,7 +2048,7 @@ mod tests {
         d.total = Some(79);
         r.in_flight.retain(|f| !f.queued);
         r.in_flight.truncate(1);
-        let f = draw(&r, &view(Layout::Inline, Motif::Subtle), 40, &plain());
+        let f = draw(&r, 40, &plain());
         assert!(
             !f.region.iter().any(|l| strip(l).contains("queued")),
             "{:?}",
@@ -4163,7 +2069,7 @@ mod tests {
         let _ = lines;
         // Outside the hooks a warning is a message for the user: it goes up
         // at once and stays.
-        let f = draw(&r, &view(Layout::Inline, Motif::Subtle), 40, &plain());
+        let f = draw(&r, 40, &plain());
         assert!(
             f.above.iter().any(|l| l.contains("daemon-reload")),
             "{:?}",
@@ -4180,8 +2086,7 @@ mod tests {
         r.apply_line("(1/38) upgrading ydotool", Z);
         r.apply_line("Make sure your user is in the `input` group", Z);
         r.apply_line("(2/38) upgrading zed", Z);
-        let v = view(Layout::Inline, Motif::Subtle);
-        let (f, _) = frame(&r, &v, Delivered::default(), 120, 49, Z, None, &plain());
+        let (f, _) = frame(&r, Delivered::default(), 120, 49, Z, None, &plain());
         assert!(
             f.above.iter().any(|l| l.contains("`input` group")),
             "{:?}",
@@ -4193,16 +2098,7 @@ mod tests {
     fn long_idle_prompt_is_kept_verbatim() {
         let r = partial(1);
         let rows = vec![":: Replace foo with extra/bar? [Y/n]".to_string()];
-        let (f, _) = frame(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            Delivered::default(),
-            12,
-            40,
-            Z,
-            Some(&rows),
-            &plain(),
-        );
+        let (f, _) = frame(&r, Delivered::default(), 12, 40, Z, Some(&rows), &plain());
         assert_eq!(f.region, rows);
     }
 
@@ -4214,19 +2110,18 @@ mod tests {
             r.apply_line("before plan", Z);
             r.apply_line(&lines[13], Z);
             r.apply_line("odd notice", Z);
-            let v = view(Layout::Inline, Motif::Subtle);
-            let (f, d) = frame(&r, &v, Delivered::default(), 120, height, Z, None, &plain());
+            let (f, d) = frame(&r, Delivered::default(), 120, height, Z, None, &plain());
             let mut above = f.above;
             for l in &lines[14..59] {
                 r.apply_line(l, Z);
             }
             let prompt = vec![lines[58].clone()];
-            let (f, d) = frame(&r, &v, d, 120, height, Z, Some(&prompt), &plain());
+            let (f, d) = frame(&r, d, 120, height, Z, Some(&prompt), &plain());
             above.extend(f.above);
             r.apply_line(&lines[59], Z);
             r.apply_line(":: Running post-transaction hooks...", Z);
             r.apply_line("after prompt", Z);
-            let (f, _) = frame(&r, &v, d, 120, height, Z, None, &plain());
+            let (f, _) = frame(&r, d, 120, height, Z, None, &plain());
             above.extend(f.above);
             for t in ["before plan", "odd notice"] {
                 let n = above.iter().filter(|l| *l == t).count();
@@ -4244,15 +2139,6 @@ mod tests {
     }
 
     #[test]
-    fn candy_bar_follows_pacman_rule() {
-        let p = plain();
-        assert_eq!(bar(50, 10, true, &p), "-----C o  ");
-        assert_eq!(bar(51, 10, true, &p), "-----c o  ");
-        assert_eq!(bar(0, 10, true, &p), "C   o  o  ");
-        assert_eq!(bar(100, 10, true, &p), "----------");
-    }
-
-    #[test]
     fn candy_bar_matches_pacman_on_screen() {
         // Fixture lines 101 and 105: 3% and 4% of pacman's 64-cell bar.
         let lines = fixture_lines();
@@ -4261,27 +2147,15 @@ mod tests {
                 .split_once('[')
                 .and_then(|(_, r)| r.split_once(']'))
                 .map(|(b, _)| b.to_string());
-            assert_eq!(Some(bar(pct, 64, true, &plain())), on_screen);
+            assert_eq!(
+                Some(
+                    track(pct, 64, Mouth::Chew, &plain())
+                        .trim_matches(['[', ']'])
+                        .to_string()
+                ),
+                on_screen
+            );
         }
-    }
-
-    #[test]
-    fn hash_bar_without_candy() {
-        assert_eq!(bar(50, 10, false, &plain()), "#####-----");
-    }
-
-    #[test]
-    fn candy_head_is_bold_yellow() {
-        let b = bar(50, 10, true, &colour());
-        assert!(b.contains(ESC) && strip(&b) == "-----C o  ", "{b:?}");
-    }
-
-    #[test]
-    fn candy_read_from_pacman_conf() {
-        assert!(candy_enabled("[options]\nILoveCandy\n"));
-        assert!(candy_enabled("[options]\n  ILoveCandy   # yes\n"));
-        assert!(!candy_enabled("#ILoveCandy\n"));
-        assert!(!candy_enabled("[options]\nColor\n"));
     }
 
     #[test]
@@ -4289,80 +2163,6 @@ mod tests {
         assert_eq!(duration(secs(12)), "12s");
         assert_eq!(duration(secs(124)), "2m04s");
         assert_eq!(duration(secs(3725)), "1h02m");
-    }
-
-    #[test]
-    fn end_line_per_outcome_and_motif() {
-        let mut r = fixture_run();
-        r.finish(Some(0), secs(124));
-        assert_eq!(
-            end_line(&r, Motif::Arcade, &uni()),
-            "ᗧ·· 38 eaten in 2m04s · 702.9 MiB downloaded · +1.3 MiB on disk"
-        );
-        assert_eq!(
-            end_line(&r, Motif::Subtle, &uni()),
-            "✓ 38 eaten in 2m04s · 702.9 MiB downloaded · +1.3 MiB on disk"
-        );
-        assert_eq!(
-            end_line(&r, Motif::Arcade, &plain()),
-            "C.. 38 eaten in 2m04s - 702.9 MiB downloaded - +1.3 MiB on disk"
-        );
-        let mut f = empty();
-        f.finish(Some(1), Z);
-        assert_eq!(end_line(&f, Motif::Subtle, &uni()), "✗ pacman exit 1");
-        assert_eq!(end_line(&f, Motif::Arcade, &uni()), "ᗣ pacman exit 1");
-    }
-
-    #[test]
-    fn clean_board_when_nothing_changed() {
-        let mut r = empty();
-        r.apply_log(
-            crate::update_view::log_line::classify_log(
-                "[2026-10-16T11:35:36+0530] [PACMAN] Running 'pacman -Syu'",
-            )
-            .map(|x| x.1)
-            .unwrap_or(crate::update_view::log_line::LogEvent::Other),
-            Z,
-        );
-        r.apply_line(" there is nothing to do", Z);
-        r.finish(Some(0), secs(3));
-        let l = end_line(&r, Motif::Subtle, &uni());
-        assert!(l.contains("nothing to do") && !l.contains("eaten"), "{l}");
-    }
-
-    #[test]
-    fn unknown_outcome_says_so() {
-        let mut r = partial(12);
-        r.finish(Some(0), Z);
-        let l = end_line(&r, Motif::Subtle, &uni());
-        assert_eq!(l, "? pacman exit 0 · result unknown (no pacman.log entry)");
-    }
-
-    #[test]
-    fn arcade_lane_has_one_dot_per_package_left() {
-        let f = draw(
-            &partial(161),
-            &view(Layout::Inline, Motif::Arcade),
-            40,
-            &uni(),
-        );
-        let lane = f.region.iter().find(|l| l.contains('ᗧ'));
-        let dots = lane.map(|l| l.matches('·').count());
-        assert_eq!(dots, Some(38 - 13), "{:?}", f.region);
-    }
-
-    #[test]
-    fn arcade_receipt_heads_the_to_do_tier_with_a_ghost() {
-        let c = closing(
-            &fixture_run(),
-            &view(Layout::Inline, Motif::Arcade),
-            120,
-            "/t",
-            &uni(),
-        );
-        assert!(c.iter().any(|l| l == "  ᗣ to do"), "{c:?}");
-        // A reboot ends the session: it is the last step.
-        assert!(c.iter().any(|l| l.starts_with("    2 reboot")), "{c:?}");
     }
 
     #[test]
@@ -4417,16 +2217,7 @@ mod tests {
             "Make sure your user is in the `input` group:",
             "  $ usermod -aG input $USER",
         ]);
-        let (f, _) = frame(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            Delivered::default(),
-            120,
-            40,
-            Z,
-            None,
-            &plain(),
-        );
+        let (f, _) = frame(&r, Delivered::default(), 120, 40, Z, None, &plain());
         let msg: Vec<&String> = f.above.iter().filter(|l| l.contains(" | ")).collect();
         assert_eq!(msg.len(), 2, "{:?}", f.above);
         // The name once, right-aligned, then the gutter on every line.
@@ -4444,71 +2235,9 @@ mod tests {
             "Make sure your user is in the `input` group:",
             "  $ usermod -aG input $USER",
         ]);
-        let c = closing(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            160,
-            "/t",
-            &plain(),
-        );
+        let c = closing(&r, 160, "/t", &plain());
         let step = c.iter().find(|l| l.contains("usermod -aG input $USER"));
-        assert!(
-            step.is_some_and(|l| l.contains("<- ydotool") && l.contains("input` group")),
-            "{c:?}"
-        );
-    }
-
-    #[test]
-    fn a_quiet_package_message_is_good_to_know() {
-        let r = with_message(&["You can add custom flags in user-flags.conf"]);
-        let c = closing(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            160,
-            "/t",
-            &plain(),
-        );
-        let at = c.iter().position(|l| l.contains("good to know"));
-        let row = c
-            .iter()
-            .position(|l| l.contains("ydotool") && l.contains("custom flags"));
-        assert!(at.zip(row).is_some_and(|(a, b)| b > a), "{c:?}");
-    }
-
-    #[test]
-    fn track_without_colour_is_pacman_bar_in_brackets() {
-        assert_eq!(track(50, 10, Mouth::Chew, &plain()), "[-----C o  ]");
-        assert_eq!(track(100, 4, Mouth::Over, &plain()), "[---c]");
-    }
-
-    #[test]
-    fn track_in_colour_is_the_maze() {
-        let strip = |t: String| strip(&t);
-        let t = strip(track(50, 10, Mouth::Chew, &colour()));
-        assert_eq!(t.width(), 12);
-        assert!(t.starts_with("──────ᗧ"), "{t}");
-        assert!(t.ends_with('•'), "{t}");
-        // Half a cell further, the mouth is shut: it chews as bytes arrive.
-        // One half step in four the mouth is shut: it chews as bytes arrive.
-        let t = strip(track(63, 10, Mouth::Chew, &colour()));
-        assert!(t.contains('●') && !t.contains('ᗧ'), "{t}");
-        // Stalled: shut; a ghost behind once it is a stall.
-        let t = strip(track(50, 10, Mouth::Wait, &colour()));
-        assert!(t.contains("─●") && !t.contains('ᗣ'), "{t}");
-        let t = strip(track(50, 10, Mouth::Haunt, &colour()));
-        assert!(t.contains("ᗣ─●"), "{t}");
-        // An estimate looks like one.
-        let t = strip(track(50, 10, Mouth::Guess, &colour()));
-        assert!(
-            t.starts_with("╌╌") && t.contains('◦') && t.ends_with('○'),
-            "{t}"
-        );
-        let t = strip(track(99, 10, Mouth::Over, &colour()));
-        assert!(t.ends_with("ᗣ╌●") && t.width() == 12, "{t}");
-        assert_eq!(
-            strip(track(100, 10, Mouth::Chew, &colour())),
-            format!("{}✓", "─".repeat(11))
-        );
+        assert!(step.is_some_and(|l| l.contains("<- ydotool")), "{c:?}");
     }
 
     #[test]
@@ -4524,27 +2253,6 @@ mod tests {
     }
 
     #[test]
-    fn a_step_drops_its_lead_in() {
-        let r = with_message(&[
-            "Make sure your user is in the `input` group by running the following command:",
-            "  $ usermod -aG input $USER",
-        ]);
-        let c = closing(
-            &r,
-            &view(Layout::Inline, Motif::Subtle),
-            160,
-            "/t",
-            &plain(),
-        );
-        assert!(
-            c.iter().any(|l| l.contains(
-                "usermod -aG input $USER  Make sure your user is in the `input` group  "
-            )),
-            "{c:?}"
-        );
-    }
-
-    #[test]
     fn sentence_head_is_the_first_sentence_less_its_marks() {
         assert_eq!(
             sentence_head("==> INFO: Reboot is recommended due to x. More."),
@@ -4554,84 +2262,6 @@ mod tests {
             sentence_head("Warning: The unit changed on disk."),
             "The unit changed on disk"
         );
-    }
-
-    #[test]
-    fn preview_keeps_a_path_whole() {
-        let t =
-            "You can add custom permanent flags for Obsidian in .config/obsidian/user-flags.conf";
-        assert_eq!(preview(t, 200), t);
-        let p = preview(t, 60);
-        assert!(
-            p.ends_with(" .config/obsidian/user-flags.conf") && p.contains('…'),
-            "{p}"
-        );
-        assert!(p.width() <= 60, "{p}");
-        assert_eq!(preview("no path at all here", 10), "no path…");
-    }
-
-    #[test]
-    fn a_short_wait_is_dim_and_a_stall_is_amber() {
-        let ga = Gauge {
-            left: 10,
-            size: true,
-            rate: true,
-            cells: 10,
-        };
-        let c = colour();
-        let t = |r: &str| {
-            gauge_tail(
-                &ga,
-                50,
-                false,
-                false,
-                None,
-                Some(("1/2 MiB".into(), r.into(), String::new())),
-                &c,
-            )
-        };
-        let paint_of = |segs: Vec<Seg>| {
-            segs.into_iter()
-                .find(|x| x.1.contains("stalled"))
-                .map(|x| x.0)
-        };
-        assert!(matches!(paint_of(t("stalled 2s")), Some(Paint::Dim)));
-        assert!(matches!(paint_of(t("stalled")), Some(Paint::Dim)));
-        assert!(matches!(paint_of(t("stalled 3s")), Some(Paint::Warn)));
-    }
-
-    #[test]
-    fn comet_tail_spans_what_was_eaten_since() {
-        let t = strip(&comet(50, 10, Mouth::Chew, Some(25), &colour()));
-        assert!(t.starts_with("───━━━ᗧ"), "{t}");
-        // No tail on a still file, or past a stall.
-        let t = strip(&comet(50, 10, Mouth::Chew, Some(50), &colour()));
-        assert!(t.starts_with("──────ᗧ"), "{t}");
-        let t = strip(&comet(50, 10, Mouth::Wait, Some(25), &colour()));
-        assert!(!t.contains('━'), "{t}");
-    }
-
-    #[test]
-    fn cut_words_ends_on_a_word() {
-        assert_eq!(
-            cut_words("Make sure your user is in the group", 22),
-            "Make sure your user…"
-        );
-        assert_eq!(cut_words("short", 22), "short");
-    }
-
-    #[test]
-    fn receipt_drops_in_and_ends_as_itself() {
-        let r = fixture_run();
-        let v = view(Layout::Inline, Motif::Subtle);
-        let f = closing_frames(&r, &v, 120, "/t", &colour());
-        assert_eq!(f.len(), 2 + EAT_IN);
-        assert_eq!(f.last(), Some(&closing(&r, &v, 120, "/t", &colour())));
-        // The rows arrive: an early frame holds fewer than the last.
-        assert!(f[2].len() < f[f.len() - 1].len(), "{f:?}");
-        assert!(closing_frames(&r, &v, 120, "/t", &plain()).is_empty());
-        // No time ribbon in the receipt.
-        assert!(!f.last().is_some_and(|c| c.iter().any(|l| l.contains('━'))));
     }
 
     #[test]
@@ -4653,240 +2283,6 @@ mod tests {
         assert_eq!(queued_row(&n, 4, 12, &s), "4 queued  …");
     }
 
-    fn text(segs: &[Seg]) -> String {
-        segs.iter().map(|(_, t)| t.as_str()).collect()
-    }
-
-    fn running(k: PhaseKind, done: usize) -> Phase {
-        let mut r = empty();
-        let mut p = r
-            .phases
-            .remove(r.phases.iter().position(|p| p.kind == k).unwrap_or(0));
-        p.state = PhaseState::Running;
-        p.started = Some(Z);
-        p.done = done;
-        p
-    }
-
-    #[test]
-    fn plan_says_resolving_then_waiting() {
-        assert_eq!(plan_state(None).as_deref(), Some("resolving"));
-        assert_eq!(plan_state(Some("[Y/n]")).as_deref(), Some("waiting [Y/n]"));
-        // The list itself is being read: its count says it.
-        // The table pacman prints is not progress: still resolving.
-        let r = text(&phase_row(
-            &running(PhaseKind::Plan, 36),
-            None,
-            secs(3),
-            &uni(),
-        ));
-        assert!(r.contains("· resolving") && !r.contains("36"), "{r}");
-        let s = uni();
-        let p = running(PhaseKind::Plan, 0);
-        let r = text(&phase_row(&p, None, secs(1), &s));
-        assert!(
-            r.contains("plan") && r.contains("· resolving") && r.ends_with("1s"),
-            "{r}"
-        );
-        let p = running(PhaseKind::Plan, 79);
-        let row = phase_row(&p, Some("[Y/n]"), secs(1), &s);
-        let r = text(&row);
-        assert!(
-            r.starts_with("? plan") && r.contains("· waiting [Y/n]"),
-            "{r}"
-        );
-        assert!(!r.contains("79"), "{r}");
-    }
-
-    #[test]
-    fn sync_has_one_row_per_started_db() {
-        let mut r = empty();
-        r.dbs = vec!["core".into(), "extra".into(), "multilib".into()];
-        r.db_live.insert("core".into(), (100, String::new()));
-        r.db_live
-            .insert("extra".into(), (48, "4.1 MiB 4.71 MiB/s 00:00".into()));
-        assert_eq!(dbs_done(&r), 1);
-        let s = plain();
-        let ga = gauge(&r, 120);
-        let rows: Vec<String> = sync_rows(&r, &ga, Z, &s).iter().map(|k| text(k)).collect();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0], "x core");
-        assert!(
-            rows[1].starts_with("> extra") && rows[1].contains("4.1 MiB"),
-            "{}",
-            rows[1]
-        );
-        assert!(rows[1].trim_end().ends_with("48%"), "{}", rows[1]);
-        // Started, nothing drawn yet: a name and the mark, no bar.
-        assert_eq!(rows[2].trim_end(), "> multilib");
-    }
-
-    #[test]
-    fn checks_row_names_the_step_it_is_on_without_a_total() {
-        let s = plain();
-        let mut p = running(PhaseKind::Checks, 2);
-        p.detail = Some("loading package files".into());
-        let mut r = empty();
-        r.live_check = Some(("loading package files".into(), 40));
-        let ga = gauge(&r, 120);
-        let mut row = phase_row(&p, None, secs(1), &s);
-        assert!(
-            text(&row).contains("step 2") && !text(&row).contains("steps"),
-            "{}",
-            text(&row)
-        );
-        let label = row.clone();
-        row.extend(check_now(&r, &p, &ga, &label, &s));
-        let t = text(&row);
-        assert!(
-            t.contains("step 2 ") && t.contains("1s  loading package files"),
-            "{t}"
-        );
-        assert!(t.trim_end().ends_with("40%"), "{t}");
-        // Done: the steps it took.
-        p.state = PhaseState::Done;
-        p.ended = Some(secs(2));
-        assert!(text(&phase_row(&p, None, secs(3), &s)).contains("2 steps"));
-    }
-
-    #[test]
-    fn done_hook_says_under_or_over_its_usual_time() {
-        let s = uni();
-        let t = |a, b| vs_usual(secs(a), secs(b), &s).map(|x| x.1);
-        assert_eq!(t(20, 26).as_deref(), Some(" · 6s under usual"));
-        // Whole seconds on screen: 20.9s under 30s is `20s`, so 10s under.
-        let d = vs_usual(Duration::from_millis(20_900), secs(30), &s).map(|x| x.1);
-        assert_eq!(d.as_deref(), Some(" · 10s under usual"));
-        // 0.9s against 1s: a tenth, not a second.
-        let d = vs_usual(Duration::from_millis(900), secs(1), &s);
-        assert!(d.is_none());
-        assert_eq!(t(30, 26).as_deref(), Some(" · 4s over usual"));
-        assert_eq!(t(26, 26), None);
-    }
-
-    #[test]
-    fn live_package_row_carries_its_position() {
-        assert_eq!(position((41, 79)), "  41/79");
-        let mut r = empty();
-        for l in fixture_lines() {
-            r.apply_line(&l, Z);
-            if r.current() == Some(PhaseKind::Packages) {
-                break;
-            }
-        }
-        r.observe_screen(
-            &["( 3/38) upgrading nss                      [------C o o]  40%".to_string()],
-            Z,
-        );
-        assert_eq!(r.live_at, Some((3, 38)));
-        let ga = gauge(&r, 120);
-        let rows: Vec<String> = children(&r, &ga, 120, 10, Z, &plain())
-            .iter()
-            .map(|k| text(k))
-            .collect();
-        let live = rows.iter().find(|t| t.contains("40%"));
-        assert!(live.is_some_and(|t| t.contains("3/38")), "{rows:?}");
-    }
-
-    #[test]
-    fn receipt_is_one_column_at_any_width() {
-        let r = fixture_run();
-        for w in [100u16, 220] {
-            let c = closing(&r, &view(Layout::Nom, Motif::Subtle), w, "/t", &plain());
-            let at = |t: &str| c.iter().position(|l| l.contains(t));
-            let (todo, know) = (at("to do"), at("good to know"));
-            assert!(todo.is_some() && know.is_some(), "{c:#?}");
-            assert!(todo < know, "{c:#?}");
-            // Under it, not beside it: the heading starts the row.
-            let k = &c[know.unwrap_or_default()];
-            assert!(k.starts_with("  - good to know"), "{k}");
-            // A blank row between the two blocks.
-            assert!(c[know.unwrap_or_default() - 1].is_empty(), "{c:#?}");
-        }
-    }
-
-    #[test]
-    fn running_sync_counts_dbs_done() {
-        let r = text(&phase_row(
-            &running(PhaseKind::Sync, 4),
-            None,
-            secs(1),
-            &uni(),
-        ));
-        assert!(r.contains("4 done"), "{r}");
-    }
-
-    #[test]
-    fn narrow_running_hook_keeps_its_whole_name_and_height() {
-        use crate::update_view::medians::Median;
-        let medians = HashMap::from([("60-x.hook".to_string(), Median { secs: 23, runs: 51 })]);
-        let mut r = Run::new("pacman -Syu", medians, HashMap::new());
-        for l in [
-            "[2026-10-16T11:37:21+0530] [ALPM] transaction completed",
-            "[2026-10-16T11:37:21+0530] [ALPM] running '50-a.hook'...",
-            "[2026-10-16T11:37:22+0530] [ALPM] running '60-x.hook'...",
-        ] {
-            if let Some((_, ev)) = crate::update_view::log_line::classify_log(l) {
-                r.apply_log(ev, secs(1));
-            }
-        }
-        r.apply_line(":: Running post-transaction hooks...", secs(1));
-        r.apply_line("(1/2) Arming ConditionNeedsUpdate...", secs(1));
-        r.apply_line(
-            "(2/2) Checking which packages need to be rebuilt...",
-            secs(2),
-        );
-        let ga = gauge(&r, 70);
-        let rows: Vec<String> = children(&r, &ga, 70, 10, secs(9), &uni())
-            .iter()
-            .map(|k| text(k))
-            .collect();
-        assert!(
-            rows.iter()
-                .any(|t| t.contains("Checking which packages need to be rebuilt")),
-            "{rows:?}"
-        );
-        // Two rows for the running hook; the done one above gave its row up.
-        assert_eq!(rows.len(), 2, "{rows:?}");
-    }
-
-    #[test]
-    fn live_package_keeps_its_old_version_while_a_shorter_bar_fits() {
-        let mut r = empty();
-        for l in fixture_lines() {
-            r.apply_line(&l, Z);
-            if r.current() == Some(PhaseKind::Packages) {
-                break;
-            }
-        }
-        let name = r
-            .packages
-            .first()
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        r.observe_screen(
-            &[format!(
-                "( 3/38) upgrading {name}                      [------C o o]  40%"
-            )],
-            Z,
-        );
-        if let Some(p) = r.packages.first_mut() {
-            p.old = Some("3.117.0-1.1".into());
-            p.new = Some("3.118.0-1.1".into());
-        }
-        let old = Some("3.117.0-1.1".to_string());
-        let ga = gauge(&r, 100);
-        let rows: Vec<String> = children(&r, &ga, 100, 10, Z, &plain())
-            .iter()
-            .map(|k| text(k))
-            .collect();
-        let live = rows.iter().find(|t| t.contains("40%"));
-        assert!(
-            live.is_some_and(|t| old.as_ref().is_some_and(|o| t.contains(o.as_str()))),
-            "{rows:?}"
-        );
-    }
-
     #[test]
     fn clock_waits_for_pacmans_first_phase() {
         let mut r = empty();
@@ -4896,84 +2292,18 @@ mod tests {
     }
 
     #[test]
-    fn narrow_live_package_cuts_its_old_version_rather_than_drop_it() {
-        let mut r = empty();
-        for l in fixture_lines() {
-            r.apply_line(&l, Z);
-            if r.current() == Some(PhaseKind::Packages) {
-                break;
-            }
-        }
-        let name = r
-            .packages
-            .first()
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        r.observe_screen(
-            &[format!(
-                "(17/79) upgrading {name}                      [------C o o]   0%"
-            )],
-            Z,
-        );
-        if let Some(p) = r.packages.first_mut() {
-            p.old = Some("155.0.8059.84-1".into());
-            p.new = Some("156.0.8078.47-1".into());
-        }
-        // run1's longest name sets a wide name column, as on the owner's run.
-        let mut long = r.packages[0].clone();
-        long.name = "lib32-vulkan-mesa-implicit-layers".into();
-        r.packages.push(long);
-        let ga = gauge(&r, 100);
-        let rows: Vec<String> = children(&r, &ga, 100, 10, Z, &plain())
-            .iter()
-            .map(|k| text(k))
-            .collect();
-        let live = rows
-            .iter()
-            .find(|t| t.contains("0%"))
-            .cloned()
-            .unwrap_or_default();
-        // Something of the old version before the arrow, the new one whole.
-        let (before, after) = live.split_once("->").unwrap_or_default();
-        assert!(
-            before.contains("-1") && after.contains("156.0.8078.47-1"),
-            "{live}"
-        );
-        assert!(live.contains("17/79") && live.width() <= 100, "{live}");
-    }
-
-    #[test]
     fn eta_is_unknown_while_nothing_moves() {
         assert_eq!(known_eta("0.00 B/s", "00:00".into()), "--:--");
         assert_eq!(known_eta("2.3 MiB/s", "00:12".into()), "00:12");
     }
 
     #[test]
-    fn narrow_check_bar_starts_after_its_name() {
-        let s = plain();
-        let mut p = running(PhaseKind::Checks, 2);
-        p.detail = Some("checking package integrity".into());
-        let mut r = empty();
-        r.live_check = Some(("checking package integrity".into(), 51));
-        let ga = gauge(&r, 100);
-        let row = phase_row(&p, None, secs(2), &s);
-        let mut all = row.clone();
-        all.extend(check_now(&r, &p, &ga, &row, &s));
-        let t = text(&all);
-        assert!(t.trim_end().ends_with("51%") && t.width() <= 100, "{t}");
-    }
-
-    #[test]
     fn nothing_is_drawn_before_pacmans_first_phase() {
         let mut r = empty();
-        for v in all_views() {
-            assert!(draw(&r, &v, 40, &plain()).region.is_empty());
+        {
+            assert!(draw(&r, 40, &plain()).region.is_empty());
         }
         r.apply_line(":: Synchronizing package databases...", secs(1));
-        assert!(
-            !draw(&r, &view(Layout::Inline, Motif::Subtle), 40, &plain())
-                .region
-                .is_empty()
-        );
+        assert!(!draw(&r, 40, &plain()).region.is_empty());
     }
 }
