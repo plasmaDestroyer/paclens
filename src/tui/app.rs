@@ -233,6 +233,9 @@ pub struct LogView {
 
 /// A question one key answers.
 const YES_NO: &str = "confirm manually";
+const PAGER: &str = "review or pager";
+/// Quiet enough for a line that is plainly a question.
+const CLEAR_QUIET: std::time::Duration = std::time::Duration::from_millis(80);
 
 /// The inline execution console: a vt100 screen fed by the pty's raw output
 /// (exact passthrough); `done` set when the session finished.
@@ -280,32 +283,20 @@ impl ExecView {
     pub fn feed(&mut self, bytes: &[u8]) {
         let row = self.parser.screen().cursor_position().0;
         self.parser.process(bytes);
-        if let Some(d) = &mut self.dashboard {
-            if d.focus == Focus::Proceed {
-                d.focus = Focus::Watch;
-                self.waiting = None;
-            }
-            if d.foreground.is_none()
-                && bytes.contains(&b'\n')
-                && self.parser.screen().contents().contains("Sorry, try again")
-            {
-                d.retry = true;
-            }
+        if let Some(d) = &mut self.dashboard
+            && d.foreground.is_none()
+            && bytes.contains(&b'\n')
+            && self.parser.screen().contents().contains("Sorry, try again")
+        {
+            d.retry = true;
         }
         self.quiet_since = std::time::Instant::now();
         if self.parser.screen().cursor_position().0 != row || bytes.contains(&b'\n') {
             self.typed = false;
             self.waiting = None;
             self.notified = false;
-            // Answered: back to the picture. Only after a y/n, since a pager
-            // scrolls on enter and must keep its keys.
-            let alternate = self.parser.screen().alternate_screen();
-            if let Some(d) = &mut self.dashboard
-                && d.opened == Some(YES_NO)
-                && !alternate
-            {
-                d.opened = None;
-                d.focus = Focus::Watch;
+            if let Some(d) = &mut self.dashboard {
+                d.answered();
             }
         }
     }
@@ -341,22 +332,30 @@ impl ExecView {
         if self.done.is_some()
             || self.typed
             || self.waiting.is_some()
-            || now.saturating_duration_since(self.quiet_since) < full_auto::QUIET
+            || now.saturating_duration_since(self.quiet_since) < CLEAR_QUIET
         {
             return None;
         }
         // The question is on the live screen, wherever the user scrolled to:
         // full auto must never answer an old line.
-        let screen = self.parser.screen_mut();
-        let back = screen.scrollback();
-        screen.set_scrollback(0);
-        let row = screen.cursor_position().0;
-        let line = screen
-            .rows(0, screen.size().1)
-            .nth(usize::from(row))
-            .unwrap_or_default();
-        screen.set_scrollback(back);
+        let line = self.live_line();
         let line = line.trim_end();
+        // Keys typed before the panel listens are lost, so a clear question
+        // gets it at once. Full auto and a plan still arriving take longer.
+        let alternate = self.parser.screen().alternate_screen();
+        let field = self
+            .dashboard
+            .as_ref()
+            .and_then(|d| d.field(line, alternate));
+        let clear = match full_auto::routine_asker(line) {
+            Some(_) if auto => false,
+            Some("pacman") => field.is_some(),
+            _ => field.is_some() || line.trim_end_matches(':').ends_with(']'),
+        };
+        if !clear && now.saturating_duration_since(self.quiet_since) < full_auto::QUIET {
+            return None;
+        }
+        let screen = self.parser.screen();
         if auto
             && !screen.alternate_screen()
             && let Some(asker) = full_auto::routine_asker(line)
@@ -364,9 +363,12 @@ impl ExecView {
             self.typed = true; // once; the echoed answer moves the cursor on
             return Some(asker);
         }
-        self.waiting = if screen.alternate_screen() || line.ends_with("(END)") {
-            Some("review or pager")
-        } else if line.ends_with("[Y/n]") || line.ends_with("[y/N]") {
+        self.waiting = if screen.alternate_screen() || line.ends_with("(END)") || line == ":" {
+            Some(PAGER)
+        } else if ["[Y/n]", "[y/N]"]
+            .iter()
+            .any(|end| line.trim_end_matches(':').ends_with(end))
+        {
             Some(YES_NO)
         } else if crate::update_view::screen_line::may_be_question(line)
             || (self.dashboard.as_ref().is_some_and(|d| d.prime) && !line.is_empty())
@@ -380,31 +382,43 @@ impl ExecView {
         } else {
             None
         };
-        if self.waiting.is_some()
-            && let Some(d) = &mut self.dashboard
+        if self.waiting.is_some() {
+            self.show_question();
+        } else if let Some(d) = &mut self.dashboard
+            && d.opened
         {
-            if d.focus == Focus::Watch {
-                d.focus = d
-                    .field(line, screen.alternate_screen())
-                    .unwrap_or(Focus::Terminal);
-                d.opened = (d.focus == Focus::Terminal).then_some("");
-            }
-            if d.opened.is_some() {
-                d.opened = self.waiting;
-            }
+            // The pager closed and nothing else is asked.
+            d.opened = false;
+            d.focus = Focus::Watch;
         }
         None
+    }
+
+    /// The line the cursor is on, wherever the user scrolled to.
+    fn live_line(&mut self) -> String {
+        let screen = self.parser.screen_mut();
+        let back = screen.scrollback();
+        screen.set_scrollback(0);
+        let row = usize::from(screen.cursor_position().0);
+        let line = screen.rows(0, screen.size().1).nth(row);
+        screen.set_scrollback(back);
+        line.unwrap_or_default()
+    }
+
+    fn show_question(&mut self) {
+        let line = self.live_line();
+        let alternate = self.parser.screen().alternate_screen();
+        let pager = self.waiting == Some(PAGER);
+        if let Some(d) = &mut self.dashboard {
+            let field = d.field(line.trim_end(), alternate);
+            d.ask(field.unwrap_or(if pager { Focus::Terminal } else { Focus::Ask }));
+        }
     }
 
     /// The session could not tell who asked: the question is the user's.
     pub fn leave_prompt(&mut self) {
         self.waiting = Some(YES_NO);
-        if let Some(d) = &mut self.dashboard {
-            if d.focus != Focus::Terminal {
-                d.opened = Some(YES_NO);
-            }
-            d.focus = Focus::Terminal;
-        }
+        self.show_question();
     }
 
     /// Full auto stopped at a question ten seconds ago and nobody came: true
@@ -1970,25 +1984,14 @@ impl App {
     pub fn toggle_terminal(&mut self) {
         let Some(view) = &mut self.exec else { return };
         let Some(d) = &mut view.dashboard else { return };
-        let screen = view.parser.screen_mut();
-        screen.set_scrollback(0);
-        d.opened = None;
-        if d.focus != Focus::Terminal {
-            d.focus = Focus::Terminal;
-            return;
-        }
-        d.focus = Focus::Watch;
-        // Restore the field only if the same live question is still waiting.
+        view.parser.screen_mut().set_scrollback(0);
+        d.opened = false;
         // A dismissed pager must not immediately take the terminal back.
-        if view.waiting.is_some() {
-            let line = screen
-                .rows(0, screen.size().1)
-                .nth(usize::from(screen.cursor_position().0))
-                .unwrap_or_default();
-            d.focus = d
-                .field(line.trim_end(), screen.alternate_screen())
-                .unwrap_or(Focus::Watch);
-        }
+        d.focus = if d.focus == Focus::Terminal {
+            d.asking.unwrap_or(Focus::Watch)
+        } else {
+            Focus::Terminal
+        };
     }
 
     pub fn dashboard_mut(&mut self) -> Option<&mut Dashboard> {
@@ -2969,13 +2972,20 @@ mod tests {
         d.prime = false;
         a.exec_feed(b"[sudo] password for user: ");
         a.check_prompt(std::time::Instant::now() + full_auto::QUIET);
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Ask), "a tool's own");
+        a.toggle_terminal();
         assert_eq!(a.input_mode(), InputMode::Live(Focus::Terminal));
         a.toggle_terminal();
-        assert_eq!(a.input_mode(), InputMode::Live(Focus::Watch));
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Ask));
         a.hide_exec();
         assert_eq!(a.input_mode(), InputMode::Dashboard);
         a.show_exec();
-        assert_eq!(a.input_mode(), InputMode::Live(Focus::Watch));
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Ask));
+        a.exec_feed(b"\x1b[?1049hPKGBUILD");
+        a.check_prompt(std::time::Instant::now() + full_auto::QUIET);
+        a.exec_feed(b"\r\n");
+        a.check_prompt(std::time::Instant::now() + full_auto::QUIET);
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Terminal));
     }
 
     #[test]
@@ -2983,27 +2993,75 @@ mod tests {
         let mut a = app();
         a.start_update(21, 76, &a.update_plan());
         let quiet = || std::time::Instant::now() + full_auto::QUIET;
-        let terminal = InputMode::Live(Focus::Terminal);
+        let live = |focus| InputMode::Live(focus);
         a.exec_feed(b":: Replace one with two? [Y/n] ");
         a.check_prompt(quiet());
-        assert_eq!(a.input_mode(), terminal);
+        assert_eq!(a.input_mode(), live(Focus::Ask));
         a.manual_input();
         a.exec_feed(b"y");
-        assert_eq!(a.input_mode(), terminal, "enter is still to come");
+        assert_eq!(a.input_mode(), live(Focus::Ask), "enter is still to come");
+        // The terminal and back, with an answer half typed.
+        a.toggle_terminal();
+        a.toggle_terminal();
+        assert_eq!(a.input_mode(), live(Focus::Ask));
         a.exec_feed(b"\r\n");
-        assert_eq!(a.input_mode(), InputMode::Live(Focus::Watch));
+        assert_eq!(a.input_mode(), live(Focus::Watch));
         // less without its own screen: enter scrolls it.
         a.exec_feed(b"line\r\n:");
         a.check_prompt(quiet());
         a.exec_feed(b"\rmore\r\n:");
-        assert_eq!(a.input_mode(), terminal);
+        assert_eq!(a.input_mode(), live(Focus::Terminal));
+        // The next question takes the panel back, and so does plain output.
+        a.exec_feed(b"\r\n:: Proceed with installation? [Y/n]: ");
+        a.check_prompt(quiet());
+        assert_eq!(a.input_mode(), live(Focus::Ask));
+        a.exec_feed(b"\r\nline\r\n:");
+        a.check_prompt(quiet());
+        a.exec_feed(b"\r\nbuilding\r\n");
+        a.check_prompt(quiet());
+        assert_eq!(a.input_mode(), live(Focus::Watch));
         // Opened by hand: it stays, whatever is asked in it.
-        a.toggle_terminal();
         a.toggle_terminal();
         a.exec_feed(b"\r\nRemove make dependencies? [y/N] ");
         a.check_prompt(quiet());
         a.exec_feed(b"n\r\n");
-        assert_eq!(a.input_mode(), terminal);
+        assert_eq!(a.input_mode(), live(Focus::Terminal));
+    }
+
+    #[test]
+    fn a_clear_question_takes_keys_at_once_and_full_auto_still_waits() {
+        let soon = |a: &App| a.exec().unwrap().quiet_since + CLEAR_QUIET;
+        let mut a = app();
+        a.start_update(21, 76, &a.update_plan());
+        a.exec_feed(b"\r\n[sudo] password for me: ");
+        a.check_prompt(soon(&a));
+        assert_eq!(
+            a.input_mode(),
+            InputMode::Live(Focus::Watch),
+            "not ours yet"
+        );
+        a.dashboard_mut().unwrap().prime = true;
+        a.check_prompt(soon(&a));
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Password));
+        a.dashboard_mut().unwrap().prime = false;
+        for (text, at_once) in [
+            ("\r\n:: Import key? [Y/n] ", true),
+            ("\r\n:: Proceed with installation? [Y/n]: ", true),
+            // No plan behind it yet: it may still arrive.
+            ("\r\n:: Proceed with installation? [Y/n] ", false),
+            ("\r\nnotes:", false),
+        ] {
+            a.exec_feed(text.as_bytes());
+            a.check_prompt(soon(&a));
+            let asking = a.input_mode() == InputMode::Live(Focus::Ask);
+            assert_eq!(asking, at_once, "{text}");
+        }
+        a.auto = true;
+        a.exec_feed(b"\r\n:: Proceed with installation? [Y/n]: ");
+        assert_eq!(a.check_prompt(soon(&a)), None);
+        assert_eq!(a.input_mode(), InputMode::Live(Focus::Watch));
+        let quiet = a.exec().unwrap().quiet_since + full_auto::QUIET;
+        assert_eq!(a.check_prompt(quiet), Some("paru"));
     }
 
     #[test]

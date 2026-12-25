@@ -506,39 +506,45 @@ fn draw_update(
     let active = d.foreground.and_then(|i| d.lanes.get(i));
     let pacman = active.is_some_and(|l| l.pacman) && d.pacman.is_some();
     let run = &d.run;
-    let question = d.focus == Focus::Proceed;
-    let full = question || phases.is_empty() || sources.is_empty() || work.is_empty();
+    let question = matches!(d.focus, Focus::Password | Focus::Proceed | Focus::Ask);
     let mut link = None;
-    let body = if full {
-        let top = title_rows(area, t);
-        Rect::new(area.x, area.y + top, area.width, area.height - top - 1)
-    } else {
+    let body = work_area(area, app);
+    if !sources.is_empty() && !work.is_empty() {
         let pane = focus_pane(t, " Sources ", false).padding(Padding::ZERO);
         let table = pane.inner(sources);
         frame.render_widget(pane, sources);
         link = render_table(frame, table, app, Some(d));
         render_phases(frame, phases, t, d);
-        work
-    };
+    }
     let title = if question {
-        " Installation "
+        let who = active.map_or("", |l| l.source_id.as_str());
+        let who = if d.focus == Focus::Password {
+            "sudo"
+        } else {
+            who
+        };
+        format!(" {who}: input needed ").replace(" : ", " ")
     } else if view.done.is_some() {
-        " Result "
-    } else if pacman {
-        " pacman "
+        " Result ".into()
     } else {
-        " Activity "
+        active.map_or(" Activity ".into(), |l| {
+            format!(" {} ", g.prose(l.name.clone()))
+        })
     };
     let pane = focus_pane(t, title, true);
     let mut content = pane.inner(body);
-    if question {
-        content.height = content.height.saturating_sub(1);
-    }
     frame.render_widget(pane, body);
-    if view.done.is_none() && d.focus == Focus::Watch {
+    // The question keeps its place under whatever it is about.
+    let screen = view.parser.screen();
+    let asked = question.then(|| question_rows(t, d, screen, content.width));
+    if let Some(rows) = &asked {
+        content.height = content.height.saturating_sub(rows.len() as u16 + 1);
+    }
+    if view.done.is_none() {
         link_panes(frame, t, sources, body, link);
     }
     let mut lines: Vec<Line<'static>> = vec![];
+    let arrows = format!("{}{}", g.up, g.down);
     let mut keys = vec![("F4", "terminal"), ("esc", "hide"), ("ctrl+c", "interrupt")];
     if let Some(report) = &view.done {
         let failed = report.failed();
@@ -616,51 +622,35 @@ fn draw_update(
             keys.insert(0, ("S", "services"));
         }
     } else if d.focus == Focus::Password {
-        lines.push(Line::styled(" INPUT REQUIRED    Authenticate ", t.badge()));
-        lines.push(Line::default());
         if d.retry {
             lines.push(Line::styled("Sorry, try again.", t.error));
+        } else {
+            lines.push(Line::styled("The update needs your password.", t.primary));
         }
-        lines.push(Line::from(vec![
-            Span::styled("sudo password  ", t.primary),
-            Span::styled(format!("{}{}", g.cursor, g.rule.repeat(16)), t.focus),
-        ]));
-        lines.push(Line::styled("Input hidden", t.dim));
-        keys.insert(0, ("enter", "submit"));
-    } else if pacman {
-        if d.focus == Focus::Proceed {
-            keys = vec![
-                ("y", "install"),
-                ("n", "decline"),
-                ("j/k", "scroll"),
-                ("F4", "terminal"),
-                ("esc", "hide"),
-            ];
-        }
+    } else if pacman && d.focus != Focus::Ask {
         lines = pacman_lines(app, d, content);
     } else {
-        lines.push(Line::styled(
-            if let Some(l) = active {
-                g.prose(l.name.clone())
-            } else if d.lanes.iter().any(|l| l.start.is_some()) {
-                "Waiting for steps".into()
+        if active.is_none() && !question {
+            let started = d.lanes.iter().any(|l| l.start.is_some());
+            let text = if started {
+                "Waiting for steps"
             } else {
-                "Starting update".into()
-            },
-            t.title,
-        ));
-        // No parser for these: the end of their own output.
-        if let Some(l) = active {
-            let shown = view.parser.screen().contents();
-            let mut rows: Vec<&str> = shown.lines().filter(|l| !l.trim().is_empty()).collect();
-            let header = |row: &&str| row.strip_prefix(":: ") == Some(l.command.as_str());
-            if let Some(at) = rows.iter().rposition(header) {
-                rows.drain(..=at);
-            }
-            let room = usize::from(content.height).saturating_sub(lines.len());
-            let tail = rows[rows.len().saturating_sub(room)..].iter();
-            lines.extend(tail.map(|l| Line::styled(l.to_string(), t.dim)));
+                "Starting update"
+            };
+            lines.push(Line::styled(text, t.title));
         }
+        // No parser for these: the end of their own output.
+        let command = active.map_or("", |l| l.command.as_str());
+        let mut rows = output_rows(screen, command);
+        if question {
+            rows.pop();
+            while rows.last().is_some_and(|l| l.width() == 0) {
+                rows.pop();
+            }
+        }
+        let rows = wrap_lines(rows, content.width);
+        let room = usize::from(content.height).saturating_sub(lines.len());
+        lines.extend(rows.into_iter().rev().take(room).rev());
     }
     if view.waiting.is_some() && d.focus == Focus::Watch {
         lines.insert(0, Line::styled("Input needed   F4 terminal", t.accent));
@@ -687,13 +677,100 @@ fn draw_update(
     if view.done.is_some() {
         lines = wrap_lines(lines, content.width);
     }
-    let content = if d.focus == Focus::Password && view.done.is_none() {
-        centered(content, 36, lines.len() as u16)
-    } else {
-        content
-    };
+    if let Some(rows) = asked {
+        let y = content.y + content.height.min(lines.len() as u16) + 1;
+        let at = Rect::new(content.x, y, content.width, rows.len() as u16);
+        frame.render_widget(Paragraph::new(rows).style(t.selected), at);
+        let row = usize::from(screen.cursor_position().0);
+        let line = screen.rows(0, screen.size().1).nth(row).unwrap_or_default();
+        let line = line.trim_end().trim_end_matches(':');
+        // What enter does right now.
+        let enter = if line.ends_with("[Y/n]") {
+            "yes"
+        } else if line.ends_with("[y/N]") {
+            "no"
+        } else {
+            "submit"
+        };
+        keys = vec![("enter", enter)];
+        if d.focus == Focus::Proceed && run.packages.len() > plan_rows(area, app) {
+            keys.push((&arrows, "scroll"));
+        }
+        keys.extend([("F4", "terminal"), ("esc", "hide"), ("ctrl+c", "interrupt")]);
+    }
     frame.render_widget(Paragraph::new(lines), content);
     frame.render_widget(keys_line(t, &keys), footer);
+}
+
+/// Where a run shows its work: beside the sources, or alone when small.
+fn work_area(area: Rect, app: &App) -> Rect {
+    let [sources, phases, work, _] = dash_panes(area, app, true);
+    if phases.is_empty() || sources.is_empty() || work.is_empty() {
+        let top = title_rows(area, &app.theme);
+        return Rect::new(area.x, area.y + top, area.width, area.height - top - 1);
+    }
+    work
+}
+
+/// Packages pacman's plan shows at once. The frame takes two rows, the
+/// heading two, the question up to three.
+pub fn plan_rows(area: Rect, app: &App) -> usize {
+    usize::from(work_area(area, app).height.saturating_sub(7).max(1))
+}
+
+/// The line being answered, exactly as the tool printed it, with the typed
+/// text and the cursor. A password does not echo: a star per key instead.
+fn question_rows(
+    t: &Theme,
+    d: &super::dashboard::Dashboard,
+    screen: &vt100::Screen,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let (row, col) = screen.cursor_position();
+    let text = screen.contents_between(row, 0, row, col);
+    let text = text.trim_end_matches('\n');
+    let hidden = d.focus == super::dashboard::Focus::Password
+        || (text.to_lowercase().contains("password") && text.trim_end().ends_with(':'));
+    let stars = "*".repeat(if hidden { d.hidden } else { 0 });
+    let gap = " ".repeat(usize::from(col).saturating_sub(text.chars().count()).min(1));
+    let shown: Vec<char> = format!("{text}{gap}{stars} ").chars().collect();
+    let mut rows: Vec<_> = shown
+        .chunks(usize::from(width.max(1)))
+        .map(|row| Line::styled(row.iter().collect::<String>(), t.selected))
+        .collect();
+    if let Some(span) = rows.last_mut().and_then(|l| l.spans.last_mut()) {
+        span.content.to_mut().pop();
+    }
+    if let Some(last) = rows.last_mut() {
+        let cursor = t.selected.add_modifier(Modifier::REVERSED);
+        last.push_span(Span::styled(" ", cursor));
+    }
+    // A long answer keeps its end in view.
+    rows.split_off(rows.len().saturating_sub(2))
+}
+
+/// A tool's output since its command, as the terminal shows it.
+fn output_rows(screen: &vt100::Screen, command: &str) -> Vec<Line<'static>> {
+    let mut rows = screen_lines(screen, None);
+    rows.truncate(usize::from(screen.cursor_position().0) + 1);
+    for line in &mut rows {
+        while let Some(last) = line.spans.last_mut() {
+            if last.style != Style::default() && !last.content.trim().is_empty() {
+                break;
+            }
+            let end = last.content.trim_end().len();
+            last.content.to_mut().truncate(end);
+            if end > 0 {
+                break;
+            }
+            line.spans.pop();
+        }
+    }
+    let header = |l: &Line| l.to_string().strip_prefix(":: ") == Some(command);
+    if let Some(at) = rows.iter().rposition(header) {
+        rows.drain(..=at);
+    }
+    rows
 }
 
 fn render_phases(frame: &mut Frame, area: Rect, t: &Theme, d: &super::dashboard::Dashboard) {
@@ -745,7 +822,6 @@ fn render_phases(frame: &mut Frame, area: Rect, t: &Theme, d: &super::dashboard:
 }
 
 fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Vec<Line<'static>> {
-    use super::dashboard::Focus;
     use crate::update_view::model::{PhaseKind as K, PhaseState};
     use crate::update_view::render::duration;
     let t = &app.theme;
@@ -759,21 +835,14 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
             Line::raw(run.lines.last().cloned().unwrap_or_default()),
         ];
     };
-    let plan = d.focus == Focus::Proceed;
-    if plan {
-        lines.push(Line::styled(
-            " INPUT REQUIRED    Proceed with installation? [Y/n] ",
-            t.badge(),
-        ));
-    } else {
-        let count = phase
-            .filter(|p| p.kind != K::Plan)
-            .and_then(|p| p.total.map(|n| format!("   {} / {n}", p.done)))
-            .unwrap_or_default();
-        lines.push(Line::styled(
-            format!("{}{count}", phase_name(kind)),
-            t.title,
-        ));
+    let count = phase
+        .filter(|p| p.kind != K::Plan)
+        .and_then(|p| p.total.map(|n| format!("   {} / {n}", p.done)))
+        .unwrap_or_default();
+    // The plan is its own heading.
+    if kind != K::Plan || run.packages.is_empty() {
+        let title = format!("{}{count}", phase_name(kind));
+        lines.push(Line::styled(title, t.title));
     }
     let width = usize::from(content.width);
     let meter = |pct: u8| {
@@ -795,37 +864,36 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
     match kind {
         K::Plan => {
             let total = run.packages.len();
-            let size = run
-                .totals
-                .iter()
-                .find(|(label, _)| label.contains("Download"))
-                .map(|(_, s)| s.as_str())
-                .unwrap_or("");
-            let room = super::dashboard::Dashboard::plan_rows(content.height.saturating_add(5));
+            let room = usize::from(content.height.saturating_sub(2).max(1));
             let start = d.offset.min(total.saturating_sub(room));
-            lines.push(Line::styled(
-                format!(
-                    "{}-{} of {total} packages   {size}",
-                    (start + 1).min(total),
-                    (start + room).min(total)
-                ),
-                t.dim,
-            ));
+            let size = |what: &str| {
+                let found = run.totals.iter().find(|(label, _)| label.contains(what));
+                found.map(|(_, size)| size.clone())
+            };
+            let mut head = format!("{total} packages");
+            if total > room {
+                head = format!("{}-{} of {head}", start + 1, start + room);
+            }
+            for (what, words) in [("Download", "download"), ("Net Upgrade", "net change")] {
+                let part = size(what).map_or(String::new(), |s| format!("   {s} {words}"));
+                if head.len() + part.len() <= width {
+                    head += &part;
+                }
+            }
+            lines.push(Line::styled(head, t.dim));
             lines.push(Line::default());
+            const SIZE: usize = 13;
+            let sizes = width >= 44 && run.packages.iter().any(|p| p.download.is_some());
             for p in run.packages.iter().skip(start).take(room) {
                 let new = p.new.as_deref().unwrap_or(g.dash);
                 let old = p.old.as_deref().unwrap_or("");
-                let name = format!("{:<19} ", p.name);
-                let old = if name.len() + old.len() + new.len() + 3 <= width {
-                    format!("{old} {} ", g.arrow)
-                } else {
-                    String::new()
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(name, t.primary),
-                    Span::styled(old, t.dim),
-                    Span::styled(new.to_string(), t.success),
-                ]));
+                let mut row =
+                    version_spans(t, &p.name, old, new, width - if sizes { SIZE } else { 0 });
+                if sizes {
+                    let size = p.download.as_deref().unwrap_or("");
+                    row.push(Span::styled(format!("{size:>SIZE$}"), t.primary));
+                }
+                lines.push(Line::from(row));
             }
         }
         K::Download => {
@@ -1357,7 +1425,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     let waiting = app
         .exec()
         .and_then(|v| v.waiting)
-        .map(|why| format!("waiting for you: {why} / u console"));
+        .map(|why| format!("input needed: {why} / u open"));
     let border = match waiting.as_deref().or(app.flash()).or_else(|| {
         if lock_note.is_some() {
             return None;
@@ -2046,6 +2114,36 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     wrap_lines(lines, width)
 }
 
+/// A package and its versions in `width` columns. Short on room, the old
+/// version goes first and then the end of the name.
+fn version_spans(t: &Theme, name: &str, old: &str, new: &str, width: usize) -> Vec<Span<'static>> {
+    let arrow = format!(" {} ", t.glyphs.arrow);
+    let new_w = new.chars().count().max(1);
+    let old_w = old.chars().count() + arrow.chars().count();
+    let room = width.saturating_sub(new_w + 1);
+    let show_old = name.chars().count() + old_w <= room;
+    let name_w = room.saturating_sub(if show_old { old_w } else { 0 }).max(1);
+    let name = if name.chars().count() > name_w {
+        let start: String = name.chars().take(name_w - 1).collect();
+        format!("{start}{}", t.glyphs.ellipsis)
+    } else {
+        name.to_owned()
+    };
+    let mut spans = vec![Span::styled(format!("{name:name_w$} "), t.primary)];
+    if show_old {
+        spans.push(Span::styled(old.to_owned(), t.dim));
+        spans.push(Span::styled(arrow, t.dim));
+    }
+    if new.is_empty() {
+        spans.push(Span::styled("?", t.dim));
+    } else {
+        let (same, changed) = new.split_at(same_version_start(old, new));
+        spans.push(Span::styled(same.to_owned(), t.primary));
+        spans.push(Span::styled(changed.to_owned(), t.accent));
+    }
+    spans
+}
+
 /// Pending-updates pane: grouped per source, capped per group.
 fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App, beside_sources: bool) {
     let theme = &app.theme;
@@ -2158,38 +2256,9 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App, beside_sources:
         head += &format!("{:>NET$}", "Net change");
     }
     frame.render_widget(Paragraph::new(head).style(theme.dim), header);
-    let arrow = format!(" {} ", theme.glyphs.arrow);
     for u in &ups {
-        let new_w = u.available_version.chars().count().max(1);
-        let old_w = u.current_version.chars().count() + arrow.chars().count();
-        let room = width.saturating_sub(new_w + 1);
-        let show_old = u.package_name.chars().count() + old_w <= room;
-        let name_w = room.saturating_sub(if show_old { old_w } else { 0 }).max(1);
-        let name = if u.package_name.chars().count() > name_w {
-            format!(
-                "{}{}",
-                u.package_name.chars().take(name_w - 1).collect::<String>(),
-                theme.glyphs.ellipsis
-            )
-        } else {
-            u.package_name.clone()
-        };
-        let kept = same_version_start(&u.current_version, &u.available_version);
-        let (same, changed) = u.available_version.split_at(kept);
-        let new_version = if u.available_version.is_empty() {
-            vec![Span::styled("?", theme.dim)]
-        } else {
-            vec![
-                Span::styled(same.to_string(), theme.primary),
-                Span::styled(changed.to_string(), theme.accent),
-            ]
-        };
-        let mut spans = vec![Span::styled(format!("{name:name_w$} "), theme.primary)];
-        if show_old {
-            spans.push(Span::styled(u.current_version.clone(), theme.dim));
-            spans.push(Span::styled(arrow.clone(), theme.dim));
-        }
-        spans.extend(new_version);
+        let (old, new) = (&u.current_version, &u.available_version);
+        let mut spans = version_spans(theme, &u.package_name, old, new, width);
         if download {
             let text = u.size.download.map_or(String::new(), human_bytes);
             spans.push(Span::styled(format!("{text:>DOWNLOAD$}"), theme.primary));
@@ -6034,7 +6103,7 @@ mod tests {
         assert!(render(&app, 80, 24).contains("waiting for you: confirm manually"));
         app.hide_exec();
         app.exec_feed(b"\x1b[0m");
-        assert!(render(&app, 80, 24).contains("waiting for you: confirm manually / u console"));
+        assert!(render(&app, 80, 24).contains("input needed: confirm manually / u open"));
     }
     #[test]
     fn system_pane_shows_what_u_will_run() {
@@ -8420,6 +8489,91 @@ mod tests {
                         && source_row(&text, "pacman").contains("running"),
                     "{text}"
                 );
+            }
+        }
+    }
+
+    /// sudo, pacman and any other tool ask in one place, in one way.
+    #[test]
+    fn every_question_is_asked_beside_the_sources() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = pkg_app();
+        app.back_packages();
+        app.start_update(21, 76, &app.update_plan());
+        let quiet = || std::time::Instant::now() + crate::executor::full_auto::QUIET;
+        let asked = |app: &App, who: &str, line: &str, enter: &str| {
+            for (width, height) in [(65, 15), (80, 24), (130, 44)] {
+                let text = render(app, width, height);
+                assert!(text.contains(&format!("[{who}: input needed]")), "{text}");
+                assert!(text.contains(line), "{text}");
+                assert!(text.contains(&format!("enter {enter}")), "{text}");
+                assert_eq!(text.contains("Inst."), width >= 78, "{text}");
+            }
+        };
+        app.dashboard_mut().unwrap().prime = true;
+        app.exec_feed(b"[sudo] password for me: ");
+        app.check_prompt(quiet());
+        asked(&app, "sudo", "password for me:  ", "submit");
+        let d = app.dashboard_mut().unwrap();
+        for code in [KeyCode::Char('a'), KeyCode::Char('b'), KeyCode::Backspace] {
+            d.count_hidden(KeyEvent::from(code));
+        }
+        asked(&app, "sudo", "password for me: *  ", "submit");
+        let d = app.dashboard_mut().unwrap();
+        d.count_hidden(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        asked(&app, "sudo", "password for me:  ", "submit");
+
+        let plan = b"\r\n:: Starting full system upgrade...\r\nPackage (1)  Old Version  New Version  Net Change  Download Size\r\nextra/one 1 2 0.10 MiB 3.50 MiB\r\n:: Proceed with installation? [Y/n] ";
+        let d = app.dashboard_mut().unwrap();
+        d.prime = false;
+        d.status("0 running\n", vec![]);
+        d.feed(plan);
+        app.exec_feed(plan);
+        app.check_prompt(quiet());
+        asked(&app, "pacman", ":: Proceed with installation? [Y/n]", "yes");
+        assert!(render(&app, 130, 44).contains("3.50 MiB"));
+        app.exec_feed(b"n");
+        asked(&app, "pacman", "[Y/n] n", "submit");
+
+        app.dashboard_mut().unwrap().status("0 0\n", vec![]);
+        app.exec_feed(b"\r\n:: Remove make dependencies? [y/N]: ");
+        app.check_prompt(quiet());
+        for (width, height) in [(65, 15), (130, 44)] {
+            let text = render(&app, width, height);
+            assert!(text.contains("[input needed]"), "nobody's step: {text}");
+            assert!(text.contains("dependencies? [y/N]:"), "{text}");
+            assert!(text.contains("enter no"), "{text}");
+        }
+    }
+
+    /// The last package must be reachable, big title or not.
+    #[test]
+    fn the_plan_scrolls_to_its_last_package() {
+        let mut app = pkg_app();
+        app.back_packages();
+        app.start_update(40, 126, &app.update_plan());
+        let mut plan = String::from(
+            ":: Starting full system upgrade...\r\nPackage (60)  Old Version  New Version\r\n",
+        );
+        for i in 0..60 {
+            plan += &format!("extra/pkg{i:02} 1 2 0 MiB\r\n");
+        }
+        plan += ":: Proceed with installation? [Y/n] ";
+        let d = app.dashboard_mut().unwrap();
+        d.status("0 running\n", vec![]);
+        d.feed(plan.as_bytes());
+        app.exec_feed(plan.as_bytes());
+        app.check_prompt(std::time::Instant::now() + crate::executor::full_auto::QUIET);
+        for theme in [Theme::none(), Theme::dark()] {
+            app.theme = theme;
+            for (width, height) in [(65, 15), (80, 24), (130, 44)] {
+                let rows = plan_rows(Rect::new(0, 0, width, height), &app);
+                let d = app.dashboard_mut().unwrap();
+                d.offset = 0;
+                d.scroll(500, rows);
+                assert!(render(&app, width, height).contains("pkg59"));
+                app.dashboard_mut().unwrap().scroll(-500, rows);
+                assert!(render(&app, width, height).contains("pkg00"));
             }
         }
     }

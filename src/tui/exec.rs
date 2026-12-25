@@ -43,7 +43,7 @@ pub enum ExecEvent {
 enum Input {
     Keys(Vec<u8>),
     Secret(Vec<u8>),
-    Proceed(bool),
+    Proceed(Vec<u8>),
     /// Say yes to the routine question this program is asking (#27).
     Yes(&'static str),
 }
@@ -61,8 +61,9 @@ impl ExecSession {
         let _ = self.input.send(Input::Keys(bytes));
     }
 
-    pub fn proceed(&self, yes: bool) {
-        let _ = self.input.send(Input::Proceed(yes));
+    /// Keys for pacman's question: dropped once pacman is no longer the step.
+    pub fn proceed(&self, bytes: Vec<u8>) {
+        let _ = self.input.send(Input::Proceed(bytes));
     }
 
     pub fn secret(&self, bytes: Vec<u8>) {
@@ -609,14 +610,14 @@ fn run_step<'a>(
             Ok(typed) => {
                 let bytes = match typed {
                     Input::Keys(bytes) => bytes,
-                    Input::Proceed(yes) => {
+                    Input::Proceed(bytes) => {
                         if !current()
                             .0
                             .is_some_and(|s| is_pacman_transaction(&s.command))
                         {
                             continue;
                         }
-                        if yes { b"y\r" } else { b"n\r" }.to_vec()
+                        bytes
                     }
                     Input::Secret(bytes) => {
                         if !current().1 || !echo_off(&pty) {

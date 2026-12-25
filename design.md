@@ -2990,6 +2990,18 @@ YYYY-MM-DD | no --noconfirm for pacman
            | with the source's name only when it is alone on a small window.
            | The Pending column repeated it and is gone.
 
+2026-12-25 | One place and one way to answer a question (user request)
+           | sudo, pacman and every other tool ask in the pane beside the
+           | sources: what it is about, then the tool's own line with the
+           | typed text and the cursor. Keys are the terminal's: type,
+           | correct, enter, and enter alone takes the tool's default. This
+           | replaces the full-width y/n view and the jump to the terminal.
+           | Only a pager still takes the whole terminal, and gives it back
+           | at the next question or when it closes. F4 as before.
+           | A password shows a star per key. paclens keeps the count, never
+           | the keys. A clear question takes keys after 80 ms instead of
+           | 600, since keys typed before that are lost. Full auto keeps 600.
+
 2026-12-25 | T previews the palette on the active screen
            | Default to terminal (also old dark and light). Leave the
            | terminal background alone unless a named palette supplies it.

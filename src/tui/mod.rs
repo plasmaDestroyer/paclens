@@ -261,7 +261,8 @@ fn run_loop(
         if app.picker.is_some()
             && matches!(
                 app.underlying_mode(),
-                InputMode::Live(Focus::Password | Focus::Terminal) | InputMode::Exec
+                InputMode::Live(Focus::Password | Focus::Proceed | Focus::Ask | Focus::Terminal)
+                    | InputMode::Exec
             )
             && let Some(mut picker) = app.picker.take()
         {
@@ -324,8 +325,8 @@ fn run_loop(
                     Ok(exec::ExecEvent::Prime(ready)) => {
                         if let Some(d) = app.dashboard_mut() {
                             d.prime = ready;
-                            if !ready && d.focus == Focus::Password {
-                                d.focus = Focus::Watch;
+                            if !ready && d.asking == Some(Focus::Password) {
+                                d.answered();
                             }
                         }
                     }
@@ -422,9 +423,10 @@ fn run_loop(
             // Scrolling is not a key press: what a key showed stays.
             Some(Action::Wheel(delta, x, y)) => {
                 match mode {
-                    InputMode::Live(focus) if focus != Focus::Terminal => {
+                    InputMode::Live(Focus::Watch | Focus::Password | Focus::Proceed) => {
+                        let rows = draw::plan_rows(area, app);
                         if let Some(d) = app.dashboard_mut() {
-                            d.scroll(delta * 3, area.height);
+                            d.scroll(delta * 3, rows);
                         }
                     }
                     InputMode::Live(_) | InputMode::Exec => {
@@ -850,32 +852,36 @@ fn run_loop(
             Action::FocusRight => app.focus_right(),
             Action::ToggleTerminal => app.toggle_terminal(),
             Action::ScrollPlan(n) => {
+                let rows = draw::plan_rows(area, app);
                 if let Some(d) = app.dashboard_mut() {
-                    d.scroll(n, area.height)
+                    d.scroll(n, rows)
                 }
             }
             Action::PasswordKey(key) => {
                 if let (Some(session), Some(bytes)) = (&exec_session, input::encode_key(key)) {
+                    if let Some(d) = app.dashboard_mut() {
+                        d.count_hidden(key);
+                    }
                     if key.code == event::KeyCode::Enter {
                         app.manual_input();
                         if let Some(d) = app.dashboard_mut() {
-                            d.focus = Focus::Watch;
+                            d.answered();
                         }
                     }
                     session.secret(bytes);
                 }
             }
-            Action::Answer(yes) => {
-                if let Some(session) = &exec_session {
+            Action::AnswerKey(key) => {
+                if let (Some(session), Some(bytes)) = (&exec_session, input::encode_key(key)) {
                     app.manual_input();
-                    if let Some(d) = app.dashboard_mut() {
-                        d.focus = Focus::Watch;
-                    }
-                    session.proceed(yes);
+                    session.proceed(bytes);
                 }
             }
             Action::ExecKey(key) => {
                 if let (Some(session), Some(bytes)) = (&exec_session, input::encode_key(key)) {
+                    if let Some(d) = app.dashboard_mut() {
+                        d.count_hidden(key);
+                    }
                     app.manual_input();
                     session.forward(bytes);
                 }
@@ -1021,7 +1027,7 @@ fn opens_themes(mode: InputMode, code: event::KeyCode) -> bool {
             mode,
             InputMode::PackageFilter
                 | InputMode::Exec
-                | InputMode::Live(Focus::Password | Focus::Terminal)
+                | InputMode::Live(Focus::Password | Focus::Proceed | Focus::Ask | Focus::Terminal)
         )
 }
 
@@ -1078,7 +1084,6 @@ fn theme_shortcut_respects_text_and_terminal_ownership() {
         InputMode::Help,
         InputMode::AutoSettings,
         InputMode::Live(Focus::Watch),
-        InputMode::Live(Focus::Proceed),
     ] {
         assert!(opens_themes(mode, key));
     }
@@ -1087,6 +1092,8 @@ fn theme_shortcut_respects_text_and_terminal_ownership() {
         InputMode::PackageFilter,
         InputMode::Live(Focus::Terminal),
         InputMode::Live(Focus::Password),
+        InputMode::Live(Focus::Proceed),
+        InputMode::Live(Focus::Ask),
     ] {
         assert!(!opens_themes(mode, key));
     }

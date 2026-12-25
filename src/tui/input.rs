@@ -61,7 +61,7 @@ pub enum Action {
     /// Execution console → pass this key through to the running command.
     ExecKey(KeyEvent),
     PasswordKey(KeyEvent),
-    Answer(bool),
+    AnswerKey(KeyEvent),
     ToggleTerminal,
     ScrollPlan(i16),
     /// Execution console, finished → back to the dashboard.
@@ -445,9 +445,15 @@ pub fn map_live(key: KeyEvent, focus: super::dashboard::Focus, done: bool, hold:
             _ => Action::Ignore,
         };
     }
+    if focus == Focus::Ask {
+        return map_exec_key(key, done, hold);
+    }
     match key.code {
-        KeyCode::Char('y' | 'Y') if focus == Focus::Proceed => Action::Answer(true),
-        KeyCode::Char('n' | 'N') if focus == Focus::Proceed => Action::Answer(false),
+        // As in the terminal: type, correct, enter. Enter alone takes the
+        // tool's default.
+        KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Enter if focus == Focus::Proceed => {
+            Action::AnswerKey(key)
+        }
         KeyCode::Down | KeyCode::Char('j') => Action::ScrollPlan(1),
         KeyCode::Up | KeyCode::Char('k') => Action::ScrollPlan(-1),
         KeyCode::PageDown => Action::ScrollPlan(8),
@@ -907,9 +913,16 @@ mod tests {
             assert!(matches!(send(code, Password), Action::PasswordKey(_)));
             assert!(matches!(send(code, Terminal), Action::ExecKey(_)));
         }
-        assert_eq!(send(KeyCode::Char('n'), Proceed), Action::Answer(false));
-        assert_eq!(send(KeyCode::Char('y'), Proceed), Action::Answer(true));
-        assert_eq!(send(KeyCode::Enter, Proceed), Action::Ignore);
+        // Every question takes the terminal's own keys, enter included.
+        for code in [KeyCode::Char('n'), KeyCode::Backspace, KeyCode::Enter] {
+            assert!(matches!(send(code, Proceed), Action::AnswerKey(_)));
+            assert!(matches!(send(code, Ask), Action::ExecKey(_)));
+        }
+        assert_eq!(send(KeyCode::Down, Proceed), Action::ScrollPlan(1));
+        for focus in [Proceed, Ask] {
+            assert_eq!(send(KeyCode::Esc, focus), Action::HideExec);
+            assert_eq!(send(KeyCode::F(4), focus), Action::ToggleTerminal);
+        }
         assert_eq!(send(KeyCode::Esc, Password), Action::HideExec);
         assert_eq!(send(KeyCode::F(4), Password), Action::ToggleTerminal);
         assert_eq!(send(KeyCode::Esc, Terminal), Action::ToggleTerminal);

@@ -10,8 +10,13 @@ use crate::update_view::{model::Run, screen::Settler};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Focus {
     Watch,
+    /// Our own `sudo -v`.
     Password,
+    /// pacman's question, beside its plan.
     Proceed,
+    /// Any other question, under the end of the tool's output.
+    Ask,
+    /// The whole terminal: a pager, or F4.
     Terminal,
 }
 
@@ -39,8 +44,12 @@ pub struct Dashboard {
     pub offset: usize,
     pub notices: Vec<String>,
     pub error: Vec<String>,
-    /// The terminal opened by itself, for this kind of question.
-    pub opened: Option<&'static str>,
+    /// The question waiting for an answer: what F4 comes back to.
+    pub asking: Option<Focus>,
+    /// The terminal opened by itself, for a pager.
+    pub opened: bool,
+    /// Keys typed at a prompt that does not echo. Only the count is kept.
+    pub hidden: usize,
 }
 
 impl Dashboard {
@@ -83,26 +92,51 @@ impl Dashboard {
             offset: 0,
             notices: Vec::new(),
             error: Vec::new(),
-            opened: None,
+            asking: None,
+            opened: false,
+            hidden: 0,
         }
     }
 
-    // Outer frame, footer, activity frame and three lines above the list.
-    pub fn plan_rows(height: u16) -> usize {
-        usize::from(height.saturating_sub(8).max(1))
-    }
-
-    pub fn scroll(&mut self, n: i16, height: u16) {
-        let end = self
-            .run
-            .packages
-            .len()
-            .saturating_sub(Self::plan_rows(height));
+    /// `rows`: how many packages the plan shows at once.
+    pub fn scroll(&mut self, n: i16, rows: usize) {
+        let end = self.run.packages.len().saturating_sub(rows);
         self.offset = self
             .offset
             .min(end)
             .saturating_add_signed(n.into())
             .min(end);
+    }
+
+    /// A question is on: show it. Only a terminal the user opened stays.
+    pub fn ask(&mut self, field: Focus) {
+        let pager = field == Focus::Terminal;
+        self.asking = (!pager).then_some(field);
+        if self.focus != Focus::Terminal || self.opened {
+            self.focus = field;
+            self.opened = pager;
+        }
+    }
+
+    /// The line moved on, so whatever was asked is answered.
+    pub fn answered(&mut self) {
+        self.asking = None;
+        self.hidden = 0;
+        if self.focus != Focus::Terminal {
+            self.focus = Focus::Watch;
+        }
+    }
+
+    /// Follow what the kernel's line editing does to an unseen answer.
+    pub fn count_hidden(&mut self, key: crossterm::event::KeyEvent) {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        self.hidden = match key.code {
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => 0,
+            KeyCode::Char(_) if !key.modifiers.contains(KeyModifiers::CONTROL) => self.hidden + 1,
+            KeyCode::Backspace => self.hidden.saturating_sub(1),
+            KeyCode::Enter => 0,
+            _ => self.hidden,
+        };
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -188,6 +222,7 @@ impl Dashboard {
     pub fn finish(&mut self, report: &ExecutionReport, contents: &str) {
         self.prime = false;
         self.focus = Focus::Watch;
+        self.asking = None;
         for (lane, step) in self.lanes.iter_mut().zip(&report.steps) {
             lane.result = Some(step.status.clone());
         }

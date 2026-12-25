@@ -1157,7 +1157,7 @@ esac
             ("1 scan failed", "u"),
             ("u again runs", ""),
             ("pipx upgrade-all", "u"),
-            ("waiting for you", "y\r"),
+            ("input needed", "y\r"),
             ("Finished", "\r"),
             ("config leftovers", "q"),
         ],
@@ -1202,7 +1202,7 @@ echo ':: Starting full system upgrade...'
 echo 'Package (1)  Old Version  New Version'
 echo 'extra/demo 1 2 0 MiB'
 printf ':: Proceed with installation? [Y/n] '; read -r a
-[ "$a" = y ] || exit 1
+[ -z "$a" ] || exit 1
 printf '[sudo] password for demo: '; read -r reply
 [ "$reply" = manual ]"#,
         ),
@@ -1222,11 +1222,13 @@ printf '[sudo] password for demo: '; read -r reply
         &[
             ("no known updates", "u"),
             ("sudo pacman -Syu", "u"),
-            ("Input hidden", "wrong-key\r"),
+            ("sudo: input needed", "wrong-key"),
+            ("password for demo: *********", "\r"),
             ("Sorry, try again.", "private-key\r"),
-            ("y install", ""),
-            ("demo ", "y"),
-            ("waiting for you", "manual\r"),
+            // Enter alone is yes, as in pacman itself.
+            ("enter yes", "\r"),
+            ("pacman: input needed", ""),
+            ("password for demo:", "manual\r"),
             ("Finished", "\x03"),
         ],
     )?;
@@ -1285,9 +1287,10 @@ esac"#,
             ("u again runs", ""),
             ("sudo pacman -Syu", "u"),
             // The same words from the user's own hook are not answered.
-            ("waiting for you", "n\r"),
+            ("pre-hook: input needed", "n\r"),
+            ("pacman: input needed", "n\r"),
+            ("post-hook: input needed", "\x1bOS"), // F4: the whole terminal
             ("pre=n", ""),
-            ("waiting for you", "n\r"),
             // No key in between: `y` came from full auto.
             ("replace=n proceed=y", ""),
             ("waiting for you", "n\r"),
