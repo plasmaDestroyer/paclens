@@ -40,20 +40,6 @@ pub const ASCII_BORDER: border::Set<'static> = border::Set {
     horizontal_bottom: "-",
 };
 
-// Retain the same insets for titles, scroll counters and the PTY, without boxes.
-fn section() -> border::Set<'static> {
-    border::Set {
-        horizontal_top: " ",
-        horizontal_bottom: " ",
-        vertical_left: " ",
-        vertical_right: " ",
-        top_left: " ",
-        top_right: " ",
-        bottom_left: " ",
-        bottom_right: " ",
-    }
-}
-
 /// A resolved set of styles, borders, and glyphs for one render pass.
 #[derive(Debug, Clone)]
 pub struct Theme {
@@ -105,7 +91,7 @@ impl Theme {
         let secondary = Style::new().fg(dim);
         Self {
             choice: theme,
-            border_set: section(),
+            border_set: border::ROUNDED,
             glyphs: UNICODE,
             title: bold,
             primary: Style::new().fg(text).bg(bg),
@@ -154,7 +140,7 @@ impl Theme {
     pub fn dark() -> Self {
         Theme {
             choice: ColorTheme::Terminal,
-            border_set: section(),
+            border_set: border::ROUNDED,
             glyphs: UNICODE,
             title: Style::new()
                 .add_modifier(Modifier::BOLD)
@@ -166,10 +152,7 @@ impl Theme {
             unavailable: Style::new().add_modifier(Modifier::DIM),
             error: Style::new().fg(Color::Red),
             border: Style::new().add_modifier(Modifier::DIM),
-            // Focused row: a distinct hue from accent (updates) and success
-            // (available) so the three never blur, plus the `▶` pointer. No
-            // reverse-video in colored mode.
-            selected: Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            selected: Style::new().add_modifier(Modifier::REVERSED),
             header: Style::new().add_modifier(Modifier::BOLD),
             pane_title: Style::new()
                 .add_modifier(Modifier::BOLD)
@@ -182,7 +165,7 @@ impl Theme {
     pub fn none() -> Self {
         Theme {
             choice: ColorTheme::None,
-            border_set: section(),
+            border_set: ASCII_BORDER,
             glyphs: ASCII,
             title: Style::new().add_modifier(Modifier::BOLD),
             primary: Style::new(),
@@ -286,14 +269,14 @@ mod tests {
     fn none_theme_value_uses_the_ascii_path() {
         let t = Theme::resolve(ColorTheme::None, false);
         assert_eq!(t.glyphs.available, "*");
-        assert_eq!(t.border_set.horizontal_top, " ");
+        assert_eq!(t.border_set.horizontal_top, "-");
     }
 
     #[test]
     fn colored_themes_use_unicode() {
         let t = Theme::resolve(ColorTheme::Dark, false);
         assert_eq!(t.glyphs.available, "●");
-        assert_eq!(t.border_set.horizontal_top, " ");
+        assert_eq!(t.border_set.horizontal_top, border::ROUNDED.horizontal_top);
         assert_eq!(
             Theme::resolve(ColorTheme::Light, false).glyphs.available,
             "●"
@@ -314,7 +297,8 @@ mod tests {
         // Each meaning gets its own suitable color, and no two collide.
         assert_eq!(t.accent.fg, Some(Color::Yellow)); // pending updates
         assert_eq!(t.success.fg, Some(Color::Green)); // available
-        assert_eq!(t.selected.fg, Some(Color::Cyan)); // focused row
+        assert_eq!(t.focus.fg, Some(Color::Cyan));
+        assert!(t.selected.add_modifier.contains(Modifier::REVERSED));
         assert_eq!(t.error.fg, Some(Color::Red)); // failed step
         assert_ne!(t.accent.fg, t.success.fg);
         assert_ne!(t.accent.fg, t.selected.fg);

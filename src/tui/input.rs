@@ -67,7 +67,6 @@ pub enum Action {
     /// Execution console, finished → back to the dashboard.
     ExecDismiss,
     /// Dashboard → open the selected source's package list.
-    Inventory,
     OpenPackages,
     /// Dashboard → open the overlap screen.
     OpenOverlaps,
@@ -171,7 +170,7 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Right | KeyCode::Char('l') => Action::FocusRight,
         KeyCode::Char(' ') => Action::Toggle,
         KeyCode::Char('r') => Action::Refresh,
-        KeyCode::Char('t') => Action::Inventory,
+        KeyCode::Esc => Action::Back,
         KeyCode::Char('a') => Action::OpenAuto,
         KeyCode::Char('p') => Action::OpenPrompt,
         KeyCode::Char('u') | KeyCode::Char('U') => Action::Execute,
@@ -193,6 +192,8 @@ pub fn map_overlaps_key(key: KeyEvent) -> Action {
         return Action::Quit;
     }
     match key.code {
+        KeyCode::Left | KeyCode::Char('h') => Action::FocusLeft,
+        KeyCode::Right | KeyCode::Char('l') => Action::FocusRight,
         KeyCode::Down | KeyCode::Char('j') => Action::Next,
         KeyCode::Up | KeyCode::Char('k') => Action::Prev,
         // Enter/w toggles the migration advisory pane.
@@ -216,6 +217,8 @@ pub fn map_cleanup_key(key: KeyEvent) -> Action {
         return Action::Quit;
     }
     match key.code {
+        KeyCode::Left | KeyCode::Char('h') => Action::FocusLeft,
+        KeyCode::Right | KeyCode::Char('l') => Action::FocusRight,
         KeyCode::Down | KeyCode::Char('j') => Action::Next,
         KeyCode::Up | KeyCode::Char('k') => Action::Prev,
         KeyCode::Char('n') => Action::NextFinding,
@@ -252,6 +255,8 @@ pub fn map_packages_key(key: KeyEvent) -> Action {
         return Action::Quit;
     }
     match key.code {
+        KeyCode::Left | KeyCode::Char('h') => Action::FocusLeft,
+        KeyCode::Right | KeyCode::Char('l') => Action::FocusRight,
         KeyCode::Down | KeyCode::Char('j') => Action::Next,
         KeyCode::Up | KeyCode::Char('k') => Action::Prev,
         KeyCode::PageDown => Action::NextPage,
@@ -271,6 +276,9 @@ pub fn map_packages_key(key: KeyEvent) -> Action {
 /// Expanded why is a pager. `R` is its one action: the report it needs to
 /// have been shown is this one (#48).
 pub fn map_why_key(key: KeyEvent) -> Action {
+    if matches!(key.code, KeyCode::Left | KeyCode::Char('h')) {
+        return Action::Back;
+    }
     if key.code == KeyCode::Char('R') {
         return Action::Remove;
     }
@@ -612,10 +620,7 @@ mod tests {
 
     #[test]
     fn dashboard_specific_keys() {
-        assert_eq!(
-            map_dashboard_key(plain(KeyCode::Char('t'))),
-            Action::Inventory
-        );
+        assert_eq!(map_dashboard_key(plain(KeyCode::Esc)), Action::Back);
         assert_eq!(
             map_dashboard_key(plain(KeyCode::Char('a'))),
             Action::OpenAuto
@@ -675,7 +680,7 @@ mod tests {
             map_dashboard_key(plain(KeyCode::Char('c'))),
             Action::OpenCleanup
         );
-        assert_eq!(map_dashboard_key(plain(KeyCode::Esc)), Action::Ignore);
+        assert_eq!(map_dashboard_key(plain(KeyCode::Char('t'))), Action::Ignore);
     }
 
     #[test]

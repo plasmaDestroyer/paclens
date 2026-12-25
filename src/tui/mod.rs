@@ -574,6 +574,7 @@ fn run_loop(
                 }
             }
             Action::Back => match app.screen() {
+                app::Screen::Dashboard => app.focus_sources(),
                 app::Screen::Overlaps => app.close_overlaps(),
                 app::Screen::Storage => app.back_storage(),
                 app::Screen::Cleanup => app.back_cleanup(),
@@ -862,7 +863,6 @@ fn run_loop(
             Action::HideExec => app.hide_exec(),
             Action::CloseLog => app.close_log(),
             Action::ToggleHelp => app.toggle_help(),
-            Action::Inventory => app.inventory = !app.inventory,
             Action::OpenThemes => {
                 app.picker = Some(theme::Picker::open(
                     &app.theme,

@@ -524,7 +524,6 @@ pub struct App {
     /// Inline execution console overlay (any screen).
     exec: Option<ExecView>,
     /// Dashboard: which pane has focus (←/→ or h/l switches).
-    pub inventory: bool,
     dash_focus: DashPane,
     /// Dashboard: scroll offset of the pending-updates pane.
     updates_scroll: usize,
@@ -743,7 +742,6 @@ impl App {
             last_run: None,
             retry: Vec::new(),
             exec: None,
-            inventory: false,
             dash_focus: DashPane::Sources,
             updates_scroll: 0,
             attention_scroll: 0,
@@ -1196,6 +1194,7 @@ impl App {
     pub fn focus_sources(&mut self) {
         self.dash_focus = DashPane::Sources;
     }
+    #[cfg(test)]
     pub fn focus_updates(&mut self) {
         self.dash_focus = DashPane::Updates;
     }
@@ -1214,24 +1213,41 @@ impl App {
         }
         self.dash_focus = focus;
     }
-    /// ←/h: the screen decides which pane that is.
     pub fn focus_left(&mut self) {
         match self.screen {
             Screen::History => self.history_focus = HistoryPane::Transactions,
-            _ => self.focus_sources(),
+            Screen::Dashboard => {
+                self.dash_focus = match self.dash_focus {
+                    DashPane::Sources => DashPane::Attention,
+                    DashPane::Attention => DashPane::Updates,
+                    DashPane::Updates => DashPane::Sources,
+                }
+            }
+            Screen::Storage => self.storage_detail = false,
+            Screen::Packages => self.why_scroll = None,
+            Screen::Cleanup => self.cleanup_why = false,
+            Screen::Overlaps if self.overlap_migrate => self.close_overlaps(),
+            _ => {}
         }
     }
-    /// →/l (and Enter on the history screen): likewise.
     pub fn focus_right(&mut self) {
         match self.screen {
             Screen::History => self.history_focus = HistoryPane::Packages,
-            // Again from the updates: the attention pane below.
-            Screen::Dashboard if self.dash_focus != DashPane::Sources => {
-                self.dash_focus = DashPane::Attention;
+            Screen::Dashboard => {
+                self.dash_focus = match self.dash_focus {
+                    DashPane::Sources => DashPane::Updates,
+                    DashPane::Updates => DashPane::Attention,
+                    DashPane::Attention => DashPane::Sources,
+                }
             }
-            _ => self.focus_updates(),
+            Screen::Storage if !self.storage_detail => self.toggle_why(),
+            Screen::Packages if self.why_scroll.is_none() => self.toggle_why(),
+            Screen::Cleanup if !self.cleanup_why && !self.orphans.is_empty() => self.toggle_why(),
+            Screen::Overlaps if !self.overlap_migrate => self.toggle_why(),
+            _ => {}
         }
     }
+
     pub fn updates_scroll(&self) -> usize {
         self.updates_scroll
     }
