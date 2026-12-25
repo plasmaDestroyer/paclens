@@ -366,10 +366,6 @@ impl ScanResult {
         if id == &super::SourceId::cargo() && self.cargo_cannot_update() {
             return Some("cargo: inventory only - install cargo-update".to_string());
         }
-        if Self::report_only(id) {
-            // The row's `N+` already says the count is a floor.
-            return Some(format!("{id}: report-only, not in the plan"));
-        }
         self.cached_index(id)
             .map(|cmd| format!("{id}: cached index; run {cmd}"))
     }
@@ -394,6 +390,11 @@ impl ScanResult {
     /// went wrong when nothing did (user decision 2026-09-12).
     pub fn source_warning(&self, id: &super::SourceId) -> bool {
         id == &super::SourceId::aur() && self.aur_helper.differs_from_config()
+    }
+
+    /// paclens lists this source but never updates it.
+    pub fn reports_only(&self, id: &super::SourceId) -> bool {
+        Self::report_only(id) || (id == &super::SourceId::npm() && self.npm_note().is_some())
     }
 
     /// A simple-source row with no update command.
@@ -539,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_fwupd_note_keeps_report_only_first() {
+    fn cached_fwupd_is_report_only_and_names_its_refresh() {
         let mut scan = ScanResult::empty();
         let mut fw = brew_source(false);
         fw.id = super::super::SourceId("fwupd".to_string());
@@ -552,8 +553,10 @@ mod tests {
         );
         assert_eq!(
             scan.source_note_compact(&id).as_deref(),
-            Some("fwupd: report-only, not in the plan")
+            Some("fwupd: cached index; run fwupdmgr refresh")
         );
+        assert!(scan.reports_only(&id));
+        assert!(!scan.reports_only(&super::super::SourceId::brew()));
     }
 
     #[test]

@@ -1301,11 +1301,8 @@ impl App {
                 // count to show, and "0" there reads as "none pending"
                 // (design §3). What it *has* installed is still known.
                 let updates = (known && s.available && !failed).then_some(summary.updates);
-                let enabled = (s.available
-                    && !failed
-                    && counted
-                    && (s.id != SourceId::npm() || self.scan.npm_note().is_none()))
-                .then(|| self.is_enabled(&s.id));
+                let enabled = (s.available && !failed && counted && !self.scan.reports_only(&s.id))
+                    .then(|| self.is_enabled(&s.id));
                 SourceRow {
                     id: s.id.to_string(),
                     installed,
@@ -1829,10 +1826,9 @@ impl App {
             return;
         };
         let id = source.id.clone();
-        if id == SourceId::npm()
-            && let Some(note) = self.scan.npm_note()
-        {
-            self.set_flash(note);
+        if self.scan.reports_only(&id) {
+            let note = self.scan.npm_note().filter(|_| id == SourceId::npm());
+            self.set_flash(note.unwrap_or_else(|| format!("{id}: report-only")));
             return;
         }
         if !source.available {
@@ -3246,6 +3242,20 @@ mod tests {
                 .iter()
                 .all(|s| s.source_id != SourceId::gobin())
         );
+    }
+
+    #[test]
+    fn a_report_only_source_has_no_tick_to_turn_off() {
+        let mut scan = scan_with_sources(three_sources());
+        scan.sources[0].id = SourceId::fwupd();
+        scan.sources[0].kind = SourceKind::Fwupd;
+        scan.packages.push(pkg("firmware", SourceId::fwupd()));
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        assert_eq!(app.rows()[0].id, "fwupd");
+        assert_eq!(app.rows()[0].enabled, None);
+        app.toggle_selected();
+        assert_eq!(app.flash(), Some("fwupd: report-only"));
+        assert!(app.is_enabled(&SourceId::fwupd()), "nothing was toggled");
     }
 
     #[test]

@@ -34,21 +34,18 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
         return None;
     }
     let displayed = draw_screen(frame, area, app);
-    // Share the title strip with the hidden console, even on a flat dashboard.
-    // Prompts and the full-auto marker take precedence.
+    // The terminal view has no title line of its own to carry the count.
     if let Some(view) = app.exec()
         && view.done.is_none()
         && view.waiting.is_none()
         && let Some((exited, total)) = view.progress
-        && (!app.exec_hidden()
-            || (app.screen() == Screen::Dashboard
-                && !app.is_help_open()
-                && app.log_view().is_none()
-                && app.prompt.is_none()
-                && app.restart.is_none()
-                && !app.auto_open()))
+        && !app.exec_hidden()
+        && view
+            .dashboard
+            .as_ref()
+            .is_none_or(|d| d.focus == super::dashboard::Focus::Terminal)
     {
-        let text = format!(" {exited}/{total} steps exited ");
+        let text = format!(" {exited}/{total} steps ");
         let width = text.len() as u16;
         let right = area.right() - 2 - if app.auto() { 14 } else { 0 };
         if right >= area.x + 26 + width {
@@ -495,37 +492,25 @@ fn draw_update(
     use crate::executor::StepStatus;
     let t = &app.theme;
     let g = t.glyphs;
-    let [sources, phases, work, footer] = dash_panes(area, app);
-    let head = Rect::new(area.x, area.y, area.width, 1);
-    frame.render_widget(
-        Line::from(vec![
-            Span::styled(" paclens   ", t.title),
-            Span::styled(
-                if view.done.is_some() {
-                    "Update report"
-                } else {
-                    "Updating"
-                },
-                t.focus,
-            ),
-            Span::styled(
-                if app.opts.update.parallel {
-                    "    Parallel on"
-                } else {
-                    "    Parallel off"
-                },
-                t.dim,
-            ),
-        ]),
-        head,
-    );
+    let [sources, phases, work, footer] = dash_panes(area, app, true);
+    let news = if view.done.is_some() {
+        "Update report"
+    } else {
+        "Updating"
+    };
+    let mut news = Line::from(Span::styled(news, t.focus));
+    if let Some((exited, total)) = view.progress.filter(|_| view.done.is_none()) {
+        news.push_span(Span::styled(format!("   {exited}/{total} steps"), t.dim));
+    }
+    draw_title(frame, area, t, news);
     let active = d.foreground.and_then(|i| d.lanes.get(i));
     let pacman = active.is_some_and(|l| l.pacman) && d.pacman.is_some();
     let run = &d.run;
     let question = d.focus == Focus::Proceed;
     let full = question || phases.is_empty() || sources.is_empty() || work.is_empty();
     let body = if full {
-        Rect::new(area.x, area.y + 1, area.width, area.height - 2)
+        let top = title_rows(area, t);
+        Rect::new(area.x, area.y + top, area.width, area.height - top - 1)
     } else {
         let pane = focus_pane(t, " Sources ", false).padding(Padding::ZERO);
         let table = pane.inner(sources);
@@ -1315,29 +1300,31 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
         );
         return None;
     }
-    let [sources, attention, updates, footer] = dash_panes(area, app);
+    let [sources, attention, updates, footer] = dash_panes(area, app, false);
+    // The checkboxes carry the normal case; only an exception gets words.
     let scope = if !app.scan_settled() {
-        scanned_span(app).content.into_owned()
+        String::new()
     } else if plan.is_empty() {
         "nothing to run".into()
     } else if app.db_lock().blocks(&plan) {
         "blocked by pacman db".into()
-    } else {
+    } else if app.rows().iter().any(|r| r.enabled == Some(false)) {
         let n = plan.source_count();
         format!("{n} source{} selected", if n == 1 { "" } else { "s" })
+    } else {
+        String::new()
     };
-    let mut title = Line::from(Span::styled(" paclens   ", theme.title));
-    title.spans.extend(summary_line(app).spans);
-    let header = Rect::new(
-        area.x,
-        area.y,
-        area.width.saturating_sub(if app.auto() { 16 } else { 1 }),
-        1,
-    );
-    if !app.exec_hidden() && title.width() + scope.len() < usize::from(header.width) {
-        frame.render_widget(Line::styled(scope, theme.primary).right_aligned(), header);
+    let mut line = match app.exec().and_then(|v| v.progress) {
+        Some((exited, total)) if app.exec_hidden() => Line::from(vec![
+            Span::styled("Updating", theme.focus),
+            Span::styled(format!("   {exited}/{total} steps"), theme.dim),
+        ]),
+        _ => summary_line(app),
+    };
+    if !scope.is_empty() {
+        line.push_span(Span::styled(format!("   {scope}"), theme.primary));
     }
-    frame.render_widget(title, header);
+    draw_title(frame, area, theme, line);
     if !sources.is_empty() {
         let pane = focus_pane(theme, " Sources ", app.dash_focus() == DashPane::Sources)
             .padding(Padding::ZERO);
@@ -1409,10 +1396,45 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     None
 }
 
-/// Keep home, mouse hit testing and the live table on the same grid.
-fn dash_panes(area: Rect, app: &App) -> [Rect; 4] {
+/// Rows above the panes. A tall window has room for the big title and air
+/// around it, so a terminal that clips its first row clips nothing.
+fn title_rows(area: Rect, theme: &Theme) -> u16 {
+    if theme.colored() && area.width >= 78 && area.height >= 30 {
+        4
+    } else {
+        1
+    }
+}
+
+const WORDMARK: [&str; 2] = ["█▀█ ▄▀█ █▀▀ █   █▀▀ █▄ █ █▀", "█▀▀ █▀█ █▄▄ █▄▄ ██▄ █ ▀█ ▄█"];
+
+/// The name, and the one line worth reading beside it.
+fn draw_title(frame: &mut Frame, area: Rect, theme: &Theme, news: Line<'static>) {
+    let big = title_rows(area, theme) > 1;
+    let mut lines = vec![Line::styled(" paclens   ", theme.title)];
+    if big {
+        lines = WORDMARK
+            .iter()
+            .map(|row| Line::styled(format!(" {row}   "), theme.focus))
+            .collect();
+    }
+    if let Some(last) = lines.last_mut() {
+        last.spans.extend(news.spans);
+    }
+    let head = Rect::new(
+        area.x,
+        area.y + u16::from(big),
+        area.width,
+        lines.len() as u16,
+    );
+    frame.render_widget(Paragraph::new(lines), head);
+}
+
+/// Keep home, mouse hit testing and the live table on the same grid. The lower
+/// left pane takes the rows its text needs and Sources gets the rest.
+fn dash_panes(area: Rect, app: &App, live: bool) -> [Rect; 4] {
     let [_, body, footer] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(title_rows(area, &app.theme)),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
@@ -1430,14 +1452,20 @@ fn dash_panes(area: Rect, app: &App) -> [Rect; 4] {
     let width = ((u32::from(body.width) * 45 / 100) as u16).clamp(39, 90);
     let [left, right] =
         Layout::horizontal([Constraint::Length(width), Constraint::Min(1)]).areas(body);
-    let rows = (app.scan().visible_sources().count() as u16 + 3).clamp(5, body.height - 5);
+    let table = app.scan().visible_sources().count() as u16 + 3;
+    let text = if live {
+        7 // pacman's phases
+    } else {
+        attention_lines(app, width - 4).len() as u16
+    };
+    let lower = (text + 2).min(body.height.saturating_sub(table).max(5));
     let [top, bottom] =
-        Layout::vertical([Constraint::Length(rows), Constraint::Min(5)]).areas(left);
+        Layout::vertical([Constraint::Min(1), Constraint::Length(lower)]).areas(left);
     [top, bottom, right, footer]
 }
 
 fn panes_on_screen(area: Rect, app: &App) -> Option<[Rect; 4]> {
-    app.armed.is_none().then(|| dash_panes(area, app))
+    app.armed.is_none().then(|| dash_panes(area, app, false))
 }
 
 /// The pane at a column and row of the dashboard, for the wheel.
@@ -1698,7 +1726,7 @@ fn fit_hints<'a>(
 /// tool is for. `q quit` is next safest to keep, since a user who cannot find
 /// the exit is stuck. `L log` goes first: it is the least urgent thing on the
 /// screen and the log is reachable again from anywhere.
-fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>); 14] {
+fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>); 9] {
     [
         (0, ("u", "update")),
         (3, (updown, "move")),
@@ -1706,12 +1734,7 @@ fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>
         (4, ("enter", "open")),
         (3, ("space", "toggle")),
         (4, ("a", "auto")),
-        (6, ("r", "refresh")),
-        (8, ("o", "overlaps")),
-        (9, ("c", "cleanup")),
-        (10, ("H", "history")),
-        (11, ("s", "storage")),
-        (12, ("L", "log")),
+        (6, ("T", "theme")),
         // `?` is the one that must survive: it shows every key the footer
         // had no room for.
         (1, ("?", "keys")),
@@ -1811,14 +1834,6 @@ fn mirror_value(label: String, host: &str, room: usize) -> String {
 fn render_system_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let focused = app.dash_focus() == DashPane::Attention;
-    let update = &app.opts.update;
-    let on = |v| if v { "on" } else { "off" };
-    let modes = format!(
-        " Auto {}  Parallel {}  Restart {} ",
-        on(app.auto()),
-        on(update.parallel),
-        update.restart_services().name()
-    );
     let mut pane = focus_pane(theme, " Attention ", focused);
     let inner = pane.inner(area);
     let lines = attention_lines(app, inner.width);
@@ -1831,9 +1846,6 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App) {
             Line::styled(format!(" {} {below} more ", theme.glyphs.down), theme.dim)
                 .right_aligned(),
         );
-    }
-    if modes.len() + 2 <= area.width as usize {
-        pane = pane.title_bottom(Line::styled(modes, theme.dim).centered());
     }
     frame.render_widget(pane, area);
     frame.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
@@ -1980,16 +1992,8 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             lines.push(kv("stuck?", "p for an AI prompt".to_string(), theme.accent));
         }
     }
-    // Why the selected source is degraded, while it is the selected row —
-    // above the findings, so a short pane still shows it (#17).
-    if let Some(note) = app.selected_source_note() {
-        lines.push(Line::from(Span::styled(note, theme.accent)));
-    }
     if found.is_empty() && app.scan_settled() {
-        lines.push(Line::from(Span::styled(
-            "nothing else needs attention".to_string(),
-            theme.dim,
-        )));
+        lines.push(Line::from(Span::styled("nothing".to_string(), theme.dim)));
     }
     lines.extend(found);
     if app.stale_update_counts() {
@@ -1998,10 +2002,15 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             theme.accent,
         )));
     }
-    lines.push(Line::from(vec![
-        Span::styled(format!("{:w$}", "scanned", w = KV_LABEL), theme.dim),
-        scanned_span(app),
-    ]));
+    // A fresh scan is the normal case. An old one is a finding.
+    let age = chrono::Utc::now() - app.scan().scanned_at;
+    if !app.is_scanning() && age > chrono::TimeDelta::hours(1) {
+        lines.push(kv(
+            "scanned",
+            relative_time(app.scan().scanned_at),
+            theme.accent,
+        ));
+    }
     wrap_lines(lines, width)
 }
 
@@ -2012,11 +2021,36 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
     // updates show (user decision 2026-07-08).
     let source = app.dash_source();
     let ups = source.map(|s| app.updates_for(&s.id)).unwrap_or_default();
-    let title = source.map_or(" updates ".into(), |s| format!(" {} updates ", s.id));
+    let title = match source {
+        Some(s) if ups.is_empty() => format!(" {} ", s.id),
+        Some(s) => format!(" {} updates ", s.id),
+        None => " updates ".into(),
+    };
+    // What to do about this source, in the pane that is about it (#17).
+    let note = source
+        .filter(|s| s.scan_error.is_none())
+        .and_then(|s| {
+            let note = app.selected_source_note()?;
+            let prefix = format!("{}: ", s.id);
+            Some(note.strip_prefix(&prefix).unwrap_or(&note).to_string())
+        })
+        .map(|n| {
+            wrap_lines(
+                vec![Line::styled(theme.glyphs.prose(n), theme.dim)],
+                area.width.saturating_sub(4),
+            )
+        })
+        .unwrap_or_default();
     let focused = app.dash_focus() == DashPane::Updates;
     let mut pane = focus_pane(theme, title, focused);
-    let inner = pane.inner(area);
+    let mut inner = pane.inner(area);
     if !ups.is_empty() {
+        let foot = note.len() as u16;
+        if foot > 0 && inner.height > foot + 1 {
+            let at = Rect::new(inner.x, inner.bottom() - foot, inner.width, foot);
+            frame.render_widget(Paragraph::new(note.clone()), at);
+            inner.height -= foot + 1;
+        }
         let last = (app.updates_scroll() + inner.height as usize).min(ups.len());
         let range = format!(" {}-{last} of {} ", app.updates_scroll() + 1, ups.len());
         pane = pane.title(Line::styled(range, theme.dim).right_aligned());
@@ -2034,7 +2068,7 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
                 "No source selected".into()
             }
         } else if source.is_some_and(|s| s.scan_error.is_some()) {
-            format!("{name} scan failed")
+            "Scan failed, L for the log".into()
         } else if app.is_scanning()
             && source.is_some_and(|s| s.available && !app.source_counted(&s.id))
         {
@@ -2045,18 +2079,18 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
             format!("{name} update check unavailable")
         } else if source.is_some_and(|s| s.counts_floor()) {
             // Not "up to date": nobody refreshed that index (#17).
-            format!("none in {name}'s cached index")
-        } else if app.total_updates() == 0 && app.scan_settled() {
-            format!("No updates found for {name}")
+            "No known updates".into()
         } else if source.is_none_or(|s| app.source_counted(&s.id)) {
-            format!("{name} is up to date")
+            "No updates".into()
         } else {
             format!("checking {name} for updates…")
         };
+        let mut lines = vec![Line::styled(theme.glyphs.prose(msg), theme.primary)];
+        lines.extend(note);
+        let rows = lines.len() as u16;
         frame.render_widget(
-            Paragraph::new(Span::styled(theme.glyphs.prose(msg), theme.dim))
-                .alignment(Alignment::Center),
-            centered(inner, inner.width, 1),
+            Paragraph::new(lines).alignment(Alignment::Center),
+            centered(inner, inner.width, rows),
         );
         return;
     }
@@ -2104,21 +2138,6 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn scanned_span(app: &App) -> Span<'static> {
-    let theme = &app.theme;
-    if app.is_scanning() {
-        return Span::styled(
-            format!(
-                "{} scanning sources{}",
-                app.spinner(),
-                theme.glyphs.ellipsis
-            ),
-            theme.accent,
-        );
-    }
-    Span::styled(relative_time(app.scan().scanned_at), theme.dim)
-}
-
 fn summary_line(app: &App) -> Line<'static> {
     let theme = &app.theme;
     let updates = app.total_updates();
@@ -2133,55 +2152,46 @@ fn summary_line(app: &App) -> Line<'static> {
         .filter(|s| s.updates_unknown() && s.scan_error.is_none())
         .map(|s| s.id.as_str())
         .collect();
-    let cached: Vec<_> = app
-        .scan()
-        .visible_sources()
-        .filter(|s| s.counts_floor())
-        .map(|s| s.id.as_str())
-        .collect();
+    let floor = app.scan().visible_sources().any(|s| s.counts_floor());
     let sep = theme.glyphs.bullet;
     let update_word = if updates == 1 { "update" } else { "updates" };
     if !app.scan_settled() {
         Line::from(Span::styled(
-            format!("checking for updates{}", theme.glyphs.ellipsis),
+            format!(
+                "{} checking for updates{}",
+                app.spinner(),
+                theme.glyphs.ellipsis
+            ),
             theme.accent,
         ))
     } else if failed > 0 {
         let scan_word = if failed == 1 { "scan" } else { "scans" };
         Line::from(Span::styled(
-            format!("{updates} {update_word} found {sep} {failed} {scan_word} failed"),
+            format!("{updates} {update_word} {sep} {failed} {scan_word} failed"),
             theme.accent,
         ))
     } else if !unchecked.is_empty() {
         Line::from(Span::styled(
             format!(
-                "{updates} {update_word} found {sep} {} unchecked",
+                "{updates} {update_word} {sep} {} unchecked",
                 unchecked.join(", ")
             ),
             theme.accent,
         ))
-    } else if !cached.is_empty() {
-        // Same sentence as `status` (#17).
-        let (count, style) = if updates == 0 {
-            ("no updates".into(), theme.success)
+    } else if floor {
+        // Which sources are cached is in their rows (#17).
+        Line::from(if updates == 0 {
+            Span::styled("no known updates", theme.primary)
         } else {
-            (format!("{updates}+ {update_word}"), theme.accent)
-        };
-        Line::from(vec![
-            Span::styled(count, style),
-            Span::styled(
-                format!("   cached indexes: {}", cached.join(", ")),
-                theme.dim,
-            ),
-        ])
+            Span::styled(format!("{updates}+ {update_word}"), theme.accent)
+        })
     } else if updates == 0 {
         Line::from(Span::styled("up to date", theme.success))
     } else {
-        let plural = if updates == 1 { "" } else { "s" };
-        Line::from(vec![
-            Span::styled(updates.to_string(), theme.accent),
-            Span::styled(format!(" update{plural} available"), theme.primary),
-        ])
+        Line::from(Span::styled(
+            format!("{updates} {update_word}"),
+            theme.accent,
+        ))
     }
 }
 
@@ -2304,7 +2314,7 @@ fn render_table(
             // the helper is actually the reason — a missing pacman takes the
             // aur source down too, and that is a different sentence.
             let status = match (r.available, warned) {
-                (true, false) => Span::styled("ok", theme.dim),
+                (true, false) => Span::raw(""),
                 (true, true) => Span::styled(format!("{} ok", theme.glyphs.warning), theme.accent),
                 (false, warned) => {
                     // The same answer the CLI status table gives, from the
@@ -2385,7 +2395,11 @@ fn render_table(
             // numbers are the previous run's, which it has to say, or a dead
             // scan would leave stale counts wearing a green ok.
             let unfinished = r.updates.is_none() || r.stale;
-            let status: Line<'static> = if r.floor && !failed && !unfinished && !warned {
+            let id = crate::model::SourceId(r.id.clone());
+            let settled = !failed && !unfinished && !warned;
+            let status: Line<'static> = if settled && app.scan().reports_only(&id) {
+                Line::styled("report only", theme.dim)
+            } else if r.floor && !failed && !unfinished && !warned {
                 Line::styled("cached", theme.accent)
             } else if failed {
                 Line::from(Span::styled(
@@ -2567,9 +2581,12 @@ fn render_table(
         ]
     };
 
+    // Room to spare goes between the rows.
+    let gap = u16::from(usize::from(area.height) > 2 * rows.len());
+    let body = body.into_iter().map(|row| row.bottom_margin(gap));
     let table = Table::new(body, widths)
         .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
-        .header(header)
+        .header(header.bottom_margin(gap))
         .column_spacing(1)
         // No `row_highlight_style`: the rows colour themselves (see above).
         // The pointer still comes from the selection.
@@ -4856,9 +4873,7 @@ mod tests {
         );
         let home = render(&app, 80, 24);
         assert!(
-            home.contains("Status")
-                && home.contains("1 update available")
-                && home.contains("[x] pacman"),
+            home.contains("Status") && home.contains("1 update") && home.contains("[x] pacman"),
             "{home}"
         );
         app.toggle_selected();
@@ -4892,7 +4907,7 @@ mod tests {
                 assert!(
                     page.contains(match pane {
                         DashPane::Sources => "[Sources]",
-                        DashPane::Updates => "[pacman updates",
+                        DashPane::Updates => "[pacman",
                         DashPane::Attention => "[Attention]",
                     }),
                     "{page}"
@@ -4932,7 +4947,7 @@ mod tests {
         row.iter().map(|&h| hint_width(h)).sum::<usize>() + HINT_SEP * row.len().saturating_sub(1)
     }
 
-    fn ranked() -> [(u8, KeyHint<'static>); 14] {
+    fn ranked() -> [(u8, KeyHint<'static>); 9] {
         dashboard_hints("^/v", "</>")
     }
 
@@ -4983,12 +4998,15 @@ mod tests {
     }
 
     #[test]
-    fn the_log_hint_drops_before_quit_and_update() {
+    fn the_theme_hint_drops_before_quit_and_update() {
         let r = ranked();
         // One narrow row: only the highest-priority hints can survive.
         let rows = fit_hints(&r, 26, 1);
         let shown: Vec<&str> = rows.iter().flatten().map(|&(k, _)| k).collect();
-        assert!(!shown.contains(&"L"), "log should have dropped: {shown:?}");
+        assert!(
+            !shown.contains(&"T"),
+            "theme should have dropped: {shown:?}"
+        );
         assert!(shown.contains(&"u"), "{shown:?}");
     }
 
@@ -5050,7 +5068,7 @@ mod tests {
             assert!(text.contains(pane), "pane {pane} missing:\n{text}");
         }
         // A healthy machine: no column of zeros, one line saying so.
-        assert!(text.contains("nothing else needs attention"), "{text}");
+        assert!(text.contains("| nothing "), "{text}");
         assert!(!text.contains("orphans"), "{text}");
         // Grouped preview with version transitions.
         assert!(text.contains("6.9.1 -> 6.9.2"), "preview missing:\n{text}");
@@ -5080,6 +5098,42 @@ mod tests {
         }
         app.toggle_help();
         assert!(!render(&app, 96, 40).contains("any key closes"));
+    }
+
+    #[test]
+    fn attention_takes_the_rows_it_needs_and_sources_the_rest() {
+        let mut scan = scan_with(Vec::new());
+        scan.cache_sizes.pacman_cache_reclaimable_bytes = Some(1_000_000);
+        let app = App::new(scan, Theme::none(), AppOptions::test());
+        let area = Rect::new(0, 0, 160, 49);
+        let [sources, attention, updates, _] = dash_panes(area, &app, false);
+        let lines = attention_lines(&app, attention.width - 4).len() as u16;
+        assert_eq!(attention.height, lines + 2);
+        assert_eq!(sources.height + attention.height, updates.height);
+        assert!(sources.height > attention.height);
+        assert_eq!(attention_limit(area, &app), 0, "nothing to scroll");
+        assert_eq!(dash_panes(area, &app, true)[1].height, 9, "seven phases");
+    }
+
+    #[test]
+    fn the_big_title_needs_a_tall_window_and_colour() {
+        let mut app = App::new(scan_with(Vec::new()), Theme::dark(), AppOptions::test());
+        assert!(render(&app, 100, 30).contains(WORDMARK[1]));
+        assert!(render(&app, 100, 29).contains("paclens   up to date"));
+        assert!(render(&app, 77, 30).contains("paclens   up to date"));
+        app.theme = Theme::none();
+        assert!(render(&app, 100, 30).contains("paclens   up to date"));
+    }
+
+    #[test]
+    fn only_an_old_scan_says_when_it_ran() {
+        let mut scan = scan_with(Vec::new());
+        scan.scanned_at = Utc::now() - chrono::TimeDelta::minutes(59);
+        let app = App::new(scan.clone(), Theme::none(), AppOptions::test());
+        assert!(!render(&app, 96, 24).contains("scanned"));
+        scan.scanned_at = Utc::now() - chrono::TimeDelta::hours(3);
+        let app = App::new(scan, Theme::none(), AppOptions::test());
+        assert!(render(&app, 96, 24).contains("scanned"));
     }
 
     #[test]
@@ -5140,7 +5194,7 @@ mod tests {
         // Row 2 = aur: unavailable, nothing pending for it.
         app.on_next();
         let screen = render(&app, 96, 24);
-        let text = &screen[screen.find("aur updates").unwrap()..];
+        let text = &screen[screen.find("+ aur ").unwrap()..];
         assert!(
             text.contains("aur unavailable"),
             "unavailable source must be labelled:\n{text}"
@@ -5266,7 +5320,7 @@ mod tests {
             AppOptions::test(),
         );
         let text = render(&app, 120, 30);
-        assert!(text.contains("no updates   cached indexes: brew"), "{text}");
+        assert!(text.contains("no known updates"), "{text}");
         assert!(!text.contains("up to date"), "{text}");
         assert!(!text.contains("pacman-contrib"), "{text}");
         let brew = app
@@ -5308,16 +5362,7 @@ mod tests {
             app.on_next();
         }
         let text = render(&app, 80, 24);
-        // Directly under `plan`, before anything the pane might clip.
-        let lines: Vec<&str> = text.lines().collect();
-        let plan = lines
-            .iter()
-            .position(|l| l.contains("Attention"))
-            .expect("plan line");
-        assert!(
-            lines[plan + 1].contains("brew: cached index; run brew update"),
-            "{text}"
-        );
+        assert!(text.contains("cached index; run brew update"), "{text}");
     }
 
     #[test]
@@ -5332,7 +5377,7 @@ mod tests {
             app.on_next();
         }
         let text = render(&app, 120, 30);
-        assert!(text.contains("none in brew's cached index"), "{text}");
+        assert!(text.contains("No known updates"), "{text}");
     }
 
     #[test]
@@ -5368,7 +5413,7 @@ mod tests {
             "quadrants leaked in:\n{text}"
         );
         assert!(text.contains("Inst."), "{text}");
-        assert!(text.contains("1 update available"), "{text}");
+        assert!(text.contains("1 update"), "{text}");
     }
 
     #[test]
@@ -5381,7 +5426,7 @@ mod tests {
         app.set_scanning(true);
         let text = render(&app, 70, 14);
         assert!(
-            text.contains("scanning sources"),
+            text.contains("checking for updates"),
             "indicator missing:\n{text}"
         );
         assert!(!text.contains("scanned "), "stale age shown:\n{text}");
@@ -5911,8 +5956,8 @@ mod tests {
         let app = App::new(scan, Theme::none(), AppOptions::test());
         let text = render(&app, 96, 24);
         assert!(
-            text.contains("2 sources selected"),
-            "plan line missing:\n{text}"
+            !text.contains("selected"),
+            "all of them is the normal case:\n{text}"
         );
 
         // A clean machine still runs its tools; only toggling every source
@@ -7210,10 +7255,12 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_hints_the_overlap_screen() {
-        let app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
-        let text = render(&app, 160, 24);
-        assert!(text.contains("o overlaps"), "hint missing:\n{text}");
+    fn the_key_list_names_the_overlap_screen() {
+        let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
+        app.toggle_help();
+        let text = render(&app, 160, 40);
+        let words: Vec<&str> = text.split_whitespace().collect();
+        assert!(words.windows(2).any(|w| w == ["o", "overlaps"]), "{text}");
     }
 
     /// The dashboard says the same thing `paclens status` does (P5): which
@@ -7395,7 +7442,7 @@ mod tests {
         // Not selected, so no explanation yet.
         assert!(!text.contains("no yay, using paru"), "{text}");
         // And a healthy source is untouched.
-        assert!(source_row(&text, "pacman").contains(" ok"));
+        assert!(!source_row(&text, "pacman").contains("ok"));
     }
 
     #[test]
@@ -7595,14 +7642,14 @@ mod tests {
             limit > 0 && text.contains(&format!("v {limit} more")),
             "{text}"
         );
-        assert!(!text.contains("scanned"), "{text}");
+        assert!(!text.contains("reclaimable"), "{text}");
         app.wheel(Some(DashPane::Attention), 1);
         app.wheel(Some(DashPane::Attention), 1);
         assert_eq!(app.dash_focus(), DashPane::Sources, "focus stays");
         app.attention_scroll = app.attention_scroll.min(limit);
         let text = render(&app, area.width, area.height);
         assert!(
-            text.contains("scanned") && !text.contains(" more"),
+            text.contains("reclaimable") && !text.contains(" more"),
             "{text}"
         );
     }
@@ -7798,10 +7845,12 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_hints_the_cleanup_screen() {
-        let app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
-        let text = render(&app, 160, 24);
-        assert!(text.contains("c cleanup"), "hint missing:\n{text}");
+    fn the_key_list_names_the_cleanup_screen() {
+        let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
+        app.toggle_help();
+        let text = render(&app, 160, 40);
+        let words: Vec<&str> = text.split_whitespace().collect();
+        assert!(words.windows(2).any(|w| w == ["c", "cleanup"]), "{text}");
     }
 
     #[test]
@@ -7817,7 +7866,10 @@ mod tests {
                     .any(|line| line.contains("scan failed") && line.matches('-').count() >= 2),
             "{text}"
         );
-        assert!(text.contains("pacman scan failed"), "pending pane:\n{text}");
+        assert!(
+            text.contains("Scan failed, L for the log"),
+            "pending pane:\n{text}"
+        );
         assert!(
             !text.contains("pacman is up to date"),
             "false zero:\n{text}"
@@ -7883,7 +7935,7 @@ mod tests {
             "claimed an empty plan mid-scan:\n{text}"
         );
         assert!(
-            text.contains("scanning sources"),
+            text.contains("checking for updates"),
             "the plan line must say it does not know yet:\n{text}"
         );
         // No placeholder in the count columns either — an empty cell, not a
@@ -8020,7 +8072,6 @@ mod tests {
             .lines()
             .find(|l| l.contains(" pacman"))
             .expect("pacman row");
-        assert!(row.contains("ok"), "a reported source is done:\n{row}");
         assert!(!row.contains("scanning"), "and no longer waiting:\n{row}");
     }
 
@@ -8127,10 +8178,12 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_hints_the_history_screen() {
-        let app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
-        let text = render(&app, 160, 26);
-        assert!(text.contains("H history"), "hint missing:\n{text}");
+    fn the_key_list_names_the_history_screen() {
+        let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
+        app.toggle_help();
+        let text = render(&app, 160, 40);
+        let words: Vec<&str> = text.split_whitespace().collect();
+        assert!(words.windows(2).any(|w| w == ["H", "history"]), "{text}");
     }
 
     #[test]
@@ -8296,11 +8349,11 @@ mod tests {
         app.back_packages();
         app.start_exec(21, 76, ExecKind::Update);
         app.exec_progress(2, 3);
-        assert!(render(&app, 80, 24).contains("2/3 steps exited"));
+        assert!(render(&app, 80, 24).contains("2/3 steps"));
         app.hide_exec();
-        assert!(render(&app, 80, 24).contains("2/3 steps exited"));
+        assert!(render(&app, 80, 24).contains("2/3 steps"));
         app.exec_progress(3, 3);
-        assert!(!render(&app, 80, 24).contains("steps exited"));
+        assert!(!render(&app, 80, 24).contains(" steps"));
     }
 
     #[test]
@@ -8432,7 +8485,7 @@ mod tests {
         app.set_scanning(true);
         app.tick();
         let text = render(&app, 70, 12);
-        assert!(text.contains("scanning sources"), "{text}");
+        assert!(text.contains("checking for updates"), "{text}");
         assert!(!text.contains("Inst."), "dashboard leaked in:\n{text}");
     }
 
@@ -8446,7 +8499,7 @@ mod tests {
         app.set_scanning(true);
         let text = render(&app, 70, 14);
         // ASCII spinner frame 0 is "|".
-        assert!(text.contains("| scanning sources"), "{text}");
+        assert!(text.contains("| checking for updates"), "{text}");
     }
     #[test]
     fn empty_storage_has_no_detail_action() {

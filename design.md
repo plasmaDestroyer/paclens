@@ -2956,7 +2956,7 @@ YYYY-MM-DD | no --noconfirm for pacman
            | One dashboard replaces the quadrants and looks (#39). Accept
            | old general.look silently. The source cursor drives the full
            | height preview. Keep the target version when both do not fit.
-           | Attention below Sources carries findings and the auto settings.
+           | Attention below Sources carries findings.
            | Left and right cycle through the three panes. Esc returns to
            | Sources. On small screens the focused pane gets the whole page.
            | During a run the counts still describe the scan. Step state
@@ -2972,6 +2972,14 @@ YYYY-MM-DD | no --noconfirm for pacman
            | x now reviews the migration before x copies. Keep its timestamp
            | stable through review. After a clean copy and verification, R
            | reviews source removal before R runs it. Never batch cleanup.
+
+2026-12-25 | Words on the dashboard are for exceptions (user decision)
+           | No "ok", source count, scan age under an hour or auto settings
+           | (`a` shows them). Attention is as tall as its findings, Sources
+           | takes the rest and spaces its rows. A cached count keeps its `N+`
+           | and "cached" in its row, the refresh command stands in the pane
+           | of that source. An unknown reboot state is still said. Tall
+           | windows get a big title. fwupd lost its tick: it is report-only.
 
 2026-12-25 | T previews the palette on the active screen
            | Default to terminal (also old dark and light). Leave the

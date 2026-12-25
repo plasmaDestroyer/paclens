@@ -1154,7 +1154,7 @@ esac
     let (raw, status) = drive_tui(
         &home,
         &[
-            ("1 source", "u"),
+            ("1 scan failed", "u"),
             ("u again runs", ""),
             ("pipx upgrade-all", "u"),
             ("waiting for you", "y\r"),
@@ -1220,7 +1220,7 @@ printf '[sudo] password for demo: '; read -r reply
     let (raw, status) = drive_tui(
         &home,
         &[
-            ("1 source", "u"),
+            ("no known updates", "u"),
             ("sudo pacman -Syu", "u"),
             ("Input hidden", "wrong-key\r"),
             ("Sorry, try again.", "private-key\r"),
@@ -1281,7 +1281,7 @@ esac"#,
     drive_tui(
         &home,
         &[
-            ("1 source", "u"),
+            ("1 scan failed", "u"),
             ("u again runs", ""),
             ("sudo pacman -Syu", "u"),
             // The same words from the user's own hook are not answered.
@@ -1334,7 +1334,7 @@ fn a_failed_run_becomes_a_prompt_in_the_dashboard_and_the_shell() -> anyhow::Res
     let (raw, _) = drive_tui(
         &home,
         &[
-            ("1 source", "u"),
+            ("no known updates", "u"),
             ("u again runs", ""),
             ("sudo pacman -Syu", "u"),
             ("Update failed", ""),
