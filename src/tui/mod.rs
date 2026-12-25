@@ -105,7 +105,7 @@ pub fn run(
             app.set_scanning(true);
             job = Some(spawn_scan(config.clone()));
         }
-        run_loop(&mut terminal, &mut app, job, config)
+        run_loop(&mut terminal, &mut app, job, config, config_path)
     })();
     wheel_reports(false);
     ratatui::restore();
@@ -232,6 +232,7 @@ fn run_loop(
     app: &mut App,
     mut job: Option<ScanJob>,
     config: &Config,
+    config_path: Option<&Path>,
 ) -> anyhow::Result<()> {
     let decorate = app.theme.glyphs == crate::glyphs::UNICODE && std::io::stdout().is_terminal();
     let mut title = RunTitle::default();
@@ -340,7 +341,8 @@ fn run_loop(
                         if let Some(before) = before.take()
                             && before.packages_changed()
                         {
-                            after_update(app, &before, &config.update);
+                            let update = app.opts.update.clone();
+                            after_update(app, &before, &update);
                         }
                         exec_session = None;
                         // Hidden: nobody is looking at the console to
@@ -418,7 +420,7 @@ fn run_loop(
                     InputMode::LogView => app.log_scroll(i64::from(delta) * 3),
                     InputMode::Prompt => scroll_prompt(app, area, delta * 3),
                     InputMode::Why => scroll_why(app, area, delta * 3),
-                    InputMode::Help | InputMode::AutoWarning => {}
+                    InputMode::Help | InputMode::AutoWarning | InputMode::AutoSettings => {}
                     InputMode::Restart => {
                         if let Some(view) = &mut app.restart {
                             view.move_by(delta);
@@ -543,7 +545,7 @@ fn run_loop(
                         app.privilege_tool().map(String::from),
                         (rows, cols),
                         None,
-                        config.update.for_removal(),
+                        app.opts.update.for_removal(),
                     ));
                 }
             }
@@ -638,7 +640,7 @@ fn run_loop(
                         tool.map(String::from),
                         (rows, cols),
                         None,
-                        config.update.for_removal(),
+                        app.opts.update.for_removal(),
                     ));
                 }
             }
@@ -712,7 +714,7 @@ fn run_loop(
                     app.armed = Some(plan);
                 } else {
                     let (rows, cols) = draw::exec_pty_size(area.width, area.height);
-                    let mut update = config.update.clone();
+                    let mut update = app.opts.update.clone();
                     // A second password prompt would strand a hands-free run.
                     update.sudo_loop |= app.auto();
                     before = Some(scanner::Before::now());
@@ -802,7 +804,7 @@ fn run_loop(
                             None,
                             // The sudo loop, never the update's ignore list:
                             // a failed removal is a failed removal (#23).
-                            config.update.for_removal(),
+                            app.opts.update.for_removal(),
                         ));
                     }
                 }
@@ -846,7 +848,18 @@ fn run_loop(
             Action::CloseLog => app.close_log(),
             Action::ToggleHelp => app.toggle_help(),
             Action::Inventory => app.inventory = !app.inventory,
-            Action::ToggleAuto => app.toggle_auto(),
+            Action::OpenAuto => app.open_auto(),
+            Action::Auto(input::AutoKey::Save) => {
+                let saved = config_path
+                    .context("no config path")
+                    .and_then(|path| crate::config::save(path, &app.auto_settings()));
+                app.set_flash(match saved {
+                    Ok(0) => "nothing to save".into(),
+                    Ok(_) => "saved, also for paclens update".to_string(),
+                    Err(err) => format!("not saved: {err:#}"),
+                });
+            }
+            Action::Auto(key) => app.auto_key(key),
             Action::AutoWarning(yes) => {
                 app.answer_auto_warning(yes && draw::auto_warning_fits(area))
             }
@@ -924,7 +937,10 @@ fn finish_exec(app: &mut App, job: &mut Option<ScanJob>, config: &Config) {
         *job = Some(spawn_scan(config.clone()));
     }
     match app.exec_kind() {
-        app::ExecKind::Update => app.finish_update(&report, &config.update),
+        app::ExecKind::Update => {
+            let update = app.opts.update.clone();
+            app.finish_update(&report, &update)
+        }
         app::ExecKind::Migrate => app.finish_migration(&report),
         app::ExecKind::Removal => app.finish_removal(&report),
         app::ExecKind::Rebuild
@@ -963,6 +979,7 @@ fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<O
             Event::Key(key) if key.kind == KeyEventKind::Press => Some(match mode {
                 InputMode::Help => Action::ToggleHelp,
                 InputMode::AutoWarning => input::map_auto_key(key),
+                InputMode::AutoSettings => input::map_auto_settings_key(key),
                 InputMode::Dashboard
                 | InputMode::Packages
                 | InputMode::Overlaps

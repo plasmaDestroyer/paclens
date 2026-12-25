@@ -134,6 +134,7 @@ detection and the update step go away.
 | `S` | dashboard | restart stale services: pick, see the command, `enter` runs it |
 | `H` | dashboard | history screen — what past upgrades changed |
 | `p` | dashboard | the failed run as a prompt for an AI chat; `y` copies it, nothing is sent |
+| `a` | dashboard | auto settings, one letter each: `a` full auto, `p` parallel, `r` restart services, `s` one password, `n` reboot notice, `c` cleanup after. `w` saves them to the config |
 | `r` / `L` | dashboard | refresh scan / view the update log |
 | `enter` | package list | expand why, including cached downgrade advice. Scroll with `j` / `k`, close with `esc` |
 | `/` | package list | fuzzy filter |

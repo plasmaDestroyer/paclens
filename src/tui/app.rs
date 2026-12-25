@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use super::dashboard::{Dashboard, Focus};
+use super::input::AutoKey;
 use crate::analyzer::{self, DepGraph, WhyReport};
 use crate::config::{Config, ExtraMapping, MinConfidence};
 use crate::executor::{ExecutionReport, full_auto};
@@ -152,6 +153,7 @@ pub enum PkgRow<'a> {
 /// list also has filter input and an expanded why pager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
+    AutoSettings,
     Dashboard,
     AutoWarning,
     Packages,
@@ -454,7 +456,7 @@ pub struct App {
     /// session-lifetime parse is as current as anything else on screen.
     history: std::cell::OnceCell<Vec<crate::analyzer::history::Transaction>>,
     /// Session options captured at startup.
-    opts: AppOptions,
+    pub(super) opts: AppOptions,
     pub theme: Theme,
     screen: Screen,
     dash_selected: Option<usize>,
@@ -508,6 +510,8 @@ pub struct App {
     /// warning, open until the user takes or leaves it.
     auto: bool,
     auto_ask: bool,
+    /// The auto settings are open (`a`).
+    auto_open: bool,
     /// The console is running behind the dashboard (Esc).
     exec_hidden: bool,
     /// The last update's outcome line, and whether it failed (#21).
@@ -731,6 +735,7 @@ impl App {
             help: false,
             auto,
             auto_ask: false,
+            auto_open: false,
             exec_hidden: false,
             last_run: None,
             retry: Vec::new(),
@@ -973,6 +978,9 @@ impl App {
         }
         if self.auto_ask {
             return InputMode::AutoWarning;
+        }
+        if self.auto_open {
+            return InputMode::AutoSettings;
         }
         match self.screen {
             Screen::Dashboard => InputMode::Dashboard,
@@ -1831,6 +1839,45 @@ impl App {
     }
     pub fn auto_ask(&self) -> bool {
         self.auto_ask
+    }
+    /// The auto settings or the warning cover the screen.
+    pub fn auto_open(&self) -> bool {
+        self.auto_open || self.auto_ask
+    }
+    pub fn open_auto(&mut self) {
+        self.auto_open = true;
+    }
+    /// One key in the auto settings. `Save` is the event loop's: it writes.
+    pub fn auto_key(&mut self, key: AutoKey) {
+        let update = &mut self.opts.update;
+        match key {
+            AutoKey::FullAuto => self.toggle_auto(),
+            AutoKey::Parallel => update.parallel = !update.parallel,
+            AutoKey::Restarts => {
+                update.restart_services = update.restart_services().next().name().into()
+            }
+            AutoKey::Sudo => update.sudo_loop = !update.sudo_loop,
+            AutoKey::Notify => update.notify_reboot = !update.notify_reboot,
+            AutoKey::Cleanup => self.opts.after_update = !self.opts.after_update,
+            AutoKey::Close => self.auto_open = false,
+            AutoKey::Save => {}
+        }
+    }
+    /// The auto settings as they are now, for the config file.
+    pub fn auto_settings(&self) -> [crate::config::Setting; 6] {
+        let update = &self.opts.update;
+        [
+            ("update", "auto_answer", self.auto.into()),
+            ("update", "parallel", update.parallel.into()),
+            (
+                "update",
+                "restart_services",
+                update.restart_services().name().into(),
+            ),
+            ("update", "sudo_loop", update.sudo_loop.into()),
+            ("update", "notify_reboot", update.notify_reboot.into()),
+            ("cleanup", "after_update", self.opts.after_update.into()),
+        ]
     }
     /// Off at once. On only through the warning, and not under a run that
     /// started without it.
@@ -3066,6 +3113,40 @@ mod tests {
         app.exec_feed(b"y\r\n:: Replace c with extra/d? [Y/n] ");
         app.check_prompt(at(&app, 1));
         assert!(app.should_notify(at(&app, 11)), "a new question");
+    }
+
+    #[test]
+    fn auto_settings_change_the_next_plan_and_name_their_config_keys() {
+        let mut app = app();
+        app.open_auto();
+        assert_eq!(app.input_mode(), InputMode::AutoSettings);
+        let before = app.auto_settings();
+        for key in [
+            AutoKey::Parallel,
+            AutoKey::Restarts,
+            AutoKey::Sudo,
+            AutoKey::Notify,
+            AutoKey::Cleanup,
+        ] {
+            app.auto_key(key);
+        }
+        let after = app.auto_settings();
+        assert_eq!(before[0], after[0], "full auto is untouched");
+        for (old, new) in before.iter().zip(&after).skip(1) {
+            assert_ne!(old, new);
+            // Every one is a real key of the default config.
+            let defaults: toml::Table = include_str!("../../config.default.toml").parse().unwrap();
+            assert_eq!(defaults[old.0][old.1], old.2, "{}", old.1);
+        }
+        assert!(app.opts.update.parallel && app.sudo_interval().is_none());
+        assert!(app.opts.update.restarts_itself(false));
+        app.auto_key(AutoKey::FullAuto);
+        assert_eq!(app.input_mode(), InputMode::AutoWarning, "still warned");
+        app.answer_auto_warning(true);
+        assert_eq!(app.input_mode(), InputMode::AutoSettings);
+        assert_eq!(app.auto_settings()[0].2, true.into());
+        app.auto_key(AutoKey::Close);
+        assert_eq!(app.input_mode(), InputMode::Dashboard);
     }
 
     #[test]

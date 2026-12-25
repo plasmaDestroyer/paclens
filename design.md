@@ -2936,6 +2936,15 @@ YYYY-MM-DD | no --noconfirm for pacman
            | step status are enough to follow a build. The report decides
            | the outcome. Keep failures, reboot and services in the dashboard.
 
+2026-12-25 | `a` opens the auto settings (user decision)
+           | One letter each for full auto, parallel, restarts, the sudo
+           | loop, the reboot notice and the cleanup screen. They hold for
+           | the session; `w` writes them to the config, the first time
+           | paclens edits that file. Only lines that differ change, and the
+           | result must parse to the old file plus those values, or nothing
+           | is written. Full auto keeps its warning, and `u` still shows
+           | the commands before a second `u` runs them.
+
 2026-12-25 | Lead with the work, keep the inventory one key away
            | Replaces the quadrants and three looks (#39). Retire v, accept
            | old general.look values silently. Use one large measurement and

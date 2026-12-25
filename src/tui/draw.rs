@@ -45,7 +45,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
                 && app.log_view().is_none()
                 && app.prompt.is_none()
                 && app.restart.is_none()
-                && !app.auto_ask()))
+                && !app.auto_open()))
     {
         let text = format!(" {exited}/{total} steps exited ");
         let width = text.len() as u16;
@@ -97,7 +97,7 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
     }
     if app.screen() != Screen::Dashboard
         && !app.is_help_open()
-        && !app.auto_ask()
+        && !app.auto_open()
         && let Some(plan) = app.armed.as_ref()
     {
         return draw_review(frame, area, app, plan);
@@ -117,6 +117,10 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
     }
     if app.auto_ask() {
         draw_auto_warning(frame, area, app);
+        return None;
+    }
+    if app.auto_open() {
+        draw_auto_settings(frame, area, app);
         return None;
     }
     displayed
@@ -143,7 +147,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("F4 / esc", "terminal / back or hide"),
             ("space", "toggle a source"),
             ("t", "source inventory / overview"),
-            ("a", "full auto on / off"),
+            ("a", "auto settings"),
             ("p", "failed run as AI prompt"),
             ("h/l", "switch pane"),
             ("r", "refresh"),
@@ -230,6 +234,72 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
+/// What an update does by itself, one letter each (`a`).
+fn draw_auto_settings(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = &app.theme;
+    let update = &app.opts.update;
+    let on = |yes: bool| if yes { "on" } else { "off" };
+    let restarts = update.restart_services();
+    let sudo = if app.auto() {
+        "on"
+    } else {
+        on(update.sudo_loop)
+    };
+    let rows = [
+        ("a", "full auto", on(app.auto()), "answers \"Proceed?\""),
+        ("p", "parallel", on(update.parallel), "others beside pacman"),
+        (
+            "r",
+            "restart services",
+            restarts.name(),
+            "auto: small helpers",
+        ),
+        ("s", "one password", sudo, "sudo stays unlocked"),
+        (
+            "n",
+            "reboot notice",
+            on(update.notify_reboot),
+            "on the desktop",
+        ),
+        (
+            "c",
+            "cleanup",
+            on(app.opts.after_update),
+            "opens after an update",
+        ),
+    ];
+    let mut lines: Vec<Line> = rows
+        .into_iter()
+        .map(|(key, name, value, what)| {
+            let style = match value {
+                "off" | "never" => theme.dim,
+                "ask" => theme.primary,
+                _ => theme.success,
+            };
+            Line::from(vec![
+                Span::styled(key, theme.key),
+                Span::styled(format!("  {name:<18}"), theme.primary),
+                Span::styled(format!("{value:<7}"), style),
+                Span::styled(what, theme.dim),
+            ])
+        })
+        .collect();
+    lines.push(match app.flash() {
+        Some(text) => Line::styled(theme.glyphs.prose(text.to_string()), theme.accent),
+        None if app.exec_hidden() => {
+            Line::styled("The running update keeps its commands.", theme.dim)
+        }
+        None => Line::default(),
+    });
+    lines.push(keys_line(theme, &[("w", "save"), ("esc", "close")]));
+    let block = panel(theme, " auto ");
+    let rect = centered(area, 54.min(area.width), 10.min(area.height));
+    let inner = block.inner(rect);
+    frame.render_widget(ratatui::widgets::Clear, area);
+    frame.render_widget(block, rect);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 /// Can the whole warning be read here? Its `y` counts only then.
 pub fn auto_warning_fits(area: Rect) -> bool {
     area.width >= 70 && area.height >= 18
@@ -248,7 +318,7 @@ fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
     text.extend([
         Line::default(),
         Line::styled(
-            "On until you quit paclens. To keep it on: auto_answer = true under [update].",
+            "On until you quit paclens. w in the auto settings keeps it on.",
             theme.dim,
         ),
         Line::default(),
@@ -1772,10 +1842,10 @@ fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>
         (0, ("u", "update")),
         (5, (updown, "move")),
         (7, (leftright, "pane")),
-        (4, ("enter", "packages")),
+        (4, ("enter", "open")),
         (3, ("space", "toggle")),
         (4, ("t", "sources")),
-        (11, ("a", "full auto")),
+        (4, ("a", "auto")),
         (6, ("r", "refresh")),
         (8, ("o", "overlaps")),
         (9, ("c", "cleanup")),
@@ -4940,10 +5010,7 @@ mod tests {
         assert!(text.contains("paclens"));
         assert!(text.contains("SOURCE"));
         assert!(text.contains("u update"), "footer hint missing:\n{text}");
-        assert!(
-            text.contains("enter packages"),
-            "footer hint missing:\n{text}"
-        );
+        assert!(text.contains("enter open"), "footer hint missing:\n{text}");
     }
 
     // --- key-hint wrapping ---
@@ -5414,7 +5481,7 @@ mod tests {
         assert!(text.contains("[x] flatpak"), "toggle missing:\n{text}");
         assert!(text.contains("space toggle"), "footer missing:\n{text}");
         assert!(text.contains("u update"), "{text}");
-        assert!(text.contains("enter packages"), "{text}");
+        assert!(text.contains("enter open"), "{text}");
 
         app.toggle_selected(); // pacman off
         let text = render(&app, 96, 24);
@@ -5701,6 +5768,32 @@ mod tests {
             assert_eq!(text.contains("AUR off"), notice.is_some());
             assert!(notice.is_none_or(|n| text.contains(n)), "{text}");
         }
+    }
+
+    #[test]
+    fn auto_settings_show_every_value_even_on_the_smallest_screen() {
+        use crate::tui::input::AutoKey;
+        let mut app = App::new(scan_with(vec![]), Theme::none(), AppOptions::test());
+        assert!(render(&app, 80, 24).contains("a auto"), "in the footer");
+        app.open_auto();
+        app.auto_key(AutoKey::Restarts);
+        app.auto_key(AutoKey::Parallel);
+        for (w, h) in [(80, 24), (40, 10)] {
+            let text = render(&app, w, h);
+            for row in [
+                "a  full auto         off",
+                "p  parallel          on",
+                "r  restart services  auto",
+                "s  one password      on",
+                "n  reboot notice     on",
+                "c  cleanup           on",
+                "w save   esc close",
+            ] {
+                assert!(text.contains(row), "{row}: {text}");
+            }
+        }
+        app.set_flash("saved");
+        assert!(render(&app, 80, 24).contains("saved"));
     }
 
     /// The warning fits the smallest supported screen, and the marker stays.

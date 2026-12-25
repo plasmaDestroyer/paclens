@@ -200,9 +200,9 @@ post_commands = []
 # paru, so an update runs without you. Anything else still stops and waits:
 # replacing or removing a package, keys, choosing a provider, PKGBUILD review.
 # While it is on, a run keeps sudo alive even with `sudo_loop = false`.
-# `a` on the dashboard turns it on for one session and `paclens update --auto`
-# for one run, after a warning; `true` here turns it on every time in both,
-# without one.
+# `a` on the dashboard opens the auto settings, which turn it on for one
+# session, and `paclens update --auto` for one run, after a warning. `true`
+# here (or `w` in the auto settings) turns it on every time in both, without one.
 auto_answer = false
 # Run the sources that ask nothing and need no root (cargo, uv, npm, your own
 # flatpaks, ...) while pacman and the AUR helper take their turns. Their output

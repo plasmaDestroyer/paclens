@@ -415,6 +415,23 @@ pub enum RestartServices {
 }
 
 impl RestartServices {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Never => "never",
+        }
+    }
+
+    /// The next one, for a key that cycles through them.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Ask => Self::Auto,
+            Self::Auto => Self::Never,
+            Self::Never => Self::Ask,
+        }
+    }
+
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "ask" => Some(Self::Ask),

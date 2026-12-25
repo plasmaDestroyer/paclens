@@ -94,8 +94,10 @@ pub enum Action {
     FilterCancel,
     /// `?` on any screen → open or close the full key reference.
     ToggleHelp,
-    /// Dashboard → full auto off, or its warning (#27).
-    ToggleAuto,
+    /// Dashboard → the auto settings.
+    OpenAuto,
+    /// A key in the auto settings.
+    Auto(AutoKey),
     /// The full auto warning → turn it on, or leave it off.
     AutoWarning(bool),
     /// Running console → hide it; the run carries on behind the dashboard.
@@ -143,7 +145,7 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Char(' ') => Action::Toggle,
         KeyCode::Char('r') => Action::Refresh,
         KeyCode::Char('t') => Action::Inventory,
-        KeyCode::Char('a') => Action::ToggleAuto,
+        KeyCode::Char('a') => Action::OpenAuto,
         KeyCode::Char('p') => Action::OpenPrompt,
         KeyCode::Char('u') | KeyCode::Char('U') => Action::Execute,
         KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I') => Action::OpenPackages,
@@ -280,6 +282,39 @@ pub fn map_restart_key(key: KeyEvent) -> Action {
         KeyCode::Char('a') => Pick::All,
         KeyCode::Enter => Pick::Run,
         KeyCode::Esc | KeyCode::Char('q') => Pick::Close,
+        _ => return Action::Ignore,
+    })
+}
+
+/// In the auto settings: one letter each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoKey {
+    FullAuto,
+    Parallel,
+    Restarts,
+    Sudo,
+    Notify,
+    Cleanup,
+    Save,
+    Close,
+}
+
+pub fn map_auto_settings_key(key: KeyEvent) -> Action {
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return match key.code {
+            KeyCode::Char('c') => Action::Quit,
+            _ => Action::Ignore,
+        };
+    }
+    Action::Auto(match key.code {
+        KeyCode::Char('a') => AutoKey::FullAuto,
+        KeyCode::Char('p') => AutoKey::Parallel,
+        KeyCode::Char('r') => AutoKey::Restarts,
+        KeyCode::Char('s') => AutoKey::Sudo,
+        KeyCode::Char('n') => AutoKey::Notify,
+        KeyCode::Char('c') => AutoKey::Cleanup,
+        KeyCode::Char('w') => AutoKey::Save,
+        KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => AutoKey::Close,
         _ => return Action::Ignore,
     })
 }
@@ -542,8 +577,16 @@ mod tests {
         );
         assert_eq!(
             map_dashboard_key(plain(KeyCode::Char('a'))),
-            Action::ToggleAuto
+            Action::OpenAuto
         );
+        for (code, want) in [
+            (KeyCode::Char('a'), Action::Auto(AutoKey::FullAuto)),
+            (KeyCode::Char('w'), Action::Auto(AutoKey::Save)),
+            (KeyCode::Esc, Action::Auto(AutoKey::Close)),
+            (KeyCode::Char('u'), Action::Ignore),
+        ] {
+            assert_eq!(map_auto_settings_key(plain(code)), want);
+        }
         for (code, yes) in [
             (KeyCode::Char('y'), true),
             (KeyCode::Char('a'), false),

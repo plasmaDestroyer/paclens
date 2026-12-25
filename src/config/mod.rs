@@ -82,10 +82,136 @@ fn write_default_config(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One setting to keep: section, key, value.
+pub type Setting = (&'static str, &'static str, toml::Value);
+
+/// Keep `settings` in the config file, leaving every other line as it is.
+/// How many changed.
+pub fn save(path: &Path, settings: &[Setting]) -> anyhow::Result<usize> {
+    if !path.exists() {
+        write_default_config(path)?;
+    }
+    // The file behind a dotfiles symlink, not the link.
+    let path = path.canonicalize()?;
+    let (text, changed) = with_settings(&fs::read_to_string(&path)?, settings)?;
+    if changed > 0 {
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, text)?;
+        fs::set_permissions(&tmp, fs::metadata(&path)?.permissions())?;
+        fs::rename(&tmp, &path)?;
+    }
+    Ok(changed)
+}
+
+/// `text` with the settings that differ rewritten in place. The result has to
+/// parse to exactly the old file plus those values, or nothing is written.
+fn with_settings(text: &str, settings: &[Setting]) -> anyhow::Result<(String, usize)> {
+    let defaults: toml::Table = DEFAULT_CONFIG.parse()?;
+    let mut want: toml::Table = text.parse()?;
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let mut changed = 0;
+    for (section, key, value) in settings {
+        let now = |table: &toml::Table| table.get(*section)?.get(*key).cloned();
+        if now(&want).or_else(|| now(&defaults)).as_ref() == Some(value) {
+            continue;
+        }
+        changed += 1;
+        if let Some(table) = want
+            .entry(*section)
+            .or_insert_with(|| toml::Table::new().into())
+            .as_table_mut()
+        {
+            table.insert((*key).into(), value.clone());
+        }
+        let line = format!("{key} = {value}");
+        let header = format!("[{section}]");
+        let is_header = |l: &String| l.split('#').next().unwrap_or_default().trim() == header;
+        let Some(top) = lines.iter().position(is_header).map(|i| i + 1) else {
+            lines.extend([String::new(), header, line]);
+            continue;
+        };
+        let old = lines[top..]
+            .iter()
+            .take_while(|l| !l.trim_start().starts_with('['))
+            .position(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == *key));
+        match old.map(|i| &mut lines[top + i]) {
+            Some(old) => {
+                *old = match old.split_once('#') {
+                    Some((_, comment)) => format!("{line} #{comment}"),
+                    None => line,
+                }
+            }
+            None => lines.insert(top, line),
+        }
+    }
+    let new = lines.join("\n") + "\n";
+    if new.parse::<toml::Table>().ok() != Some(want) {
+        return Err(anyhow!("cannot edit this file safely, change it by hand"));
+    }
+    Ok((new, changed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use schema::LogLevel;
+
+    fn set(parallel: bool, restarts: &str) -> [Setting; 2] {
+        [
+            ("update", "parallel", parallel.into()),
+            ("update", "restart_services", restarts.into()),
+        ]
+    }
+
+    #[test]
+    fn saving_changes_only_the_lines_that_differ() {
+        let text = "# mine\n[update]\n  parallel=false # why\nhold_console = true\n\n[scan]\nparallel = 1\n";
+        let (new, changed) = with_settings(text, &set(true, "ask")).unwrap();
+        assert_eq!(changed, 1, "ask is the default");
+        let want = text.replace("  parallel=false # why", "parallel = true # why");
+        assert_eq!(new, want);
+        assert_eq!(with_settings(&new, &set(true, "ask")).unwrap(), (want, 0));
+    }
+
+    #[test]
+    fn saving_adds_a_missing_key_or_section() {
+        let (new, _) = with_settings("[update]\n[scan]\n", &set(true, "ask")).unwrap();
+        assert_eq!(new, "[update]\nparallel = true\n[scan]\n");
+        let (new, _) = with_settings("", &set(false, "never")).unwrap();
+        assert_eq!(new, "\n[update]\nrestart_services = \"never\"\n");
+    }
+
+    #[test]
+    fn saving_refuses_a_layout_it_cannot_edit() {
+        for text in [
+            "update = { parallel = false }",
+            "[ update ]\nparallel = false",
+        ] {
+            assert!(with_settings(text, &set(true, "ask")).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn saving_writes_through_a_symlink_and_keeps_the_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("paclens-save-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (real, link) = (dir.join("real.toml"), dir.join("config.toml"));
+        fs::write(&real, "[update]\nparallel = false\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&real, &link).unwrap();
+        assert_eq!(save(&link, &set(true, "ask")).unwrap(), 1);
+        assert!(link.is_symlink());
+        assert_eq!(
+            fs::read_to_string(&real).unwrap(),
+            "[update]\nparallel = true\n"
+        );
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn empty_input_yields_all_defaults() {
