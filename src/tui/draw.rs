@@ -89,15 +89,7 @@ fn draw_picker(frame: &mut Frame, area: Rect, t: &Theme, picker: &super::theme::
     };
     let mut rect = centered(area, 29, height);
     rect.x = area.right() - rect.width;
-    let block = Block::bordered()
-        .border_set(if t.colored() {
-            ratatui::symbols::border::ROUNDED
-        } else {
-            super::theme::ASCII_BORDER
-        })
-        .border_style(t.focus)
-        .title(Span::styled(" Theme ", t.title))
-        .padding(Padding::horizontal(1));
+    let block = panel(t, " Theme ");
     let inner = block.inner(rect);
     frame.render_widget(ratatui::widgets::Clear, rect);
     frame.buffer_mut().set_style(rect, t.primary);
@@ -206,7 +198,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("u", "commands, again to run"),
             ("F4 / esc", "terminal / back or hide"),
             ("space", "toggle a source"),
-            ("esc", "focus sources"),
+            ("arrows", "move / switch panes"),
             ("a", "auto settings"),
             ("p", "failed run as AI prompt"),
             ("h/l", "switch pane"),
@@ -221,7 +213,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "packages",
         &[
-            ("enter", "expand why, R removes"),
+            ("enter", "expand why, R twice removes"),
             ("space", "hold AUR package (paru)"),
             ("b", "rebuild AUR package"),
             ("/", "filter"),
@@ -243,7 +235,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "cleanup",
         &[
             ("enter", "inspect orphan"),
-            ("R", "remove it (why open)"),
+            ("R", "twice to remove (why open)"),
             ("p / a", "clean pacman / AUR cache"),
             ("n", "next finding"),
         ],
@@ -439,19 +431,7 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
     } else {
         format!(" paclens · {} finished ", app.exec_kind().words().1)
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(theme.border_set)
-        .border_style(if running { theme.focus } else { theme.border })
-        .title(Span::styled(
-            theme.glyphs.prose(title),
-            if view.waiting.is_some() {
-                theme.title.add_modifier(Modifier::REVERSED)
-            } else {
-                theme.title
-            },
-        ))
-        .padding(Padding::horizontal(1));
+    let block = focus_pane(theme, theme.glyphs.prose(title), true);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -520,7 +500,14 @@ fn draw_update(
     frame.render_widget(
         Line::from(vec![
             Span::styled(" paclens   ", t.title),
-            Span::styled("Updating", t.focus),
+            Span::styled(
+                if view.done.is_some() {
+                    "Update report"
+                } else {
+                    "Updating"
+                },
+                t.focus,
+            ),
             Span::styled(
                 if app.opts.update.parallel {
                     "    Parallel on"
@@ -1821,18 +1808,23 @@ fn render_system_pane(frame: &mut Frame, area: Rect, app: &App) {
         update.restart_services().name()
     );
     let mut pane = focus_pane(theme, " Attention ", focused);
-    if modes.len() + 2 <= area.width as usize {
-        pane = pane.title_bottom(Line::styled(modes, theme.dim).centered());
-    }
     let inner = pane.inner(area);
-    frame.render_widget(pane, area);
     let lines = attention_lines(app, inner.width);
     let top = app
         .attention_scroll
         .min(lines.len().saturating_sub(inner.height as usize));
     let below = lines.len().saturating_sub(top + inner.height as usize);
+    if below > 0 {
+        pane = pane.title(
+            Line::styled(format!(" {} {below} more ", theme.glyphs.down), theme.dim)
+                .right_aligned(),
+        );
+    }
+    if modes.len() + 2 <= area.width as usize {
+        pane = pane.title_bottom(Line::styled(modes, theme.dim).centered());
+    }
+    frame.render_widget(pane, area);
     frame.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
-    more_below(frame, area, theme, below);
 }
 
 /// How much a pane hides, on its bottom border.
@@ -2190,7 +2182,7 @@ fn summary_line(app: &App) -> Line<'static> {
                 )
             } else {
                 format!(
-                    "{updates}+ {update_word} found {sep} {} from a cached index",
+                    "{updates}+ {update_word} {sep} cached indexes: {}",
                     cached.join(", ")
                 )
             },
@@ -2594,6 +2586,7 @@ fn render_table(
     };
 
     let table = Table::new(body, widths)
+        .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
         .header(header)
         .column_spacing(1)
         // No `row_highlight_style`: the rows colour themselves (see above).
@@ -2627,14 +2620,7 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         format!(" paclens · overlaps ({}) ", app.overlap_count())
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(theme.border_set)
-        .border_style(theme.border)
-        .title(Span::styled(theme.glyphs.prose(title), theme.title))
-        .padding(Padding::horizontal(1));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = screen_body(frame, area, theme, title);
 
     if app.overlap_count() == 0 {
         frame.render_widget(
@@ -2649,7 +2635,7 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
 
     let chunks = Layout::vertical([
         Constraint::Length(
-            (app.overlap_count() as u16 + 2).clamp(4, inner.height.saturating_sub(12).max(4)),
+            (app.overlap_count() as u16 + 3).clamp(4, inner.height.saturating_sub(12).max(4)),
         ),
         Constraint::Min(1),
         Constraint::Length(1), // footer
@@ -2729,7 +2715,10 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     .highlight_symbol(theme.glyphs.pointer);
     let mut state = TableState::default();
     state.select(Some(app.overlap_cursor()));
-    frame.render_stateful_widget(table, chunks[0], &mut state);
+    let pane = focus_pane(theme, " installs ", !app.is_migrate_open()).padding(Padding::ZERO);
+    let body = pane.inner(chunks[0]);
+    frame.render_widget(pane, chunks[0]);
+    frame.render_stateful_widget(table, body, &mut state);
 
     if let Some(shadow) = app.selected_shadow() {
         let winner = match (&shadow.runs_dir, shadow.runs()) {
@@ -2889,7 +2878,7 @@ fn render_tradeoff_pane(
 
 /// The migration advisory pane: Enter on an overlap swaps the
 /// tradeoff pane for this. Per mapping two lines (from + to), then the
-/// analyzer's warnings; truncated content points at the CLI report.
+/// analyzer's warnings. Scroll the report before reviewing the copy.
 fn render_migrate_pane(
     frame: &mut Frame,
     area: Rect,
@@ -2906,12 +2895,7 @@ fn render_migrate_pane(
         report.direction.target(),
         report.confidence,
     );
-    let pane = Block::default()
-        .borders(Borders::ALL)
-        .border_set(theme.border_set)
-        .border_style(theme.border)
-        .title(Span::styled(title, theme.pane_title))
-        .padding(Padding::horizontal(1));
+    let pane = focus_pane(theme, title, true);
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
 
@@ -2962,20 +2946,7 @@ fn render_migrate_pane(
         ]));
     }
 
-    // No scrolling in a fixed pane: truncate and point at the CLI report.
-    let mut lines = wrap_lines(lines, inner.width);
-    let fit = inner.height as usize;
-    if lines.len() > fit && fit > 0 {
-        lines.truncate(fit - 1);
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{} more - run `paclens migrate {}`",
-                theme.glyphs.ellipsis, report.display_name
-            ),
-            theme.dim,
-        )));
-    }
-    frame.render_widget(Paragraph::new(lines), inner);
+    render_report(frame, area, inner, theme, lines, app.migration_scroll);
 }
 
 fn render_overlaps_footer(
@@ -3000,7 +2971,7 @@ fn render_overlaps_footer(
             keys_line(
                 theme,
                 &[
-                    (&updown, "select"),
+                    (&updown, "scroll"),
                     ("d", "flip direction"),
                     ("x", "copy"),
                     ("enter", "close"),
@@ -3026,7 +2997,15 @@ fn render_overlaps_footer(
     if line.width() + Span::raw(note).width() <= area.width as usize {
         line.spans.push(Span::styled(note, theme.dim));
     } else if migrate_open && !removal_armed {
-        line = keys_line(theme, &[("d", "flip"), ("x", "copy"), ("esc", "back")]);
+        line = keys_line(
+            theme,
+            &[
+                (&updown, "scroll"),
+                ("d", "flip"),
+                ("x", "copy"),
+                ("esc", "back"),
+            ],
+        );
         line.spans.push(Span::styled(note, theme.dim));
     }
     frame.render_widget(Paragraph::new(line), area);
@@ -3053,14 +3032,7 @@ fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
             if count == 1 { "" } else { "s" }
         )
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(theme.border_set)
-        .border_style(theme.border)
-        .title(Span::styled(theme.glyphs.prose(title), theme.title))
-        .padding(Padding::horizontal(1));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = screen_body(frame, area, theme, title);
 
     let chunks = Layout::vertical([Constraint::Min(4), Constraint::Length(1)]).split(inner);
 
@@ -3229,7 +3201,7 @@ fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
     let area = centered(area, 144, area.height);
     let t = &app.theme;
-    let block = subpane(t, " storage   /   exclusive packages and measured paths ");
+    let block = panel(t, " storage   /   exclusive packages and measured paths ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let [list, detail, footer] = Layout::vertical([
@@ -3344,14 +3316,7 @@ fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
     if let Some((outcome, _)) = app.last_run() {
         title.push_str(&outcome);
     }
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(theme.border_set)
-        .border_style(theme.border)
-        .title(Span::styled(theme.glyphs.prose(title), theme.title))
-        .padding(Padding::horizontal(1));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = screen_body(frame, area, theme, title);
 
     let findings = app.findings();
     let inner = if let Some(item) = findings.get(app.finding) {
@@ -3379,7 +3344,20 @@ fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
 
     let g = theme.glyphs;
     let updown = format!("{}{}", g.up, g.down);
-    let mut hints = vec![("n", "next"), ("enter", "why")];
+    let mut hints = Vec::new();
+    if findings.len() > 1 {
+        hints.push(("n", "next"));
+    }
+    if !orphans.is_empty() {
+        hints.push((
+            "enter",
+            if app.is_cleanup_why_open() {
+                "close"
+            } else {
+                "why"
+            },
+        ));
+    }
     if app.is_cleanup_why_open() {
         hints.push(("R", "remove"));
         hints.insert(0, (updown.as_str(), "select"));
@@ -3413,7 +3391,7 @@ fn inventory_checked(app: &App, id: crate::model::SourceId) -> bool {
 /// opens the why pane before any suggestion is trusted.
 fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let pane = subpane(theme, " orphans ");
+    let pane = focus_pane(theme, " orphans ", !app.is_cleanup_why_open());
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
 
@@ -3778,7 +3756,7 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
 /// uses (Enter toggles between them).
 fn render_cleanup_why_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let pane = subpane(theme, " why ");
+    let pane = focus_pane(theme, " why ", true);
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
     let Some(report) = app.cleanup_why_report() else {
@@ -3796,12 +3774,23 @@ fn render_cleanup_why_pane(frame: &mut Frame, area: Rect, app: &App) {
 // Package list + why side pane
 // ---------------------------------------------------------------------------
 
-/// Table body rows of the packages screen for a terminal `height` — mirrors
-/// `draw_packages`' layout: borders (2) + summary (1) + table header (1) +
-/// filter line (1) + footer (1). The event loop feeds this to
-/// `App::set_pkg_viewport` so the scrolloff math knows the viewport.
-pub fn pkg_body_rows(height: u16) -> usize {
-    (height as usize).saturating_sub(6)
+/// Screen title, summary, two borders, column headings and footer, plus
+/// the hold/filter note and the stacked preview when present.
+pub fn pkg_body_rows(app: &App, area: Rect) -> usize {
+    let notes = if app.pkg_source() == Some(&crate::model::SourceId::aur()) {
+        exclusion_note(app).map_or(0, |n| n.lines().count())
+            + usize::from(app.is_filter_active() || !app.pkg_filter().is_empty())
+    } else {
+        1
+    };
+    usize::from(area.height).saturating_sub(
+        6 + notes
+            + if area.width < SIDE_PANE_MIN_WIDTH {
+                7
+            } else {
+                0
+            },
+    )
 }
 
 /// Lay out long prose once. The pager counts and paints these same rows.
@@ -3854,7 +3843,7 @@ fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
 }
 
 pub(super) fn expanded_why(app: &App, area: Rect) -> (Paragraph<'static>, u16) {
-    let mut block = panel(&app.theme, "").padding(Padding::ZERO);
+    let mut block = panel(&app.theme, " why ").padding(Padding::ZERO);
     if let Some(flash) = app.flash() {
         block = block.title_bottom(Span::styled(format!(" {flash} "), app.theme.accent));
     } else {
@@ -3925,17 +3914,7 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let source = app.pkg_source().map(|s| s.to_string()).unwrap_or_default();
     let title = format!(" paclens · {source} · {} packages ", app.pkg_total());
-    let title_style = theme.title;
-    // panel() wants 'static; build the block by hand for the dynamic title.
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(theme.border_set)
-        .border_style(theme.border)
-        .title(Span::styled(theme.glyphs.prose(title), title_style))
-        .padding(Padding::horizontal(1));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
+    let inner = screen_body(frame, area, theme, title);
     let show_filter = app.is_filter_active() || !app.pkg_filter().is_empty();
     let note = exclusion_note(app);
     let aur = app.pkg_source() == Some(&crate::model::SourceId::aur());
@@ -3985,16 +3964,21 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
     // narrow for that and the split turns vertical, because a side pane there
     // would leave neither half readable.
     if chunks[1].width >= SIDE_PANE_MIN_WIDTH {
-        let geo = pkg_geometry(app, chunks[1].width, true, app.pane_bias());
-        let panes = Layout::horizontal([Constraint::Length(geo.table_w), Constraint::Min(20)])
+        let geo = pkg_geometry(
+            app,
+            chunks[1].width.saturating_sub(4),
+            true,
+            app.pane_bias(),
+        );
+        let panes = Layout::horizontal([Constraint::Length(geo.table_w + 2), Constraint::Min(20)])
             .split(chunks[1]);
         render_package_table(frame, panes[0], app, &geo);
-        render_why_pane(frame, panes[1], app, Borders::LEFT);
+        render_why_pane(frame, panes[1], app);
     } else {
         let stack = Layout::vertical([Constraint::Min(3), Constraint::Length(7)]).split(chunks[1]);
-        let geo = pkg_geometry(app, stack[0].width, false, 0);
+        let geo = pkg_geometry(app, stack[0].width.saturating_sub(2), false, 0);
         render_package_table(frame, stack[0], app, &geo);
-        render_why_pane(frame, stack[1], app, Borders::TOP);
+        render_why_pane(frame, stack[1], app);
     }
 
     if show_filter {
@@ -4013,7 +3997,12 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
 
     let g = theme.glyphs;
     let updown = format!("{}{}", g.up, g.down);
-    let line = if app.is_filter_active() {
+    let line = if app.preview_scroll.is_some() {
+        keys_line(
+            theme,
+            &[(&updown, "scroll"), ("enter", "expand"), ("esc", "list")],
+        )
+    } else if app.is_filter_active() {
         keys_line(
             theme,
             &[("type", "to filter"), ("enter", "apply"), ("esc", "cancel")],
@@ -4112,6 +4101,11 @@ fn pkg_geometry(app: &App, available: u16, pane: bool, bias: i16) -> PkgGeometry
 /// answers at length for the row under the cursor (#57).
 fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeometry) {
     let theme = &app.theme;
+    let block =
+        focus_pane(theme, " packages ", app.preview_scroll.is_none()).padding(Padding::ZERO);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let area = inner;
     let rows = app.pkg_rows();
     let narrow = geo.narrow;
     // KIND only says something for Flatpak (app vs runtime); everywhere else
@@ -4267,7 +4261,7 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
     state.select(Some(app.pkg_row_index()));
     frame.render_stateful_widget(table, area, &mut state);
 
-    for (i, row) in rows.iter().skip(app.pkg_offset()).enumerate() {
+    for (i, row) in rows.iter().skip(state.offset()).enumerate() {
         let y = area.y + 1 + i as u16;
         if y >= area.y + area.height {
             break;
@@ -4344,14 +4338,9 @@ fn render_filter_line(frame: &mut Frame, area: Rect, app: &App) {
 /// The why side pane: the analyzer's report for the row under the cursor,
 /// live — same data the CLI prints (P5).
 /// The package screen's side pane: what the row is, then why it is here.
-/// `borders` is LEFT beside the table, TOP under it.
-fn render_why_pane(frame: &mut Frame, area: Rect, app: &App, borders: Borders) {
+fn render_why_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let block = Block::default()
-        .borders(borders)
-        .border_set(theme.divider())
-        .border_style(theme.border)
-        .padding(Padding::horizontal(1));
+    let block = focus_pane(theme, " why ", app.preview_scroll.is_some());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -4404,10 +4393,33 @@ fn render_why_pane(frame: &mut Frame, area: Rect, app: &App, borders: Borders) {
         why_history(app, &report),
         inner.width,
     ));
-    frame.render_widget(
-        Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+    render_report(
+        frame,
+        area,
         inner,
+        theme,
+        lines,
+        app.preview_scroll.unwrap_or_default(),
     );
+}
+
+fn render_report(
+    frame: &mut Frame,
+    area: Rect,
+    inner: Rect,
+    t: &Theme,
+    lines: Vec<Line<'static>>,
+    scroll: u16,
+) {
+    let lines = wrap_lines(lines, inner.width);
+    let top = usize::from(scroll).min(lines.len().saturating_sub(inner.height as usize));
+    more_below(
+        frame,
+        area,
+        t,
+        lines.len().saturating_sub(top + inner.height as usize),
+    );
+    frame.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
 }
 
 /// `title` prints the `why · <name>` heading. The package screen's pane names
@@ -4652,17 +4664,15 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 // Shared
 // ---------------------------------------------------------------------------
 
-/// The outer bordered panel shared by both screens.
+/// A single document or dialog owns the focus.
 fn panel(theme: &Theme, title: &'static str) -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
-        .border_set(theme.border_set)
-        .border_style(theme.border)
-        .title(Span::styled(
-            theme.glyphs.prose(title.to_string()),
-            theme.title,
-        ))
-        .padding(Padding::horizontal(1))
+    focus_pane(theme, theme.glyphs.prose(title.to_owned()), true)
+}
+
+fn screen_body(frame: &mut Frame, area: Rect, theme: &Theme, title: String) -> Rect {
+    let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    frame.render_widget(Span::styled(theme.glyphs.prose(title), theme.title), header);
+    body
 }
 
 fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
@@ -4896,6 +4906,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn package_arrows_focus_preview_without_arming_removal() {
+        let mut app = pkg_app();
+        app.focus_right();
+        assert!(render(&app, 80, 24).contains("[why]"));
+        assert!(app.why_scroll.is_none());
+        app.focus_left();
+        assert!(render(&app, 80, 24).contains("[packages]"));
     }
 
     #[test]
@@ -5182,9 +5202,9 @@ mod tests {
             .collect();
         let mut app = App::new(s, Theme::none(), AppOptions::test());
         app.open_packages();
-        app.set_pkg_viewport(pkg_body_rows(20)); // 14 body rows
+        app.set_pkg_viewport(pkg_body_rows(&app, Rect::new(0, 0, 96, 21))); // 14 body rows
         app.pkg_move(30);
-        let text = render(&app, 96, 20);
+        let text = render(&app, 96, 21);
         // Cursor row 30 sits 4 rows above the bottom: 31..=34 still visible.
         assert!(text.contains("pkg30"), "{text}");
         assert!(text.contains("pkg34"), "margin rows missing:\n{text}");
@@ -5193,7 +5213,7 @@ mod tests {
         // Reverse: the cursor walks up through the view before it scrolls,
         // so the same window still shows (top row unchanged).
         app.pkg_move(-5);
-        let text = render(&app, 96, 20);
+        let text = render(&app, 96, 21);
         assert!(text.contains("pkg21"), "window moved too early:\n{text}");
         assert!(text.contains("pkg34"), "{text}");
     }
@@ -5732,7 +5752,7 @@ mod tests {
         }
         app.leave_prompt();
         let text = render(&app, 40, 10);
-        assert!(text.contains(" waiting for you ") && text.contains("full auto on"));
+        assert!(text.contains("[waiting for you]") && text.contains("full auto on"));
     }
 
     #[test]

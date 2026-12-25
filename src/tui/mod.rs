@@ -246,7 +246,12 @@ fn run_loop(
         // The scrolloff math needs the package table's viewport; only the
         // loop may mutate, so it feeds the size in before every draw.
         if let Ok(size) = terminal.size() {
-            app.set_pkg_viewport(draw::pkg_body_rows(size.height));
+            if app.screen() == app::Screen::Packages {
+                app.set_pkg_viewport(draw::pkg_body_rows(
+                    app,
+                    Rect::from((Position::ORIGIN, size)),
+                ));
+            }
             if app.attention_scroll > 0 {
                 let limit = draw::attention_limit(Rect::from((Position::ORIGIN, size)), app);
                 app.attention_scroll = app.attention_scroll.min(limit);
@@ -470,6 +475,22 @@ fn run_loop(
                 app.set_flash("an update is running — u to show it");
             }
             Action::Quit => return Ok(()),
+            Action::Next | Action::Prev
+                if mode == InputMode::Packages && app.preview_scroll.is_some() =>
+            {
+                app.preview_scroll = app.preview_scroll.map(|top| {
+                    top.saturating_add_signed(if action == Action::Next { 1 } else { -1 })
+                });
+            }
+            Action::Next | Action::Prev
+                if mode == InputMode::Overlaps
+                    && app.is_migrate_open()
+                    && !app.is_removal_armed() =>
+            {
+                app.migration_scroll = app
+                    .migration_scroll
+                    .saturating_add_signed(if action == Action::Next { 1 } else { -1 });
+            }
             Action::Next => {
                 if app.log_view().is_some() {
                     app.log_scroll(1);

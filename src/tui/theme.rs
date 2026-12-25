@@ -117,17 +117,6 @@ impl Theme {
         }
     }
 
-    pub fn divider(&self) -> border::Set<'static> {
-        border::Set {
-            vertical_left: if self.colored() {
-                border::PLAIN.vertical_left
-            } else {
-                "|"
-            },
-            ..self.border_set
-        }
-    }
-
     pub fn badge(&self) -> Style {
         self.focus.add_modifier(Modifier::REVERSED)
     }

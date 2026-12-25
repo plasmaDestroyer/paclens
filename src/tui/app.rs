@@ -490,6 +490,8 @@ pub struct App {
     /// Package list: cursor over `visible_packages()`.
     pkg_cursor: usize,
     pub(super) why_scroll: Option<u16>,
+    pub(super) preview_scroll: Option<u16>,
+    pub(super) migration_scroll: u16,
     /// Package list: the fuzzy filter query.
     pkg_filter: String,
     /// Package list: the filter input line has focus.
@@ -725,6 +727,8 @@ impl App {
             pkg_source: None,
             pkg_cursor: 0,
             why_scroll: None,
+            preview_scroll: None,
+            migration_scroll: 0,
             pkg_filter: String::new(),
             filter_active: false,
             pane_bias: 0,
@@ -1224,7 +1228,7 @@ impl App {
                 }
             }
             Screen::Storage => self.storage_detail = false,
-            Screen::Packages => self.why_scroll = None,
+            Screen::Packages => self.preview_scroll = None,
             Screen::Cleanup => self.cleanup_why = false,
             Screen::Overlaps if self.overlap_migrate => self.close_overlaps(),
             _ => {}
@@ -1241,7 +1245,9 @@ impl App {
                 }
             }
             Screen::Storage if !self.storage_detail => self.toggle_why(),
-            Screen::Packages if self.why_scroll.is_none() => self.toggle_why(),
+            Screen::Packages if self.selected_package().is_some() => {
+                self.preview_scroll.get_or_insert(0);
+            }
             Screen::Cleanup if !self.cleanup_why && !self.orphans.is_empty() => self.toggle_why(),
             Screen::Overlaps if !self.overlap_migrate => self.toggle_why(),
             _ => {}
@@ -1392,6 +1398,7 @@ impl App {
             return;
         }
         if let Some(report) = self.migration_report() {
+            self.migration_scroll = 0;
             self.migrate_direction = Some(report.direction.flipped());
         }
     }
@@ -2254,6 +2261,7 @@ impl App {
         self.pkg_offset = 0;
         self.pkg_filter.clear();
         self.filter_active = false;
+        self.preview_scroll = None;
         self.screen = Screen::Packages;
     }
 
@@ -2746,6 +2754,7 @@ impl App {
             Screen::Cleanup => self.cleanup_why = !self.cleanup_why,
             // The overlap screen's detail toggle is the migration report.
             Screen::Overlaps if self.selected_overlap().is_some() => {
+                self.migration_scroll = 0;
                 self.overlap_migrate = !self.overlap_migrate;
                 self.migrate_direction = None;
             }
@@ -2755,7 +2764,7 @@ impl App {
 
     /// Esc on the list unwinds one layer at a time: why pane → filter → back.
     pub fn back_packages(&mut self) {
-        if self.why_scroll.take().is_some() {
+        if self.why_scroll.take().is_some() || self.preview_scroll.take().is_some() {
             return;
         }
         if !self.pkg_filter.is_empty() {
