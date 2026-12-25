@@ -32,14 +32,16 @@ needs it, and only one at a time.
 
 ## Features
 
-- **One dashboard** — see the update count and coverage first. Choose sources
-  above the package changes and system findings. Press `u` for full commands.
+- **One dashboard** — see the update count and coverage first. Use `j/k` to
+  browse sources above the changes and findings. Press `t` for the full
+  inventory or `u` for the commands.
 - **Accurate update detection** — `checkupdates` (pacman-contrib) so counts
   are right even with a stale sync DB; falls back to `pacman -Qu` with a
   staleness warning. Flatpak apps *and* runtimes. AUR packages via `paru`
-  (their own source row; `paru -Syu` runs unprivileged in the console), with
+  (their own source; `paru -Syu` runs unprivileged in the console), with
   optional `--devel` checks for `-git` packages.
-- **Live updates** — watch downloads, packages and hooks in the dashboard.
+- **Live updates** — see the download percentage at a glance. During a hook,
+  watch elapsed time alongside the historical median when available.
   Type the sudo password in the hidden field. Press F4 for the underlying
   terminal. Detected prompts and pagers open it automatically. Ctrl-C
   interrupts the run. One sudo password covers the run by default.
@@ -119,6 +121,7 @@ detection and the update step go away.
 |---|---|---|
 | `↑/↓` `j/k` | everywhere | move |
 | `←/→` `h/l` | dashboard, history | switch pane focus |
+| `t` | dashboard | switch between the update overview and source inventory |
 | `space` | dashboard | toggle a source in/out of the update plan |
 | `u` | dashboard | review commands, press again to run, or return to a hidden update |
 | `F4` | update | toggle the real terminal |

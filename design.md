@@ -2936,14 +2936,19 @@ YYYY-MM-DD | no --noconfirm for pacman
            | step status are enough to follow a build. The report decides
            | the outcome. Keep failures, reboot and services in the dashboard.
 
-2026-12-25 | One interface from scan through review and result
-           | Replaces the quadrant layout and the three looks (#39). Retire
-           | v and accept old general.look values silently. Keep the count
-           | and its limits together. Put source controls above changes and
-           | attention, with examples in spare columns. Give a question,
-           | active phase or outcome the left edge and steps the right.
-           | Show removal impact before cache advice in why. Use terminal
-           | colours by meaning and a pointer that survives without colour.
+2026-12-25 | Lead with the work, keep the inventory one key away
+           | Replaces the quadrants and three looks (#39). Retire v, accept
+           | old general.look values silently. Use one large measurement and
+           | keep its meaning and limits beside it. Show scan activity until
+           | settled, then updates found, selected scope, changes and findings.
+           | Quiet sources share a line. t brings back all counts and statuses
+           | with the same cursor. No bars comparing unrelated update counts.
+           | In a run, show measured download percent or seconds in the hook.
+           | Label a historical median. Group steps below the work. Questions
+           | take over the same space and the terminal stays one F4 away.
+           | Use terminal ink for text, cyan for focus, yellow for attention,
+           | green for success and red for failure. Keep text and pointers in
+           | ASCII mode. Show removal impact before cache advice in why.
            | A clipped action is unsafe even for one package. Review takes
            | the full width. Require the same key, plan and terminal size
            | after a complete rendering for cleanup, rebuild and removal too.
