@@ -2945,19 +2945,20 @@ YYYY-MM-DD | no --noconfirm for pacman
            | is written. Full auto keeps its warning, and `u` still shows
            | the commands before a second `u` runs them.
 
-2026-12-25 | Lead with the work, keep the inventory one key away
-           | Replaces the quadrants and three looks (#39). Retire v, accept
-           | old general.look values silently. Use one large measurement and
-           | keep its meaning and limits beside it. Show scan activity until
-           | settled, then updates found, selected scope, changes and findings.
-           | Quiet sources share a line. t brings back all counts and statuses
-           | with the same cursor. No bars comparing unrelated update counts.
-           | In a run, show measured download percent or seconds in the hook.
-           | Label a historical median. Group steps below the work. Questions
-           | take over the same space and the terminal stays one F4 away.
-           | Use terminal ink for text, cyan for focus, yellow for attention,
-           | green for success and red for failure. Keep text and pointers in
-           | ASCII mode. Show removal impact before cache advice in why.
+2026-12-25 | Sources stay in place through the update (user choice B)
+           | One dashboard replaces the quadrants and looks (#39). Accept
+           | old general.look silently. The source cursor drives the full
+           | height preview. Keep the target version when both do not fit.
+           | Attention below Sources carries findings and the auto settings.
+           | Left and right cycle through the three panes. Esc returns to
+           | Sources. On small screens the focused pane gets the whole page.
+           | During a run the counts still describe the scan. Step state
+           | follows each source ID, including multiple steps per source.
+           | Pacman phases replace Attention. Show measured progress and
+           | parallel work beside them. Keep F4 and the full-width question.
+           | One frame per pane. Invert the focused title and shade the
+           | selected row. Keep ASCII pointers and brackets without colour.
+           | Show removal impact before cache advice in why.
            | A clipped action is unsafe even for one package. Review takes
            | the full width. Require the same key, plan and terminal size
            | after a complete rendering for cleanup, rebuild and removal too.

@@ -9,19 +9,18 @@ orphans and caches are eating your disk — all without paclens ever touching
 your system uninvited.
 
 ```
-+ paclens -------------------------------------------------------------------+
-| + sources -----------------------++ pending updates · pacman (62) --------+ |
-| |       SOURCE       INST  UPD   || linux    6.9.1  -> 6.9.2              | |
-| | > [x] pacman       1832   62   || mesa     24.0   -> 24.1               | |
-| |   [x] flatpak        12    0   || ...                                   | |
-| +--------------------------------+|                                       | |
-| + attention ---------------------+|                                       | |
-| | - plan          2 sources      ||                                       | |
-| | - config files  3 to merge     ||                                       | |
-| | - orphans       3              ||                                       | |
-| +--------------------------------++---------------------------------------+ |
-| enter packages  .  space toggle  .  u update  .  ? keys  .  q quit          |
-+-----------------------------------------------------------------------------+
+ paclens   2 updates available                                2 sources selected
++[Sources]----------------------------++ pending updates - pacman (2) ---------+
+|      SOURCE   INST  UPD STATUS      || linux                 6.9.1 -> 6.9.2 |
+|> [x] pacman   1832    2 * ok        || mesa                    24.0 -> 24.1 |
+|  [x] flatpak    12    0 * ok        ||                                      |
++-------------------------------------+|                                      |
++ Attention --------------------------+|                                      |
+| - config files  3 to merge          ||                                      |
+| - orphans       3                   ||                                      |
+| - scanned       just now            ||                                      |
++ Auto off  Parallel on  Restart ask -++--------------------------------------+
+u update  ^v move  <> pane  enter open  space toggle  a auto  ? keys  q quit
 ```
 
 paclens is **not** a package manager. It wraps `pacman` and `flatpak`, reads
@@ -32,9 +31,10 @@ needs it, and only one at a time.
 
 ## Features
 
-- **One dashboard** — see the update count and coverage first. Use `j/k` to
-  browse sources above the changes and findings. Press `t` for the full
-  inventory or `u` for the commands.
+- **One dashboard** — browse sources with ↑/↓. The right pane previews
+  the selected source’s updates. Attention shows findings and auto settings.
+  Press `u` to review the commands. While updating, the same table shows step
+  status alongside pacman phases, transfers and parallel activity.
 - **Accurate update detection** — `checkupdates` (pacman-contrib) so counts
   are right even with a stale sync DB; falls back to `pacman -Qu` with a
   staleness warning. Flatpak apps *and* runtimes. AUR packages via `paru`
@@ -121,8 +121,9 @@ detection and the update step go away.
 |---|---|---|
 | `↑/↓` `j/k` | everywhere | move |
 | `T` | TUI | preview themes with ↑/↓, Enter saves, Esc restores |
-| `←/→` `h/l` | dashboard, history | switch pane focus |
-| `t` | dashboard | switch between the update overview and source inventory |
+| `←/→` `h/l` | dashboard | cycle Sources, pending updates and Attention in either direction |
+| `esc` | dashboard | return focus to Sources |
+| `←/→` `h/l` | packages, overlaps, cleanup, storage, history | list / details |
 | `space` | dashboard | toggle a source in/out of the update plan |
 | `u` | dashboard | review commands, press again to run, or return to a hidden update |
 | `F4` | update | toggle the real terminal |
