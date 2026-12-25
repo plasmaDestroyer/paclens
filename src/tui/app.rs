@@ -153,6 +153,7 @@ pub enum PkgRow<'a> {
 /// list also has filter input and an expanded why pager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
+    Themes,
     AutoSettings,
     Dashboard,
     AutoWarning,
@@ -458,6 +459,7 @@ pub struct App {
     /// Session options captured at startup.
     pub(super) opts: AppOptions,
     pub theme: Theme,
+    pub picker: Option<super::theme::Picker>,
     screen: Screen,
     dash_selected: Option<usize>,
     /// Dashboard: per-source update toggle (true = included in the plan).
@@ -707,6 +709,7 @@ impl App {
             history: std::cell::OnceCell::new(),
             opts,
             theme,
+            picker: None,
             screen: Screen::Dashboard,
             dash_selected,
             enabled,
@@ -956,6 +959,13 @@ impl App {
     }
     /// The active key map: overlays first, then the screen.
     pub fn input_mode(&self) -> InputMode {
+        if self.picker.is_some() {
+            return InputMode::Themes;
+        }
+        self.underlying_mode()
+    }
+
+    pub fn underlying_mode(&self) -> InputMode {
         // Overlays outrank the screen: the console and the log viewer can
         // cover any screen (the dashboard owns the update flow now).
         if self.prompt.is_some() {

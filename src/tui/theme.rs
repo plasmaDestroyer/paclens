@@ -29,6 +29,17 @@ pub fn truecolor(value: Option<&str>) -> bool {
     matches!(value, Some("truecolor" | "24bit"))
 }
 
+pub const ASCII_BORDER: border::Set<'static> = border::Set {
+    top_left: "+",
+    top_right: "+",
+    bottom_left: "+",
+    bottom_right: "+",
+    vertical_left: "|",
+    vertical_right: "|",
+    horizontal_top: "-",
+    horizontal_bottom: "-",
+};
+
 // Retain the same insets for titles, scroll counters and the PTY, without boxes.
 fn section() -> border::Set<'static> {
     border::Set {
@@ -190,6 +201,70 @@ impl Theme {
     }
 }
 
+/// Preview changes only the rendered theme. Keep the starting choice until
+/// the config write succeeds, so even a failed save can still be cancelled.
+pub struct Picker {
+    original: ColorTheme,
+    pub index: usize,
+    pub rgb: bool,
+    pub disabled: Option<&'static str>,
+    pub failed: bool,
+}
+impl Picker {
+    pub fn open(theme: &Theme, rgb: bool, configured: ColorTheme) -> Self {
+        let disabled = if theme.colored() {
+            None
+        } else if configured == ColorTheme::None {
+            Some("color_theme = none")
+        } else {
+            Some("NO_COLOR or --no-color")
+        };
+        Self {
+            original: theme.choice,
+            index: ColorTheme::CHOICES
+                .iter()
+                .position(|name| ColorTheme::parse(name) == Some(theme.choice))
+                .unwrap_or(0),
+            rgb,
+            disabled,
+            failed: false,
+        }
+    }
+    /// Return true to close the picker.
+    pub fn handle(
+        &mut self,
+        key: super::input::ThemeKey,
+        theme: &mut Theme,
+        path: Option<&std::path::Path>,
+    ) -> bool {
+        use super::input::ThemeKey::*;
+        if self.disabled.is_some() {
+            return true;
+        }
+        let names = ColorTheme::CHOICES;
+        match key {
+            Cancel => {
+                *theme = Theme::resolve(self.original, false);
+                return true;
+            }
+            Save => {
+                let setting = ("general", "color_theme", names[self.index].into());
+                self.failed = !path.is_some_and(|p| crate::config::save(p, &[setting]).is_ok());
+                return !self.failed;
+            }
+            Previous => self.index = (self.index + names.len() - 1) % names.len(),
+            Next => self.index = (self.index + 1) % names.len(),
+        }
+        self.failed = false;
+        *theme = Theme::for_terminal(
+            ColorTheme::parse(names[self.index]).unwrap_or_default(),
+            false,
+            self.rgb,
+        );
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +385,48 @@ mod palettes {
     fn only_explicit_truecolor_enables_rgb() {
         assert!(truecolor(Some("truecolor")) && truecolor(Some("24bit")));
         assert!(!truecolor(None) && !truecolor(Some("256color")));
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+    use crate::tui::input::ThemeKey::*;
+    #[test]
+    fn preview_can_be_cancelled_or_saved() {
+        let dir = std::env::temp_dir().join(format!("paclens-theme-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("config.toml");
+        let mut t = Theme::dark();
+        let mut p = Picker::open(&t, true, t.choice);
+        assert!(!p.handle(Next, &mut t, Some(&file)));
+        assert_eq!(t.choice, ColorTheme::Named("catppuccin-mocha"));
+        assert!(p.handle(Cancel, &mut t, Some(&file)));
+        assert_eq!(t.choice, ColorTheme::Terminal);
+        assert!(!file.exists());
+        let mut p = Picker::open(&t, true, t.choice);
+        p.handle(Previous, &mut t, Some(&file));
+        assert!(!p.handle(Save, &mut t, None));
+        assert!(p.failed);
+        assert!(p.handle(Save, &mut t, Some(&file)));
+        assert_eq!(
+            crate::config::load(Some(&file))
+                .unwrap()
+                .config
+                .general
+                .color_theme(),
+            ColorTheme::Named("flexoki-light")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn forced_ascii_cannot_be_overridden() {
+        let mut t = Theme::none();
+        for config in [ColorTheme::None, ColorTheme::Terminal] {
+            let mut p = Picker::open(&t, true, config);
+            assert!(p.disabled.is_some());
+            assert!(p.handle(Next, &mut t, None));
+            assert_eq!(t.choice, ColorTheme::None);
+        }
     }
 }

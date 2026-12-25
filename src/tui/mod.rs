@@ -106,7 +106,7 @@ pub fn run(
             app.set_scanning(true);
             job = Some(spawn_scan(config.clone()));
         }
-        run_loop(&mut terminal, &mut app, job, config, config_path)
+        run_loop(&mut terminal, &mut app, job, config, config_path, rgb)
     })();
     wheel_reports(false);
     ratatui::restore();
@@ -234,6 +234,7 @@ fn run_loop(
     mut job: Option<ScanJob>,
     config: &Config,
     config_path: Option<&Path>,
+    rgb: bool,
 ) -> anyhow::Result<()> {
     let decorate = app.theme.glyphs == crate::glyphs::UNICODE && std::io::stdout().is_terminal();
     let mut title = RunTitle::default();
@@ -250,6 +251,16 @@ fn run_loop(
                 let limit = draw::attention_limit(Rect::from((Position::ORIGIN, size)), app);
                 app.attention_scroll = app.attention_scroll.min(limit);
             }
+        }
+        // Yield immediately when a worker opens a real prompt during preview.
+        if app.picker.is_some()
+            && matches!(
+                app.underlying_mode(),
+                InputMode::Live(Focus::Password | Focus::Terminal) | InputMode::Exec
+            )
+            && let Some(mut picker) = app.picker.take()
+        {
+            picker.handle(input::ThemeKey::Cancel, &mut app.theme, None);
         }
         let drawn_mode = app.input_mode();
         let mut displayed = None;
@@ -421,7 +432,10 @@ fn run_loop(
                     InputMode::LogView => app.log_scroll(i64::from(delta) * 3),
                     InputMode::Prompt => scroll_prompt(app, area, delta * 3),
                     InputMode::Why => scroll_why(app, area, delta * 3),
-                    InputMode::Help | InputMode::AutoWarning | InputMode::AutoSettings => {}
+                    InputMode::Themes
+                    | InputMode::Help
+                    | InputMode::AutoWarning
+                    | InputMode::AutoSettings => {}
                     InputMode::Restart => {
                         if let Some(view) = &mut app.restart {
                             view.move_by(delta);
@@ -849,6 +863,20 @@ fn run_loop(
             Action::CloseLog => app.close_log(),
             Action::ToggleHelp => app.toggle_help(),
             Action::Inventory => app.inventory = !app.inventory,
+            Action::OpenThemes => {
+                app.picker = Some(theme::Picker::open(
+                    &app.theme,
+                    rgb,
+                    config.general.color_theme(),
+                ))
+            }
+            Action::Theme(key) => {
+                if let Some(picker) = app.picker.as_mut()
+                    && picker.handle(key, &mut app.theme, config_path)
+                {
+                    app.picker = None;
+                }
+            }
             Action::OpenAuto => app.open_auto(),
             Action::Auto(input::AutoKey::Save) => {
                 let saved = config_path
@@ -966,6 +994,16 @@ fn scroll_prompt(app: &mut App, area: Rect, delta: i16) {
     }
 }
 
+fn opens_themes(mode: InputMode, code: event::KeyCode) -> bool {
+    code == event::KeyCode::Char('T')
+        && !matches!(
+            mode,
+            InputMode::PackageFilter
+                | InputMode::Exec
+                | InputMode::Live(Focus::Password | Focus::Terminal)
+        )
+}
+
 /// Read the pending event: a key press mapped with the active mode's key map,
 /// or the wheel. `None` for the rest, a resize or a click, which dismisses
 /// nothing.
@@ -978,6 +1016,8 @@ fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<O
                 _ => None,
             },
             Event::Key(key) if key.kind == KeyEventKind::Press => Some(match mode {
+                InputMode::Themes => input::map_theme_key(key),
+                _ if opens_themes(mode, key.code) => Action::OpenThemes,
                 InputMode::Help => Action::ToggleHelp,
                 InputMode::AutoWarning => input::map_auto_key(key),
                 InputMode::AutoSettings => input::map_auto_settings_key(key),
@@ -1006,4 +1046,27 @@ fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<O
             _ => None,
         },
     )
+}
+
+#[test]
+fn theme_shortcut_respects_text_and_terminal_ownership() {
+    let key = event::KeyCode::Char('T');
+    for mode in [
+        InputMode::Dashboard,
+        InputMode::Packages,
+        InputMode::Help,
+        InputMode::AutoSettings,
+        InputMode::Live(Focus::Watch),
+        InputMode::Live(Focus::Proceed),
+    ] {
+        assert!(opens_themes(mode, key));
+    }
+    for mode in [
+        InputMode::Exec,
+        InputMode::PackageFilter,
+        InputMode::Live(Focus::Terminal),
+        InputMode::Live(Focus::Password),
+    ] {
+        assert!(!opens_themes(mode, key));
+    }
 }

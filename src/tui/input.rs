@@ -4,9 +4,29 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeKey {
+    Previous,
+    Next,
+    Save,
+    Cancel,
+}
+
+pub fn map_theme_key(key: KeyEvent) -> Action {
+    Action::Theme(match key.code {
+        KeyCode::Up | KeyCode::Char('k') => ThemeKey::Previous,
+        KeyCode::Down | KeyCode::Char('j') => ThemeKey::Next,
+        KeyCode::Enter => ThemeKey::Save,
+        KeyCode::Esc | KeyCode::Char('q') => ThemeKey::Cancel,
+        _ => return Action::Ignore,
+    })
+}
+
 /// A semantic action produced by a key press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    OpenThemes,
+    Theme(ThemeKey),
     Quit,
     /// Move the active screen's cursor forward.
     Next,

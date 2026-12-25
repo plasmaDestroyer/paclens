@@ -63,9 +63,68 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
         let mark = " full auto on ";
         let w = mark.len() as u16;
         let rect = Rect::new(area.right() - w - 2, area.y, w, 1);
-        frame.render_widget(Span::styled(mark, app.theme.error), rect);
+        frame.render_widget(Span::styled(mark, app.theme.accent), rect);
+    }
+    if let Some(picker) = &app.picker {
+        draw_picker(frame, area, &app.theme, picker);
+        return None;
     }
     displayed
+}
+
+fn draw_picker(frame: &mut Frame, area: Rect, t: &Theme, picker: &super::theme::Picker) {
+    use crate::config::ColorTheme;
+    let names = ColorTheme::CHOICES;
+    let note = if picker.failed {
+        Some("Save failed. Esc cancels")
+    } else if !picker.rgb {
+        Some("No 24-bit: using terminal")
+    } else {
+        None
+    };
+    let height = if picker.disabled.is_some() {
+        5
+    } else {
+        names.len() as u16 + 4 + u16::from(note.is_some())
+    };
+    let mut rect = centered(area, 29, height);
+    rect.x = area.right() - rect.width;
+    let block = Block::bordered()
+        .border_set(if t.colored() {
+            ratatui::symbols::border::ROUNDED
+        } else {
+            super::theme::ASCII_BORDER
+        })
+        .border_style(t.focus)
+        .title(Span::styled(" Theme ", t.title))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(rect);
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    frame.buffer_mut().set_style(rect, t.primary);
+    frame.render_widget(block, rect);
+    let mut lines = Vec::new();
+    if let Some(why) = picker.disabled {
+        lines.push(Line::styled("Colour disabled", t.title));
+        lines.push(Line::styled(why, t.primary));
+        lines.push(Line::styled("Esc close", t.key));
+    } else {
+        let room = usize::from(inner.height) - 2 - usize::from(note.is_some());
+        let top = (picker.index + 1).saturating_sub(room);
+        for (i, &name) in names.iter().enumerate().skip(top).take(room) {
+            let selected = picker.index == i;
+            let marker = if selected { t.glyphs.pointer } else { "  " };
+            lines.push(Line::styled(
+                format!("{marker}{name:<22}"),
+                if selected { t.selected } else { t.primary },
+            ));
+        }
+        if let Some(text) = note {
+            lines.push(Line::styled(text, t.accent));
+        }
+        lines.push(Line::styled("Up/down preview", t.dim));
+        lines.push(Line::styled("Enter save   Esc cancel", t.key));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model::ActionPlan> {
@@ -132,11 +191,11 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "everywhere",
         &[
-            ("j/k", "move"),
+            ("j/k wheel", "move or scroll"),
             ("enter", "look closer"),
             ("esc", "back"),
             ("L", "update log"),
-            ("wheel", "scroll what is under it"),
+            ("T", "preview and save theme"),
             ("?", "this list"),
             ("q", "quit"),
         ],
@@ -225,7 +284,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         (39 * columns.len() as u16 + 2).min(area.width),
         height.min(area.height),
     );
-    let block = panel(theme, " keys · any key closes ");
+    let block = panel(theme, " keys · esc closes ");
     let inner = block.inner(rect);
     frame.render_widget(ratatui::widgets::Clear, area);
     frame.buffer_mut().set_style(area, app.theme.primary);
@@ -4957,6 +5016,36 @@ mod tests {
             })
             .unwrap();
         flatten(terminal.backend().buffer())
+    }
+
+    #[test]
+    fn theme_preview_paints_the_whole_screen_and_cannot_confirm_a_plan() {
+        let theme = Theme::resolve(crate::config::ColorTheme::Named("everforest"), false);
+        let mut app = App::new(
+            scan_with(vec![upd("linux", "1", "2", SourceId::pacman())]),
+            theme,
+            AppOptions::test(),
+        );
+        app.armed = Some(app.update_plan());
+        app.picker = Some(crate::tui::theme::Picker::open(
+            &app.theme,
+            true,
+            app.theme.choice,
+        ));
+        for (w, h) in [(40, 10), (80, 24), (150, 40)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let result = term
+                .draw(|frame| assert!(draw(frame, &app).is_none()))
+                .unwrap();
+            let buf = result.buffer;
+            assert!(
+                buf.content
+                    .iter()
+                    .all(|cell| Some(cell.bg) == app.theme.primary.bg
+                        || Some(cell.bg) == app.theme.selected.bg)
+            );
+            assert!(flatten(buf).contains("everforest"));
+        }
     }
 
     #[test]
