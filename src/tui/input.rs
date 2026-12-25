@@ -40,6 +40,7 @@ pub enum Action {
     /// Execution console, finished → back to the dashboard.
     ExecDismiss,
     /// Dashboard → open the selected source's package list.
+    Inventory,
     OpenPackages,
     /// Dashboard → open the overlap screen.
     OpenOverlaps,
@@ -141,6 +142,7 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Right | KeyCode::Char('l') => Action::FocusRight,
         KeyCode::Char(' ') => Action::Toggle,
         KeyCode::Char('r') => Action::Refresh,
+        KeyCode::Char('t') => Action::Inventory,
         KeyCode::Char('a') => Action::ToggleAuto,
         KeyCode::Char('p') => Action::OpenPrompt,
         KeyCode::Char('u') | KeyCode::Char('U') => Action::Execute,
@@ -534,6 +536,10 @@ mod tests {
 
     #[test]
     fn dashboard_specific_keys() {
+        assert_eq!(
+            map_dashboard_key(plain(KeyCode::Char('t'))),
+            Action::Inventory
+        );
         assert_eq!(
             map_dashboard_key(plain(KeyCode::Char('a'))),
             Action::ToggleAuto

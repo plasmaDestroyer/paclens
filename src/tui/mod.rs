@@ -845,6 +845,7 @@ fn run_loop(
             Action::HideExec => app.hide_exec(),
             Action::CloseLog => app.close_log(),
             Action::ToggleHelp => app.toggle_help(),
+            Action::Inventory => app.inventory = !app.inventory,
             Action::ToggleAuto => app.toggle_auto(),
             Action::AutoWarning(yes) => {
                 app.answer_auto_warning(yes && draw::auto_warning_fits(area))

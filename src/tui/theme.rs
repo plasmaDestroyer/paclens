@@ -6,9 +6,9 @@ use crate::config::ColorTheme;
 use crate::glyphs::{ASCII, Glyphs, UNICODE};
 
 // Retain the same insets for titles, scroll counters and the PTY, without boxes.
-fn section(rule: &'static str) -> border::Set<'static> {
+fn section() -> border::Set<'static> {
     border::Set {
-        horizontal_top: rule,
+        horizontal_top: " ",
         horizontal_bottom: " ",
         vertical_left: " ",
         vertical_right: " ",
@@ -86,14 +86,14 @@ impl Theme {
     /// The colour palette.
     pub fn dark() -> Self {
         Theme {
-            border_set: section(UNICODE.rule),
+            border_set: section(),
             glyphs: UNICODE,
             title: Style::new()
                 .add_modifier(Modifier::BOLD)
                 .remove_modifier(Modifier::DIM),
             primary: Style::new(),
             dim: Style::new().add_modifier(Modifier::DIM),
-            accent: Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            accent: Style::new().fg(Color::Yellow),
             success: Style::new().fg(Color::Green),
             unavailable: Style::new().add_modifier(Modifier::DIM),
             error: Style::new().fg(Color::Red),
@@ -113,7 +113,7 @@ impl Theme {
 
     pub fn none() -> Self {
         Theme {
-            border_set: section(ASCII.rule),
+            border_set: section(),
             glyphs: ASCII,
             title: Style::new().add_modifier(Modifier::BOLD),
             primary: Style::new(),
@@ -153,14 +153,14 @@ mod tests {
     fn none_theme_value_uses_the_ascii_path() {
         let t = Theme::resolve(ColorTheme::None, false);
         assert_eq!(t.glyphs.available, "*");
-        assert_eq!(t.border_set.horizontal_top, "-");
+        assert_eq!(t.border_set.horizontal_top, " ");
     }
 
     #[test]
     fn colored_themes_use_unicode() {
         let t = Theme::resolve(ColorTheme::Dark, false);
         assert_eq!(t.glyphs.available, "●");
-        assert_eq!(t.border_set.horizontal_top, UNICODE.rule);
+        assert_eq!(t.border_set.horizontal_top, " ");
         assert_eq!(
             Theme::resolve(ColorTheme::Light, false).glyphs.available,
             "●"

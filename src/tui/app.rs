@@ -518,6 +518,7 @@ pub struct App {
     /// Inline execution console overlay (any screen).
     exec: Option<ExecView>,
     /// Dashboard: which pane has focus (←/→ or h/l switches).
+    pub inventory: bool,
     dash_focus: DashPane,
     /// Dashboard: scroll offset of the pending-updates pane.
     updates_scroll: usize,
@@ -734,6 +735,7 @@ impl App {
             last_run: None,
             retry: Vec::new(),
             exec: None,
+            inventory: false,
             dash_focus: DashPane::Sources,
             updates_scroll: 0,
             attention_scroll: 0,
