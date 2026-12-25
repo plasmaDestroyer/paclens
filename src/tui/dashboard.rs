@@ -16,6 +16,7 @@ pub enum Focus {
 }
 
 pub struct Lane {
+    pub source_id: crate::model::SourceId,
     pub name: String,
     /// As the terminal prints it above the step's output.
     pub command: String,
@@ -60,6 +61,7 @@ impl Dashboard {
                 .steps
                 .iter()
                 .map(|s| Lane {
+                    source_id: s.source_id.clone(),
                     name: s.label.clone(),
                     command: crate::format::display_command(&crate::executor::effective_command(
                         s, tool,
