@@ -1294,8 +1294,9 @@ esac"#,
             // No key in between: `y` came from full auto.
             ("replace=n proceed=y", ""),
             ("waiting for you", "n\r"),
-            ("post=n", ""),
-            ("Finished", "\x03"),
+            // The result takes the screen back, maybe before the last line shows.
+            ("Finished", "\x1bOS"),
+            ("post=n", "\x03"),
         ],
     )?;
     let found = walk(&home.join("data")).into_iter().any(|p| {
