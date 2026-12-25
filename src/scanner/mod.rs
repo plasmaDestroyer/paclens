@@ -619,7 +619,7 @@ pub fn scan_and_store_with(
         .iter()
         .any(|p| scan.capabilities(&p.source_id).dependency_graph)
     {
-        scan.pacman_estimate = pacman_estimate(runner, &scan);
+        scan.pacman_estimate = pacman_estimate(runner, &mut scan);
         scan.cached_archives = archive_names(Path::new(PACMAN_CACHE_DIR)).ok();
     }
     if let Err(err) = cache.write(&scan) {
@@ -642,7 +642,7 @@ fn volume_space(runner: &dyn CommandRunner, path: &str) -> Option<(u64, String)>
 
 fn pacman_estimate(
     runner: &dyn CommandRunner,
-    scan: &ScanResult,
+    scan: &mut ScanResult,
 ) -> Option<crate::model::UpgradeEstimate> {
     scan.sources
         .iter()
@@ -654,7 +654,7 @@ fn pacman_estimate(
             std::env::temp_dir().join(format!("checkup-db-{}", unsafe { libc::getuid() }))
         });
     let (download_upper_bytes, net_bytes) =
-        pacman::upgrade_sizes(runner, db.to_str()?, &scan.updates, &scan.packages)?;
+        pacman::upgrade_sizes(runner, db.to_str()?, &mut scan.updates, &scan.packages)?;
     let paths = |key| {
         let out = runner.run("pacman-conf", &[key]).ok()?;
         let mut lines = out.stdout.lines();
@@ -1782,10 +1782,18 @@ fn collect_provider<E: std::fmt::Display>(
 /// planner reads it there.
 fn reconcile_flatpak_updates(updates: &mut [PendingUpdate], installed: &[Package]) {
     for update in updates.iter_mut() {
+        // The provider can only put the new size here.
+        let new = update.size.net.take();
         let mut matches = installed
             .iter()
             .filter(|p| p.name == update.package_name && p.source_id == update.source_id);
         if let Some(first) = matches.next() {
+            let one = matches.clone().next().is_none();
+            // From 1 GB flatpak rounds to 100 MB, too coarse for a difference.
+            update.size.net = new
+                .zip(first.size_bytes.and_then(|b| i64::try_from(b).ok()))
+                .filter(|&(new, old)| one && new.max(old) < 1_000_000_000)
+                .map(|(new, old)| new - old);
             update.current_version = if matches.all(|p| p.version == first.version) {
                 first.version.clone()
             } else {
@@ -2039,7 +2047,8 @@ mod tests {
     const FP_UPDATES: &str = include_str!("../../tests/fixtures/flatpak/remote_ls_updates.txt");
     const FP_LIST_KEY: &str = "flatpak list --app --columns=application,name,version,origin,installation,runtime,size,ref";
     const FP_RUNTIME_KEY: &str = "flatpak list --runtime --columns=application,name,version,origin,installation,runtime,size,ref";
-    const FP_UPDATES_KEY: &str = "flatpak remote-ls --updates --columns=application,version";
+    const FP_UPDATES_KEY: &str =
+        "flatpak remote-ls --updates --columns=application,version,download-size,installed-size";
     const DU_KEY: &str = "du -sb /var/cache/pacman/pkg/";
 
     /// A runner with every command this pipeline issues stubbed to succeed.
@@ -3191,6 +3200,7 @@ mod tests {
             current_version: String::new(),
             available_version: "129.0".to_string(),
             source_id: SourceId::flatpak(),
+            size: Default::default(),
         }];
         reconcile_flatpak_updates(&mut updates, &installed);
         assert_eq!(updates[0].source_id, SourceId::flatpak());
@@ -3201,12 +3211,37 @@ mod tests {
     }
 
     #[test]
+    fn a_flatpak_size_becomes_a_change_only_when_it_is_exact() {
+        let net = |old: u64, new: i64, copies: usize| {
+            let mut pkg = flatpak_pkg("a.b.C", "1", SourceId::flatpak());
+            pkg.size_bytes = Some(old);
+            let mut updates = vec![PendingUpdate {
+                package_name: "a.b.C".into(),
+                current_version: String::new(),
+                available_version: "2".into(),
+                source_id: SourceId::flatpak(),
+                size: crate::model::UpdateSize {
+                    download: None,
+                    net: Some(new),
+                },
+            }];
+            reconcile_flatpak_updates(&mut updates, &vec![pkg; copies]);
+            updates[0].size.net
+        };
+        assert_eq!(net(12_900_000, 12_000_000, 1), Some(-900_000));
+        assert_eq!(net(1_100_000_000, 1_200_000_000, 1), None);
+        assert_eq!(net(12_900_000, 12_000_000, 2), None);
+        assert_eq!(net(12_900_000, 12_000_000, 0), None);
+    }
+
+    #[test]
     fn reconcile_leaves_unmatched_update_untouched() {
         let mut updates = vec![PendingUpdate {
             package_name: "org.unknown.App".to_string(),
             current_version: String::new(),
             available_version: "2.0".to_string(),
             source_id: SourceId::flatpak(),
+            size: Default::default(),
         }];
         reconcile_flatpak_updates(&mut updates, &[]);
         assert_eq!(updates[0].source_id, SourceId::flatpak());

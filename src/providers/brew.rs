@@ -37,6 +37,7 @@ pub fn parse_outdated(stdout: &str) -> Vec<PendingUpdate> {
                 current_version: current.split(", ").last()?.to_string(),
                 available_version: available.to_string(),
                 source_id: SourceId::brew(),
+                size: Default::default(),
             })
         })
         .collect()

@@ -558,6 +558,7 @@ mod tests {
             current_version: "1".to_string(),
             available_version: "2".to_string(),
             source_id: source,
+            size: Default::default(),
         }
     }
 
@@ -1385,6 +1386,7 @@ mod tests {
             current_version: "15.2.0_1".to_string(),
             available_version: "16.2.0".to_string(),
             source_id: SourceId::brew(),
+            size: Default::default(),
         }];
         let text = render_status(&with_cached_brew(ups), &plain_styles());
         assert!(text.starts_with("1+ update found · brew"), "{text}");
@@ -1405,6 +1407,7 @@ mod tests {
             current_version: "15.2.0_1".to_string(),
             available_version: "16.2.0".to_string(),
             source_id: SourceId::brew(),
+            size: Default::default(),
         }];
         assert_eq!(
             check_line(Some(&with_cached_brew(ups))),

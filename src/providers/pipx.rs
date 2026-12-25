@@ -94,6 +94,7 @@ fn updates(runner: &dyn CommandRunner, packages: &[Package]) -> Result<Vec<Pendi
                 package_name: u.environment,
                 current_version: u.version,
                 available_version: u.latest_version,
+                size: Default::default(),
             })
         })
         .collect()

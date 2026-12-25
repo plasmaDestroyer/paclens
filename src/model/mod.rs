@@ -21,4 +21,4 @@ pub use package::{InstallReason, Package};
 pub use scan::{CacheSizes, SCHEMA_VERSION, ScanResult, UpgradeEstimate};
 pub use source::{FlatpakScope, Source, SourceCapabilities, SourceId, SourceKind};
 pub use summary::{SourceSummary, summarize};
-pub use update::PendingUpdate;
+pub use update::{PendingUpdate, UpdateSize};

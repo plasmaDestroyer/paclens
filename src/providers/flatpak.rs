@@ -5,7 +5,7 @@
 //! Columns are always requested explicitly — flatpak's default column order is
 //! not stable across versions (design §10).
 
-use crate::model::{FlatpakScope, InstallReason, Package, PendingUpdate, SourceId};
+use crate::model::{FlatpakScope, InstallReason, Package, PendingUpdate, SourceId, UpdateSize};
 
 use super::{CommandRunner, ProviderError};
 
@@ -13,7 +13,7 @@ pub const FLATPAK_BIN: &str = "flatpak";
 
 const LIST_COLUMNS: &str =
     "--columns=application,name,version,origin,installation,runtime,size,ref";
-const UPDATE_COLUMNS: &str = "--columns=application,version";
+const UPDATE_COLUMNS: &str = "--columns=application,version,download-size,installed-size";
 
 /// The argv for a scoped Flatpak update (design §10, §13.3). `--noninteractive`
 /// suppresses Flatpak's own prompts; paclens gates on its own confirm first.
@@ -96,6 +96,9 @@ impl FlatpakProvider<'_> {
             }
             if a.available_version != b.available_version {
                 b.available_version.clear();
+            }
+            if a.size != b.size {
+                b.size = UpdateSize::default();
             }
             true
         });
@@ -209,8 +212,8 @@ fn parse_flatpak_size(text: &str) -> Option<u64> {
     Some((number * factor) as u64)
 }
 
-/// Parse `flatpak remote-ls --updates --columns=application,version`.
-/// The current version and scope are unknown from this command; the scanner
+/// Parse `flatpak remote-ls --updates --columns=application,version,download-size,installed-size`.
+/// The current version, the old size and scope are unknown from this command; the scanner
 /// reconciles them against the installed list.
 fn parse_updates(stdout: &str) -> Vec<PendingUpdate> {
     stdout
@@ -225,11 +228,18 @@ fn parse_updates(stdout: &str) -> Vec<PendingUpdate> {
                 return None;
             }
             let available = cols.next().unwrap_or_default().trim();
+            let mut size = || parse_flatpak_size(cols.next()?);
+            let download = size();
+            let installed = size().and_then(|b| i64::try_from(b).ok());
             Some(PendingUpdate {
                 package_name: app_id.to_string(),
                 current_version: String::new(),
                 available_version: available.to_string(),
                 source_id: SourceId::flatpak(),
+                size: UpdateSize {
+                    download,
+                    net: installed,
+                },
             })
         })
         .collect()
@@ -242,7 +252,8 @@ mod tests {
 
     const LIST_KEY: &str = "flatpak list --app --columns=application,name,version,origin,installation,runtime,size,ref";
     const RUNTIME_KEY: &str = "flatpak list --runtime --columns=application,name,version,origin,installation,runtime,size,ref";
-    const UPDATES_KEY: &str = "flatpak remote-ls --updates --columns=application,version";
+    const UPDATES_KEY: &str =
+        "flatpak remote-ls --updates --columns=application,version,download-size,installed-size";
 
     const LIST_FIXTURE: &str = include_str!("../../tests/fixtures/flatpak/list_apps.txt");
     const RUNTIME_FIXTURE: &str = include_str!("../../tests/fixtures/flatpak/list_runtimes.txt");
@@ -395,6 +406,19 @@ mod tests {
         assert_eq!(ups[0].available_version, "129.0");
         // Scope is unknown from remote-ls; the scanner reconciles it later.
         assert_eq!(ups[0].source_id, SourceId::flatpak());
+    }
+
+    #[test]
+    fn updates_carry_sizes_unless_two_remotes_disagree() {
+        // flatpak puts a no-break space before the unit.
+        let stdout = "a.b.C\t2\t239.1\u{a0}MB\t12.9\u{a0}MB\n\
+                      a.b.D\t2\t1.0\u{a0}MB\t2.0\u{a0}MB\na.b.D\t2\t3.0\u{a0}MB\t2.0\u{a0}MB\n";
+        let runner = MockRunner::new().with(UPDATES_KEY, stdout, 0);
+        let ups = FlatpakProvider::new(&runner).scan_updates().unwrap();
+        assert_eq!(ups[0].size.download, Some(239_100_000));
+        // The scanner turns this into a difference.
+        assert_eq!(ups[0].size.net, Some(12_900_000));
+        assert_eq!(ups[1].size, UpdateSize::default());
     }
 
     #[test]

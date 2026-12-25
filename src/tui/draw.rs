@@ -12,7 +12,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Padding, Paragraph, Row, Table, TableState};
 
-use crate::format::relative_time;
+use crate::format::{human_bytes, relative_time};
 use crate::tui::app::{App, DashPane, MatchField as PkgMatchField, RestartView, Screen};
 use crate::tui::theme::Theme;
 
@@ -508,6 +508,7 @@ fn draw_update(
     let run = &d.run;
     let question = d.focus == Focus::Proceed;
     let full = question || phases.is_empty() || sources.is_empty() || work.is_empty();
+    let mut link = None;
     let body = if full {
         let top = title_rows(area, t);
         Rect::new(area.x, area.y + top, area.width, area.height - top - 1)
@@ -515,7 +516,7 @@ fn draw_update(
         let pane = focus_pane(t, " Sources ", false).padding(Padding::ZERO);
         let table = pane.inner(sources);
         frame.render_widget(pane, sources);
-        render_table(frame, table, app, Some(d));
+        link = render_table(frame, table, app, Some(d));
         render_phases(frame, phases, t, d);
         work
     };
@@ -534,6 +535,9 @@ fn draw_update(
         content.height = content.height.saturating_sub(1);
     }
     frame.render_widget(pane, body);
+    if view.done.is_none() && d.focus == Focus::Watch {
+        link_panes(frame, t, sources, body, link);
+    }
     let mut lines: Vec<Line<'static>> = vec![];
     let mut keys = vec![("F4", "terminal"), ("esc", "hide"), ("ctrl+c", "interrupt")];
     if let Some(report) = &view.done {
@@ -1325,18 +1329,25 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
         line.push_span(Span::styled(format!("   {scope}"), theme.primary));
     }
     draw_title(frame, area, theme, line);
+    let mut row = None;
     if !sources.is_empty() {
         let pane = focus_pane(theme, " Sources ", app.dash_focus() == DashPane::Sources)
+            .border_style(if app.dash_focus() == DashPane::Attention {
+                theme.border
+            } else {
+                theme.focus
+            })
             .padding(Padding::ZERO);
         let table = pane.inner(sources);
         frame.render_widget(pane, sources);
-        render_table(frame, table, app, None);
+        row = render_table(frame, table, app, None);
     }
     if !attention.is_empty() {
         render_system_pane(frame, attention, app);
     }
     if !updates.is_empty() {
-        render_updates_pane(frame, updates, app);
+        render_updates_pane(frame, updates, app, !sources.is_empty());
+        link_panes(frame, theme, sources, updates, row);
     }
     // Flash and lock explanations temporarily replace the key strip.
     let lock_note = app
@@ -1449,7 +1460,7 @@ fn dash_panes(area: Rect, app: &App, live: bool) -> [Rect; 4] {
         }] = body;
         return panes;
     }
-    let width = ((u32::from(body.width) * 45 / 100) as u16).clamp(39, 90);
+    let width = ((u32::from(body.width) * 45 / 100) as u16).clamp(39, 62);
     let [left, right] =
         Layout::horizontal([Constraint::Length(width), Constraint::Min(1)]).areas(body);
     let table = app.scan().visible_sources().count() as u16 + 3;
@@ -1758,6 +1769,27 @@ fn subpane(theme: &Theme, title: &'static str) -> Block<'static> {
     focus_pane(theme, title, false)
 }
 
+/// Run the selected row through both borders into the pane that is about it.
+fn link_panes(frame: &mut Frame, theme: &Theme, left: Rect, right: Rect, row: Option<u16>) {
+    let Some(y) = row.filter(|_| !left.is_empty() && !right.is_empty()) else {
+        return;
+    };
+    let style = theme
+        .focus
+        .fg
+        .map_or(theme.selected, |c| theme.selected.fg(c));
+    let cells = if theme.colored() {
+        ["━", "▶"]
+    } else {
+        ["-", ">"]
+    };
+    for (x, symbol) in [left.right() - 1, right.x].into_iter().zip(cells) {
+        frame.buffer_mut()[(x, y)]
+            .set_symbol(symbol)
+            .set_style(style);
+    }
+}
+
 fn focus_pane(theme: &Theme, title: impl Into<String>, focused: bool) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
@@ -2015,16 +2047,16 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
 }
 
 /// Pending-updates pane: grouped per source, capped per group.
-fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
+fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App, beside_sources: bool) {
     let theme = &app.theme;
     // The pane follows the sources cursor: only the selected source's
     // updates show (user decision 2026-07-08).
     let source = app.dash_source();
     let ups = source.map(|s| app.updates_for(&s.id)).unwrap_or_default();
-    let title = match source {
-        Some(s) if ups.is_empty() => format!(" {} ", s.id),
+    // Alone on a small window, nothing else says whose updates these are.
+    let title = match source.filter(|_| !beside_sources) {
         Some(s) => format!(" {} updates ", s.id),
-        None => " updates ".into(),
+        None => " Updates ".into(),
     };
     // What to do about this source, in the pane that is about it (#17).
     let note = source
@@ -2043,7 +2075,12 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
         .unwrap_or_default();
     let focused = app.dash_focus() == DashPane::Updates;
     let mut pane = focus_pane(theme, title, focused);
+    // One frame colour for a source and its updates.
+    if beside_sources && app.dash_focus() == DashPane::Sources {
+        pane = pane.border_style(theme.focus);
+    }
     let mut inner = pane.inner(area);
+    let mut header = Rect::default();
     if !ups.is_empty() {
         let foot = note.len() as u16;
         if foot > 0 && inner.height > foot + 1 {
@@ -2051,6 +2088,10 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
             frame.render_widget(Paragraph::new(note.clone()), at);
             inner.height -= foot + 1;
         }
+        let [head, list] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+        header = head;
+        inner = list;
         let last = (app.updates_scroll() + inner.height as usize).min(ups.len());
         let range = format!(" {}-{last} of {} ", app.updates_scroll() + 1, ups.len());
         pane = pane.title(Line::styled(range, theme.dim).right_aligned());
@@ -2097,7 +2138,26 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
 
     // The full list — ↑/↓ (j/k) scroll it while the pane has focus.
     let mut lines: Vec<Line> = Vec::new();
-    let width = usize::from(inner.width);
+    // Sizes only where the tool reports them, and only with room to spare.
+    const DOWNLOAD: usize = 13;
+    const NET: usize = 14;
+    let full = usize::from(inner.width);
+    let download = full >= 44 && ups.iter().any(|u| u.size.download.is_some());
+    let net = full >= 60 && ups.iter().any(|u| u.size.net.is_some());
+    let width = full - usize::from(download) * DOWNLOAD - usize::from(net) * NET;
+    let mut head = format!(
+        "{:<w$}{:>7}",
+        "Package",
+        "Version",
+        w = width.saturating_sub(7)
+    );
+    if download {
+        head += &format!("{:>DOWNLOAD$}", "Download");
+    }
+    if net {
+        head += &format!("{:>NET$}", "Net change");
+    }
+    frame.render_widget(Paragraph::new(head).style(theme.dim), header);
     let arrow = format!(" {} ", theme.glyphs.arrow);
     for u in &ups {
         let new_w = u.available_version.chars().count().max(1);
@@ -2130,6 +2190,21 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
             spans.push(Span::styled(arrow.clone(), theme.dim));
         }
         spans.extend(new_version);
+        if download {
+            let text = u.size.download.map_or(String::new(), human_bytes);
+            spans.push(Span::styled(format!("{text:>DOWNLOAD$}"), theme.primary));
+        }
+        if net {
+            let text = u.size.net.map_or(String::new(), |b| {
+                let sign = match b.signum() {
+                    1 => "+",
+                    -1 => "-",
+                    _ => "",
+                };
+                format!("{sign}{}", human_bytes(b.unsigned_abs()))
+            });
+            spans.push(Span::styled(format!("{text:>NET$}"), theme.dim));
+        }
         lines.push(Line::from(spans));
     }
     frame.render_widget(
@@ -2200,7 +2275,7 @@ fn render_table(
     area: Rect,
     app: &App,
     live: Option<&super::dashboard::Dashboard>,
-) {
+) -> Option<u16> {
     use crate::executor::StepStatus;
     let current = live.map_or_else(
         || app.selected(),
@@ -2248,12 +2323,9 @@ fn render_table(
             .alignment(Alignment::Center),
             area,
         );
-        return;
+        return None;
     }
 
-    // At desktop widths spend surplus columns on actual package names,
-    // keeping the counts close to their source.
-    let sample = area.width >= full_width + 21;
     let header = if compact {
         Row::new(vec![
             Cell::from("Source"),
@@ -2267,11 +2339,6 @@ fn render_table(
             Cell::from(Line::from("Inst.").alignment(Alignment::Right)),
             Cell::from(Line::from("Upd.").alignment(Alignment::Right)),
             Cell::from(if live.is_some() { "Step" } else { "Status" }),
-            Cell::from(if sample && app.total_updates() > 0 {
-                "Pending"
-            } else {
-                ""
-            }),
         ])
     }
     .style(theme.dim);
@@ -2285,10 +2352,9 @@ fn render_table(
     };
     let name_width = if compact {
         area.width.saturating_sub(installed_w + updates_w + 4)
-    } else if sample {
-        10
     } else {
-        7 + area.width.saturating_sub(full_width + status_w - 11)
+        // Capped, so the counts stay close to their source.
+        (7 + area.width.saturating_sub(full_width + status_w - 11)).min(20)
     };
     let body: Vec<Row> = rows
         .iter()
@@ -2530,30 +2596,6 @@ fn render_table(
                     Cell::from(Line::from(mark(installed)).alignment(Alignment::Right)),
                     Cell::from(Line::from(mark(updates)).alignment(Alignment::Right)),
                     Cell::from(status),
-                    Cell::from(if sample && !failed && !unfinished {
-                        let mut names = String::new();
-                        let room = usize::from(area.width.saturating_sub(full_width + 8));
-                        for u in app
-                            .scan()
-                            .updates
-                            .iter()
-                            .filter(|u| u.source_id.as_str() == r.id)
-                        {
-                            if Line::raw(&names).width() + Line::raw(&u.package_name).width() + 3
-                                > room
-                            {
-                                names.push_str(theme.glyphs.ellipsis);
-                                break;
-                            }
-                            if !names.is_empty() {
-                                names.push_str(", ");
-                            }
-                            names.push_str(&u.package_name);
-                        }
-                        Span::styled(names, theme.dim)
-                    } else {
-                        Span::raw("")
-                    }),
                 ])
                 .style(row_style)
             }
@@ -2562,7 +2604,7 @@ fn render_table(
 
     if area.width < installed_w + updates_w + 5 {
         frame.render_widget(Paragraph::new("Widen terminal for counts"), area);
-        return;
+        return None;
     }
     let widths = if compact {
         vec![
@@ -2577,7 +2619,6 @@ fn render_table(
             Constraint::Length(installed_w.max(5)),
             Constraint::Length(updates_w.max(4)),
             Constraint::Length(status_w),
-            Constraint::Fill(1),
         ]
     };
 
@@ -2592,6 +2633,8 @@ fn render_table(
     let mut state = TableState::default();
     state.select(current);
     frame.render_stateful_widget(table, area, &mut state);
+    let y = area.y + 1 + u16::try_from(current?.checked_sub(state.offset())?).ok()?;
+    (y < area.bottom()).then_some(y)
 }
 /// The last row of `area`, one column in: key hints line up with the titles.
 fn bottom_line(area: Rect) -> Rect {
@@ -4728,6 +4771,7 @@ mod tests {
             current_version: cur.to_string(),
             available_version: new.to_string(),
             source_id: source,
+            size: Default::default(),
         }
     }
 
@@ -4815,6 +4859,54 @@ mod tests {
             })
             .unwrap();
         flatten(terminal.backend().buffer())
+    }
+
+    #[test]
+    fn the_selected_source_runs_into_its_updates_with_their_sizes() {
+        let mut known = upd("firefox", "1.0", "2.0", SourceId::pacman());
+        known.size = crate::model::UpdateSize {
+            download: Some(80 << 20),
+            net: Some(-(3 << 20)),
+        };
+        let unsaid = upd("bash", "1.0", "2.0", SourceId::pacman());
+        let other = upd("a.b.C", "1", "2", SourceId::flatpak());
+        let mut app = App::new(
+            scan_with(vec![known, unsaid, other]),
+            Theme::dark(),
+            AppOptions::test(),
+        );
+        let screen = render(&app, 140, 40);
+        let line = |what: &str| {
+            screen
+                .lines()
+                .find(|l| l.contains(what))
+                .map(str::to_owned)
+                .unwrap_or_default()
+        };
+        assert!(line(" Sources ").contains(" Updates "), "{screen}");
+        assert!(!screen.contains("Pending"), "{screen}");
+        assert!(line("Download").contains("Net change"), "{screen}");
+        assert!(line("firefox").contains("80.00 MiB     -3.00 MiB"));
+        assert!(!line("bash").contains("MiB"), "unknown is blank");
+        assert!(line("] pacman").contains("━▶"), "{screen}");
+        assert_eq!(screen.matches("━▶").count(), 1);
+
+        // No reported sizes, no size columns.
+        app.on_next();
+        let next = render(&app, 140, 40);
+        assert!(!next.contains("Download") && !next.contains("Net change"));
+        let row = next.lines().find(|l| l.contains("━▶")).unwrap_or_default();
+        assert!(!row.contains("] pacman"), "the link follows the cursor");
+    }
+
+    #[test]
+    fn a_lone_updates_pane_names_its_source() {
+        let ups = vec![upd("firefox", "1.0", "2.0", SourceId::pacman())];
+        let mut app = App::new(scan_with(ups), Theme::dark(), AppOptions::test());
+        app.focus_right();
+        let screen = render(&app, 70, 20);
+        assert!(screen.contains(" pacman updates "), "{screen}");
+        assert!(!screen.contains("━▶"), "nothing to link to");
     }
 
     #[test]
@@ -5146,12 +5238,12 @@ mod tests {
         let mut app = App::new(scan_with(ups), Theme::none(), AppOptions::test());
         let text = render(&app, 96, 24);
         assert!(
-            text.contains("pacman updates") && text.contains(" of 30 "),
+            text.contains(" Updates ") && text.contains(" of 30 "),
             "{text}"
         );
         assert!(text.contains("pkg00"), "{text}");
         assert!(!text.contains("pkg29"), "everything fit?!\n{text}");
-        assert!(text.contains("1-20 of 30"), "range missing:\n{text}");
+        assert!(text.contains("1-19 of 30"), "range missing:\n{text}");
 
         // Focus the pane and scroll: later rows come into view.
         app.focus_updates();
@@ -5180,23 +5272,21 @@ mod tests {
         );
         // Row 0 = pacman: only its update shows.
         let screen = render(&app, 96, 24);
-        let text = &screen[screen.find("pacman updates").unwrap()..];
-        assert!(text.contains("pacman updates"), "{text}");
+        let text = &screen[screen.find(" Updates ").unwrap()..];
         assert!(text.contains("linux"), "{text}");
         assert!(!text.contains("org.x.App"), "other source leaked:\n{text}");
 
         // Row 1 = flatpak: swaps over.
         app.on_next();
         let screen = render(&app, 96, 24);
-        let text = &screen[screen.find("flatpak updates").unwrap()..];
-        assert!(text.contains("flatpak updates"), "{text}");
+        let text = &screen[screen.find(" Updates ").unwrap()..];
         assert!(text.contains("org.x.App"), "{text}");
         assert!(!text.contains("linux"), "{text}");
 
         // Row 2 = aur: unavailable, nothing pending for it.
         app.on_next();
         let screen = render(&app, 96, 24);
-        let text = &screen[screen.find("+ aur ").unwrap()..];
+        let text = &screen[screen.find(" Updates ").unwrap()..];
         assert!(
             text.contains("aur unavailable"),
             "unavailable source must be labelled:\n{text}"
@@ -7483,9 +7573,7 @@ mod tests {
 
     /// The dashboard table row for `name`.
     ///
-    /// Anchored past the table header on purpose: the updates pane is titled
-    /// " pacman updates ", which a naive line search happily
-    /// mistakes for the pacman row.
+    /// Anchored past the table header: other lines may name the source too.
     fn source_row<'a>(text: &'a str, name: &str) -> &'a str {
         text.lines()
             .skip_while(|l| !l.contains("Inst."))

@@ -42,7 +42,8 @@ use super::{Package, PendingUpdate, Source};
 /// v24: separate inventory and ownership failures from update failures.
 /// v25: size estimates and filesystem samples for listed pacman upgrades.
 /// v27: core packages upgraded since the boot.
-pub const SCHEMA_VERSION: u32 = 27;
+/// v28: rescan to read each update's size.
+pub const SCHEMA_VERSION: u32 = 28;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeEstimate {
@@ -521,6 +522,7 @@ mod tests {
             package_name: "bat".into(),
             current_version: "1".into(),
             available_version: "2".into(),
+            size: Default::default(),
         });
         assert_eq!(scan.visible_sources().count(), 1);
     }

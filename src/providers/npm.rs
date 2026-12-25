@@ -118,6 +118,7 @@ pub fn scan(
             current_version: current,
             available_version: latest,
             source_id: SourceId::npm(),
+            size: Default::default(),
         })
         .collect();
     Ok((packages, updates))

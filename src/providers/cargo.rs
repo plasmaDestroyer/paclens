@@ -141,6 +141,7 @@ pub fn parse_updates(stdout: &str) -> Vec<PendingUpdate> {
                 current_version: current.to_string(),
                 available_version: latest.to_string(),
                 source_id: SourceId::cargo(),
+                size: Default::default(),
             })
         })
         .collect()

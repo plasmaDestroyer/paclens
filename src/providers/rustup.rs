@@ -87,6 +87,7 @@ pub fn assemble(toolchains: &[String], check: &str) -> (Vec<Package>, Vec<Pendin
                 current_version: from.clone(),
                 available_version: to.clone()?,
                 source_id: SourceId::rustup(),
+                size: Default::default(),
             })
         })
         .collect();

@@ -597,7 +597,7 @@ flatpak list --runtime --columns=application,name,version,origin,installation,ru
 
 **Update list:**
 ```
-flatpak remote-ls --updates --columns=application,version
+flatpak remote-ls --updates --columns=application,version,download-size,installed-size
 ```
 Timeout: 10 seconds. If timeout: warn, use last cached update list if available.
 
@@ -2980,6 +2980,15 @@ YYYY-MM-DD | no --noconfirm for pacman
            | and "cached" in its row, the refresh command stands in the pane
            | of that source. An unknown reboot state is still said. Tall
            | windows get a big title. fwupd lost its tick: it is report-only.
+
+2026-12-25 | Updates show sizes, and join their source (user decision)
+           | Download and net change per package, from `pacman -Si` and
+           | flatpak's own columns. Tools that report none leave a blank.
+           | No net change once a tool rounds too coarsely (pacman 2 GiB,
+           | flatpak 1 GB). The selected row runs through both borders into
+           | the pane; the live update does the same. The pane is "Updates",
+           | with the source's name only when it is alone on a small window.
+           | The Pending column repeated it and is gone.
 
 2026-12-25 | T previews the palette on the active screen
            | Default to terminal (also old dark and light). Leave the

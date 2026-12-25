@@ -138,6 +138,7 @@ fn latest_versions(
                         current_version: current.clone(),
                         available_version: latest.to_string(),
                         source_id: SourceId::gobin(),
+                        size: Default::default(),
                     });
                 }
             }

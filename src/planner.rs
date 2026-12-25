@@ -709,6 +709,7 @@ mod tests {
             current_version: "1".to_string(),
             available_version: "2".to_string(),
             source_id: source,
+            size: Default::default(),
         }
     }
 

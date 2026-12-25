@@ -84,6 +84,7 @@ fn parse_updates(stdout: &str) -> Result<Vec<PendingUpdate>, ProviderError> {
                 current_version: d.version.unwrap_or_default().trim().to_string(),
                 package_name: d.name,
                 source_id: SourceId::fwupd(),
+                size: Default::default(),
             })
         })
         .collect())

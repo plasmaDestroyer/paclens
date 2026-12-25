@@ -34,6 +34,7 @@ pub fn parse(stdout: &str) -> (Vec<Package>, Vec<PendingUpdate>) {
                 current_version: version.to_string(),
                 available_version: latest.trim().to_string(),
                 source_id: SourceId::uv(),
+                size: Default::default(),
             });
         }
         packages.push(Package {

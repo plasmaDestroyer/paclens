@@ -412,16 +412,18 @@ pub(crate) fn parse_updates_as(stdout: &str, source: SourceId) -> Vec<PendingUpd
                 current_version: current,
                 available_version: available,
                 source_id: source.clone(),
+                size: Default::default(),
             })
         })
         .collect()
 }
 
-/// Read sizes only for the exact versions reported by checkupdates.
+/// Fill in each update's size, only for the exact version checkupdates
+/// reported. Returns the totals when every update has one.
 pub(crate) fn upgrade_sizes(
     runner: &dyn CommandRunner,
     db: &str,
-    updates: &[PendingUpdate],
+    updates: &mut [PendingUpdate],
     packages: &[Package],
 ) -> Option<(u64, i64)> {
     let mut args = vec!["-Si", "--dbpath", db, "--"];
@@ -456,33 +458,50 @@ pub(crate) fn upgrade_sizes(
             "GiB" => 536871,
             _ => return None,
         };
-        let pair = (
-            parse_size(raw)?.checked_add(padding)?,
+        let entry = (
+            parse_size(raw)?,
+            padding,
             parse_size(fields.get("Installed Size")?)?,
         );
-        if sizes.insert(key, pair).is_some() {
+        if sizes.insert(key, entry).is_some() {
             return None;
         }
     }
-    let mut download = 0u64;
-    let mut net = 0i64;
-    for u in updates.iter().filter(|u| u.source_id == SourceId::pacman()) {
-        let (bytes, new) =
-            sizes.remove(&(u.package_name.as_str(), u.available_version.as_str()))?;
+    let mut total = Some((0u64, 0i64));
+    for u in updates
+        .iter_mut()
+        .filter(|u| u.source_id == SourceId::pacman())
+    {
+        let Some((bytes, padding, new)) =
+            sizes.remove(&(u.package_name.as_str(), u.available_version.as_str()))
+        else {
+            total = None;
+            continue;
+        };
+        u.size.download = Some(bytes);
         let old = packages
             .iter()
             .find(|p| {
                 p.name == u.package_name
                     && p.source_id == u.source_id
                     && p.version == u.current_version
-            })?
-            .size_bytes?;
-        download = download.checked_add(bytes)?;
-        net = net
-            .checked_add(i64::try_from(new).ok()?)?
-            .checked_sub(i64::try_from(old).ok()?)?;
+            })
+            .and_then(|p| p.size_bytes);
+        let net = old.and_then(|old| {
+            i64::try_from(new)
+                .ok()?
+                .checked_sub(i64::try_from(old).ok()?)
+        });
+        // From 2 GiB pacman rounds to 10 MiB, too coarse for one difference.
+        u.size.net = net.filter(|_| new.max(old.unwrap_or(0)) < 2 << 30);
+        total = total.zip(net).and_then(|((download, sum), net)| {
+            Some((
+                download.checked_add(bytes)?.checked_add(padding)?,
+                sum.checked_add(net)?,
+            ))
+        });
     }
-    Some((download, net))
+    total
 }
 
 fn parse_updates(stdout: &str) -> Vec<PendingUpdate> {
@@ -566,14 +585,32 @@ core binutils 2.47-4
             "../../tests/fixtures/pacman/qi_dep_package.txt"
         ));
         let mut updates = super::parse_updates("bash 5.3.9-2 -> 5.3.20-1");
-        let (download, net) = super::upgrade_sizes(&runner, "/private", &updates, &pkgs).unwrap();
+        let (download, net) =
+            super::upgrade_sizes(&runner, "/private", &mut updates, &pkgs).unwrap();
         assert_eq!(download, super::parse_size("1954.93 KiB").unwrap() + 6);
         assert_eq!(
             net,
             super::parse_size("9820.16 KiB").unwrap() as i64 - pkgs[0].size_bytes.unwrap() as i64
         );
+        assert_eq!(updates[0].size.download, super::parse_size("1954.93 KiB"));
+        assert_eq!(updates[0].size.net, Some(net));
+        // One update without a match costs the total, not the sizes known.
+        updates.extend(super::parse_updates("zlib 1-1 -> 2-1"));
+        updates.swap(0, 1);
+        let both = MockRunner::new().with(
+            "pacman -Si --dbpath /private -- zlib bash",
+            include_str!("../../tests/fixtures/pacman/si_bash.txt"),
+            0,
+        );
+        updates[1].size = Default::default();
+        assert!(super::upgrade_sizes(&both, "/private", &mut updates, &pkgs).is_none());
+        assert_eq!(updates[0].size, Default::default());
+        assert_eq!(updates[1].size.net, Some(net));
+        updates.remove(0);
+        updates[0].size = Default::default();
         updates[0].available_version.push('x');
-        assert!(super::upgrade_sizes(&runner, "/private", &updates, &pkgs).is_none());
+        assert!(super::upgrade_sizes(&runner, "/private", &mut updates, &pkgs).is_none());
+        assert_eq!(updates[0].size, Default::default());
     }
 
     fn find<'a>(pkgs: &'a [Package], name: &str) -> &'a Package {
