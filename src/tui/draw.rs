@@ -312,7 +312,11 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
         .border_style(if running { theme.focus } else { theme.border })
         .title(Span::styled(
             theme.glyphs.prose(title),
-            theme.title.add_modifier(Modifier::REVERSED),
+            if view.waiting.is_some() {
+                theme.title.add_modifier(Modifier::REVERSED)
+            } else {
+                theme.title
+            },
         ))
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
@@ -376,13 +380,14 @@ fn draw_update(
 ) {
     use super::dashboard::Focus;
     use crate::executor::StepStatus;
-    use crate::update_view::render::duration;
     let t = &app.theme;
     let g = t.glyphs;
     let block = panel(t, " paclens · update ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let air = Constraint::Length(u16::from(inner.height >= 20));
+    let [_, body, _, footer] =
+        Layout::vertical([air, Constraint::Min(1), air, Constraint::Length(1)]).areas(inner);
     let active = d.foreground.and_then(|i| d.lanes.get(i));
     let pacman = active.is_some_and(|l| l.pacman) && d.pacman.is_some();
     let run = &d.run;
@@ -393,9 +398,24 @@ fn draw_update(
         if question {
             body.height.saturating_sub(2)
         } else {
-            body.height.min(19)
+            body.height.min(26)
         },
     );
+    // The steps keep their place at the bottom, so the picture above does not
+    // jump from phase to phase. A finished run is one text.
+    let steps = if question || d.focus == Focus::Password {
+        Vec::new()
+    } else {
+        step_lines(t, d, content.width)
+    };
+    let (content, below) = if view.done.is_some() || steps.is_empty() {
+        (content, None)
+    } else {
+        let [top, below] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(steps.len() as u16)])
+                .areas(content);
+        (top, Some(below))
+    };
     let mut lines: Vec<Line<'static>> = vec![];
     let mut keys = vec![("F4", "terminal"), ("esc", "hide"), ("ctrl+c", "interrupt")];
     if let Some(report) = &view.done {
@@ -535,67 +555,72 @@ fn draw_update(
             t.dim,
         ));
     }
-    if !question && d.focus != Focus::Password {
-        let mut groups: [Vec<String>; 5] = Default::default();
-        for lane in &d.lanes {
-            let name = g.prose(lane.name.clone());
-            match &lane.result {
-                Some(StepStatus::Succeeded) => groups[4].push(name),
-                Some(StepStatus::Skipped { .. }) => groups[2].push(name),
-                Some(StepStatus::Failed { .. }) => groups[1].push(name),
-                None => {
-                    if let Some(start) = lane.start {
-                        groups[0].push(format!("{name} {}", duration(start.elapsed())))
-                    } else {
-                        groups[3].push(name)
-                    }
-                }
-            }
-        }
-        lines.push(Line::default());
-        for ((label, style), names) in [
-            ("Running", t.focus),
-            ("Failed", t.error),
-            ("Skipped", t.accent),
-            ("Waiting", t.dim),
-            ("Done", t.success),
-        ]
-        .into_iter()
-        .zip(groups)
-        {
-            if !names.is_empty() {
-                lines.extend(wrap_lines(
-                    vec![Line::from(vec![
-                        Span::styled(format!("{label:<11}"), style),
-                        Span::styled(names.join("  "), t.primary),
-                    ])],
-                    content.width,
-                ));
-            }
-        }
+    match below {
+        Some(below) => frame.render_widget(Paragraph::new(steps), below),
+        None => lines.extend(steps),
     }
-    let content = if question {
-        content
+    let content = if d.focus == Focus::Password && view.done.is_none() {
+        centered(content, 36, lines.len() as u16)
     } else {
-        centered(
-            content,
-            if d.focus == Focus::Password {
-                36
-            } else {
-                content.width
-            },
-            lines.len().min(content.height as usize) as u16,
-        )
+        content
     };
     frame.render_widget(Paragraph::new(lines), content);
     frame.render_widget(keys_line(t, &keys), footer);
+}
+
+/// Every step under what it is doing, a blank line first.
+fn step_lines(t: &Theme, d: &super::dashboard::Dashboard, width: u16) -> Vec<Line<'static>> {
+    use crate::executor::StepStatus;
+    use crate::update_view::render::duration;
+    let mut groups: [Vec<String>; 5] = Default::default();
+    for lane in &d.lanes {
+        let name = t.glyphs.prose(lane.name.clone());
+        match (&lane.result, lane.start) {
+            (Some(StepStatus::Succeeded), _) => groups[4].push(name),
+            (Some(StepStatus::Skipped { .. }), _) => groups[2].push(name),
+            (Some(StepStatus::Failed { .. }), _) => groups[1].push(name),
+            (None, Some(start)) => groups[0].push(format!("{name} {}", duration(start.elapsed()))),
+            (None, None) => groups[3].push(name),
+        }
+    }
+    let mut lines = vec![Line::default()];
+    for ((label, style), names) in [
+        ("Running", t.focus),
+        ("Failed", t.error),
+        ("Skipped", t.accent),
+        ("Waiting", t.dim),
+        ("Done", t.success),
+    ]
+    .into_iter()
+    .zip(groups)
+    {
+        if !names.is_empty() {
+            lines.extend(wrap_lines(
+                vec![Line::from(vec![
+                    Span::styled(format!("{label:<11}"), style),
+                    Span::styled(names.join("  "), t.primary),
+                ])],
+                width,
+            ));
+        }
+    }
+    lines
+}
+
+/// A running time as `0:18`, `12:04` or `1:02:04`: read as a time from afar.
+fn clock(d: std::time::Duration) -> String {
+    let t = d.as_secs();
+    match t / 3600 {
+        0 => format!("{}:{:02}", t / 60, t % 60),
+        h => format!("{h}:{:02}:{:02}", t / 60 % 60, t % 60),
+    }
 }
 
 /// Give a real measurement the first five rows. Keep its ordinary text
 /// alongside it for screen readers, small terminals and copied output.
 fn measurement(
     t: &Theme,
-    number: u64,
+    number: &str,
     style: Style,
     text: Vec<Line<'static>>,
 ) -> Vec<Line<'static>> {
@@ -648,9 +673,16 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
         ));
     }
     let width = usize::from(content.width);
+    let big = width >= 70 && content.height >= 13;
+    // Beside a big figure the bar needs no number of its own.
     let meter = |pct: u8| {
-        let mut spans = vec![Span::styled(format!("{pct:>3}%  "), t.accent)];
-        let n = width.saturating_sub(6);
+        let label = if big {
+            String::new()
+        } else {
+            format!("{pct:>3}%  ")
+        };
+        let n = width.saturating_sub(label.len());
+        let mut spans = vec![Span::styled(label, t.primary)];
         if t.colored() {
             spans.extend(ratio_bar(t.focus, t.border, pct.into(), 100, n));
         } else {
@@ -702,11 +734,11 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
         K::Download => {
             if let Some(p) = phase {
                 if let Some(pct) = p.pct {
-                    if width >= 70 && content.height >= 13 {
+                    if big {
                         let label = lines.remove(0);
                         lines = measurement(
                             t,
-                            pct.into(),
+                            &format!("{pct}%"),
                             t.focus,
                             vec![
                                 label,
@@ -750,7 +782,7 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
                     row.extend(ratio_bar(t.focus, t.border, f.pct.into(), 100, width - 50));
                     row.push(Span::raw("  "));
                 }
-                row.push(Span::styled(info, t.accent));
+                row.push(Span::styled(info, t.primary));
                 lines.push(Line::from(row));
             }
         }
@@ -790,14 +822,12 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
                         format!("{}  {} elapsed{med}", app.spinner(), duration(elapsed)),
                         t.focus,
                     );
-                    if width >= 70
-                        && content.height >= 13
-                        && lines.len() == 3
-                        && lines[2].width() + elapsed.as_secs().to_string().len() * 5 + 4 <= width
-                    {
+                    let figure = clock(elapsed);
+                    let beside = g.figures(&figure)[0].chars().count() + 4;
+                    if big && lines.len() == 3 && lines[2].width() + beside <= width {
                         lines = measurement(
                             t,
-                            elapsed.as_secs(),
+                            &figure,
                             t.focus,
                             vec![lines[0].clone(), lines[2].clone(), timing],
                         );
@@ -808,13 +838,22 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
             }
         }
         K::Packages => {
-            if let Some(p) = phase
-                && let Some(pct) = p.share()
-            {
-                lines.push(meter(pct));
-            }
-            if let Some((verb, name, pct)) = &run.live_package {
-                lines.push(Line::styled(format!("{verb} {name}  {pct}%"), t.accent));
+            let live = run.live_package.as_ref();
+            let live = live.map(|(verb, name, pct)| Line::raw(format!("{verb} {name}  {pct}%")));
+            match phase.and_then(|p| p.share()) {
+                Some(pct) if big => {
+                    let text = vec![
+                        lines.remove(0),
+                        Line::styled(format!("{pct}% installed"), t.title),
+                        live.unwrap_or_default(),
+                    ];
+                    lines = measurement(t, &format!("{pct}%"), t.focus, text);
+                    lines.extend([meter(pct), Line::default()]);
+                }
+                pct => {
+                    lines.extend(pct.map(meter));
+                    lines.extend(live);
+                }
             }
             // The newest on top: the list is longer than the pane.
             for p in run.packages.iter().rev().filter(|p| p.done).take(3) {
@@ -823,8 +862,18 @@ fn pacman_lines(app: &App, d: &super::dashboard::Dashboard, content: Rect) -> Ve
         }
         K::Checks => {
             if let Some((name, pct)) = &run.live_check {
-                lines.push(meter(*pct));
-                lines.push(Line::raw(name.clone()));
+                if big {
+                    let text = vec![
+                        lines.remove(0),
+                        Line::styled(format!("{pct}% checked"), t.title),
+                        Line::raw(name.clone()),
+                    ];
+                    lines = measurement(t, &format!("{pct}%"), t.focus, text);
+                    lines.push(meter(*pct));
+                } else {
+                    lines.push(meter(*pct));
+                    lines.push(Line::raw(name.clone()));
+                }
             }
         }
         K::Sync => {
@@ -1180,7 +1229,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     if app.scan_settled() && app.armed.as_ref() == Some(&plan) {
         return draw_review(frame, area, app, &plan);
     }
-    let area = centered(area, 160, 36);
+    let area = centered(area, 160, area.height);
     let block = panel(theme, " paclens ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1354,15 +1403,20 @@ fn overview(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(lock) = app.db_lock().label() {
         detail = Line::styled(lock, t.error);
     }
-    let room = usize::from(area.width).saturating_sub(total.to_string().len() * 5 + 4);
+    let floor = if rows.iter().any(|r| r.floor) {
+        "+"
+    } else {
+        ""
+    };
+    let figure = format!("{total}{floor}");
+    let beside = t.glyphs.figures(&figure)[0].chars().count() + 4;
+    let room = usize::from(area.width).saturating_sub(beside);
     while detail.width() > room {
         detail.spans.pop();
     }
     let info = Line::styled(status, t.primary);
-    let mut lines = if total > 0
-        && lead.width().max(info.width()) + total.to_string().len() * 5 + 4 <= area.width as usize
-    {
-        measurement(t, total as u64, t.focus, vec![lead, detail, info])
+    let mut lines = if total > 0 && lead.width().max(info.width()) <= room {
+        measurement(t, &figure, t.focus, vec![lead, detail, info])
     } else {
         lead = lead.style(t.title.add_modifier(Modifier::REVERSED));
         vec![Line::default(), lead, detail, info, Line::default()]
@@ -1399,7 +1453,8 @@ fn dash_panes(inner: Rect, app: &App) -> Option<[Rect; 4]> {
             .clamp(5, inner.height.saturating_sub(reserve + 2).max(5))
     };
     let [_, sources, reading, footer] = Layout::vertical([
-        Constraint::Length(u16::from(!overview)),
+        // The inventory's summary, or air under the name.
+        Constraint::Length(u16::from(!overview || inner.height >= 20)),
         Constraint::Length(height),
         Constraint::Min(4),
         Constraint::Length(1),
@@ -1417,7 +1472,10 @@ fn panes_on_screen(area: Rect, app: &App) -> Option<[Rect; 4]> {
     if app.armed.is_some() {
         return None;
     }
-    dash_panes(panel(&app.theme, "").inner(centered(area, 160, 36)), app)
+    dash_panes(
+        panel(&app.theme, "").inner(centered(area, 160, area.height)),
+        app,
+    )
 }
 
 /// The pane at a column and row of the dashboard, for the wheel.
@@ -1865,7 +1923,7 @@ fn attention_lines(app: &App, plan: &crate::model::ActionPlan, width: u16) -> Ve
         kv(
             "plan",
             format!("{n} source{}", if n == 1 { "" } else { "s" }),
-            theme.accent,
+            theme.primary,
         )
     };
     // Below the plan, only findings get a row: a healthy machine says so in
@@ -2232,7 +2290,11 @@ fn summary_line(app: &App) -> Line<'static> {
                     cached.join(", ")
                 )
             },
-            theme.accent,
+            if updates == 0 {
+                theme.success
+            } else {
+                theme.accent
+            },
         ))
     } else if updates == 0 {
         Line::from(Span::styled("up to date", theme.success))
@@ -2640,10 +2702,7 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_set(theme.border_set)
         .border_style(theme.border)
-        .title(Span::styled(
-            theme.glyphs.prose(title),
-            theme.title.add_modifier(Modifier::REVERSED),
-        ))
+        .title(Span::styled(theme.glyphs.prose(title), theme.title))
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -3069,10 +3128,7 @@ fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_set(theme.border_set)
         .border_style(theme.border)
-        .title(Span::styled(
-            theme.glyphs.prose(title),
-            theme.title.add_modifier(Modifier::REVERSED),
-        ))
+        .title(Span::styled(theme.glyphs.prose(title), theme.title))
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -3363,10 +3419,7 @@ fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
         .borders(Borders::ALL)
         .border_set(theme.border_set)
         .border_style(theme.border)
-        .title(Span::styled(
-            theme.glyphs.prose(title),
-            theme.title.add_modifier(Modifier::REVERSED),
-        ))
+        .title(Span::styled(theme.glyphs.prose(title), theme.title))
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -4833,10 +4886,16 @@ mod tests {
     }
 
     #[test]
+    fn a_running_time_reads_as_a_clock() {
+        let at = |s| clock(std::time::Duration::from_secs(s));
+        assert_eq!([at(7), at(724), at(3724)], ["0:07", "12:04", "1:02:04"]);
+    }
+
+    #[test]
     fn measurement_keeps_labels_in_order_on_alternate_rows() {
         let rows = measurement(
             &Theme::none(),
-            12,
+            "12%",
             Style::default(),
             vec![
                 Line::raw("Download"),

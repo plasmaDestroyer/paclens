@@ -101,37 +101,41 @@ pub const ASCII: Glyphs = Glyphs {
 };
 
 impl Glyphs {
-    /// Five terminal rows, four bits per digit. The ASCII path uses #.
-    pub fn figures(self, number: u64) -> [String; 5] {
-        const DIGITS: [[u8; 5]; 10] = [
-            [15, 9, 9, 9, 15],
-            [2, 6, 2, 2, 7],
-            [15, 1, 15, 8, 15],
-            [15, 1, 7, 1, 15],
-            [9, 9, 15, 1, 1],
-            [15, 8, 15, 1, 15],
-            [15, 8, 15, 9, 15],
-            [15, 1, 2, 4, 4],
-            [15, 9, 15, 9, 15],
-            [15, 9, 15, 1, 15],
-        ];
-        let number = number.to_string();
+    /// A short measurement in five terminal rows: digits with their unit.
+    /// Each character is its width and five rows of bits. ASCII uses #.
+    pub fn figures(self, text: &str) -> [String; 5] {
+        let shape = |c: char| -> (u8, [u8; 5]) {
+            match c {
+                '0' => (4, [15, 9, 9, 9, 15]),
+                '1' => (4, [2, 6, 2, 2, 7]),
+                '2' => (4, [15, 1, 15, 8, 15]),
+                '3' => (4, [15, 1, 7, 1, 15]),
+                '4' => (4, [9, 9, 15, 1, 1]),
+                '5' => (4, [15, 8, 15, 1, 15]),
+                '6' => (4, [15, 8, 15, 9, 15]),
+                '7' => (4, [15, 1, 2, 4, 4]),
+                '8' => (4, [15, 9, 15, 9, 15]),
+                '9' => (4, [15, 9, 15, 1, 15]),
+                '%' => (3, [5, 1, 2, 4, 5]),
+                '+' => (3, [0, 2, 7, 2, 0]),
+                ':' => (1, [0, 1, 0, 1, 0]),
+                _ => (1, [0; 5]),
+            }
+        };
         std::array::from_fn(|row| {
-            let mut line = String::new();
-            for digit in number.bytes() {
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                let mask = DIGITS[usize::from(digit - b'0')][row];
-                for bit in (0..4).rev() {
-                    line.push_str(if mask & (1 << bit) == 0 {
+            let one = |c| {
+                let (width, rows) = shape(c);
+                let bits = (0..width).rev();
+                let cell = |bit| {
+                    if rows[row] & (1u8 << bit) == 0 {
                         " "
                     } else {
                         self.bar
-                    });
-                }
-            }
-            line
+                    }
+                };
+                bits.map(cell).collect::<String>()
+            };
+            text.chars().map(one).collect::<Vec<_>>().join(" ")
         })
     }
 
@@ -219,7 +223,10 @@ mod tests {
 }
 
 #[test]
-fn figures_keep_zeroes_and_use_the_terminal_alphabet() {
-    assert_eq!(ASCII.figures(10)[0], "  #  ####");
-    assert_eq!(UNICODE.figures(0)[1], "█  █");
+fn figures_carry_their_unit_and_use_the_terminal_alphabet() {
+    assert_eq!(ASCII.figures("10")[0], "  #  ####");
+    assert_eq!(UNICODE.figures("0")[1], "█  █");
+    assert_eq!(ASCII.figures("5%")[0], "#### # #");
+    assert_eq!(ASCII.figures("4+")[2], "#### ###");
+    assert_eq!(ASCII.figures("0:07")[1], "#  # # #  #    #");
 }
