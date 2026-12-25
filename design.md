@@ -2976,7 +2976,7 @@ YYYY-MM-DD | no --noconfirm for pacman
 2026-12-25 | Words on the dashboard are for exceptions (user decision)
            | No "ok", source count, scan age under an hour or auto settings
            | (`a` shows them). Attention is as tall as its findings, Sources
-           | takes the rest and spaces its rows. A cached count keeps its `N+`
+           | takes the rest, its rows stay together. A cached count keeps its `N+`
            | and "cached" in its row, the refresh command stands in the pane
            | of that source. An unknown reboot state is still said. Tall
            | windows get a big title. fwupd lost its tick: it is report-only.

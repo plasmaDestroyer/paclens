@@ -2581,12 +2581,9 @@ fn render_table(
         ]
     };
 
-    // Room to spare goes between the rows.
-    let gap = u16::from(usize::from(area.height) > 2 * rows.len());
-    let body = body.into_iter().map(|row| row.bottom_margin(gap));
     let table = Table::new(body, widths)
         .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
-        .header(header.bottom_margin(gap))
+        .header(header)
         .column_spacing(1)
         // No `row_highlight_style`: the rows colour themselves (see above).
         // The pointer still comes from the selection.
@@ -5103,6 +5100,7 @@ mod tests {
     #[test]
     fn attention_takes_the_rows_it_needs_and_sources_the_rest() {
         let mut scan = scan_with(Vec::new());
+        scan.packages.push(pkg("org.app", SourceId::flatpak()));
         scan.cache_sizes.pacman_cache_reclaimable_bytes = Some(1_000_000);
         let app = App::new(scan, Theme::none(), AppOptions::test());
         let area = Rect::new(0, 0, 160, 49);
@@ -5112,6 +5110,10 @@ mod tests {
         assert_eq!(sources.height + attention.height, updates.height);
         assert!(sources.height > attention.height);
         assert_eq!(attention_limit(area, &app), 0, "nothing to scroll");
+        let text = render(&app, 160, 49);
+        let at = |what: &str| text.lines().position(|l| l.contains(what)).unwrap();
+        assert_eq!(at("[x] pacman"), at("Inst.") + 1, "no gaps:\n{text}");
+        assert_eq!(at("[x] flatpak"), at("[x] pacman") + 1, "no gaps:\n{text}");
         assert_eq!(dash_panes(area, &app, true)[1].height, 9, "seven phases");
     }
 
