@@ -141,7 +141,13 @@ impl Theme {
             unavailable: Style::new().add_modifier(Modifier::DIM),
             error: Style::new().fg(Color::Red),
             border: Style::new().add_modifier(Modifier::DIM),
-            selected: Style::new().add_modifier(Modifier::REVERSED),
+            // The palette's own dark shade: reverse video glares, and turned
+            // every coloured cell on the row into a block.
+            selected: Style::new()
+                .fg(Color::White)
+                .bg(Color::Black)
+                .add_modifier(Modifier::BOLD)
+                .remove_modifier(Modifier::DIM),
             header: Style::new().add_modifier(Modifier::BOLD),
             pane_title: Style::new()
                 .add_modifier(Modifier::BOLD)
@@ -287,7 +293,7 @@ mod tests {
         assert_eq!(t.accent.fg, Some(Color::Yellow)); // pending updates
         assert_eq!(t.success.fg, Some(Color::Green)); // available
         assert_eq!(t.focus.fg, Some(Color::Cyan));
-        assert!(t.selected.add_modifier.contains(Modifier::REVERSED));
+        assert_eq!(t.selected.bg, Some(Color::Black));
         assert_eq!(t.error.fg, Some(Color::Red)); // failed step
         assert_ne!(t.accent.fg, t.success.fg);
         assert_ne!(t.accent.fg, t.selected.fg);
@@ -299,7 +305,8 @@ mod tests {
     #[test]
     fn selection_uses_terminal_ink_and_has_a_pointer() {
         for t in [Theme::dark(), Theme::none()] {
-            assert_eq!(t.selected.bg, None);
+            // Both inks or neither: one alone is unreadable on some terminals.
+            assert_eq!(t.selected.bg.is_some(), t.selected.fg.is_some());
             assert!(!t.glyphs.pointer.trim().is_empty());
         }
     }

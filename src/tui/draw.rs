@@ -481,7 +481,7 @@ fn draw_exec(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::E
         }
         keys_line(theme, &keys)
     };
-    frame.render_widget(Paragraph::new(footer), chunks[1]);
+    frame.render_widget(Paragraph::new(footer), bottom_line(chunks[1]));
 }
 
 fn draw_update(
@@ -1417,6 +1417,7 @@ fn dash_panes(area: Rect, app: &App) -> [Rect; 4] {
         Constraint::Length(1),
     ])
     .areas(area);
+    let footer = bottom_line(footer);
     if body.width < 78 || body.height < 14 {
         let mut panes = [Rect::default(), Rect::default(), Rect::default(), footer];
         panes[match app.dash_focus() {
@@ -1855,7 +1856,6 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let theme = &app.theme;
     let kv = |label: &str, value: String, style: Style| {
         Line::from(vec![
-            Span::styled(format!("{} ", theme.glyphs.bullet), theme.dim),
             Span::styled(format!("{:w$}", label, w = KV_LABEL), theme.dim),
             Span::styled(theme.glyphs.prose(value), style),
         ])
@@ -1879,7 +1879,7 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     if let (Some(label), crate::analyzer::mirror::Verdict::Behind { host, .. }) =
         (mirror.label(), &mirror)
     {
-        let room = (width as usize).saturating_sub(KV_LABEL + 2);
+        let room = (width as usize).saturating_sub(KV_LABEL);
         found.push(kv(
             "core mirror",
             mirror_value(label, host, room),
@@ -1921,14 +1921,9 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             theme.dim,
         )),
         (services, _) => {
-            let bullet = theme.glyphs.bullet;
-            let mut line = kv(
-                "services",
-                format!("{services} stale {bullet} "),
-                theme.accent,
-            );
+            let mut line = kv("services", format!("{services} stale   "), theme.accent);
             line.push_span(Span::styled("S", theme.key));
-            line.push_span(Span::styled(" restart", theme.accent));
+            line.push_span(Span::styled(" restart", theme.dim));
             found.push(line);
         }
     }
@@ -1964,18 +1959,7 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
         .filter(|r| *r > 0)
     {
         let value = crate::format::human_bytes(r);
-        let room = (width as usize).saturating_sub(KV_LABEL + 2 + value.len() + 1);
-        let mut line = kv("reclaimable", value, theme.primary);
-        if let Some(all) = app.scan().cache_sizes.pacman_cache_bytes
-            && theme.colored()
-            && all >= r
-            && room >= 6
-        {
-            let mut bar = ratio_bar(theme.primary, theme.border, r, all, room.min(10));
-            bar.push(Span::raw(" "));
-            line.spans.splice(2..2, bar);
-        }
-        found.push(line);
+        found.push(kv("reclaimable", value, theme.primary));
     }
     let overlaps = app.overlaps().len();
     if overlaps > 0 {
@@ -2003,7 +1987,7 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     }
     if found.is_empty() && app.scan_settled() {
         lines.push(Line::from(Span::styled(
-            "  nothing else needs attention".to_string(),
+            "nothing else needs attention".to_string(),
             theme.dim,
         )));
     }
@@ -2015,8 +1999,7 @@ fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
         )));
     }
     lines.push(Line::from(vec![
-        Span::styled(format!("{} ", theme.glyphs.bullet), theme.dim),
-        Span::styled(format!("{:14}", "scanned"), theme.dim),
+        Span::styled(format!("{:w$}", "scanned", w = KV_LABEL), theme.dim),
         scanned_span(app),
     ]));
     wrap_lines(lines, width)
@@ -2029,14 +2012,15 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
     // updates show (user decision 2026-07-08).
     let source = app.dash_source();
     let ups = source.map(|s| app.updates_for(&s.id)).unwrap_or_default();
-    let title = match source {
-        Some(s) if !ups.is_empty() => format!(" pending updates · {} ({}) ", s.id, ups.len()),
-        Some(s) => format!(" pending updates · {} ", s.id),
-        None => " pending updates ".to_string(),
-    };
+    let title = source.map_or(" updates ".into(), |s| format!(" {} updates ", s.id));
     let focused = app.dash_focus() == DashPane::Updates;
-    let pane = focus_pane(theme, theme.glyphs.prose(title), focused);
+    let mut pane = focus_pane(theme, title, focused);
     let inner = pane.inner(area);
+    if !ups.is_empty() {
+        let last = (app.updates_scroll() + inner.height as usize).min(ups.len());
+        let range = format!(" {}-{last} of {} ", app.updates_scroll() + 1, ups.len());
+        pane = pane.title(Line::styled(range, theme.dim).right_aligned());
+    }
     frame.render_widget(pane, area);
 
     if ups.is_empty() {
@@ -2114,14 +2098,10 @@ fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App) {
         spans.extend(new_version);
         lines.push(Line::from(spans));
     }
-    let below = lines
-        .len()
-        .saturating_sub(app.updates_scroll() + inner.height as usize);
     frame.render_widget(
         Paragraph::new(lines).scroll((app.updates_scroll() as u16, 0)),
         inner,
     );
-    more_below(frame, area, theme, below);
 }
 
 fn scanned_span(app: &App) -> Span<'static> {
@@ -2182,24 +2162,18 @@ fn summary_line(app: &App) -> Line<'static> {
         ))
     } else if !cached.is_empty() {
         // Same sentence as `status` (#17).
-        Line::from(Span::styled(
-            if updates == 0 {
-                format!(
-                    "no updates found {sep} {} from a cached index",
-                    cached.join(", ")
-                )
-            } else {
-                format!(
-                    "{updates}+ {update_word} {sep} cached indexes: {}",
-                    cached.join(", ")
-                )
-            },
-            if updates == 0 {
-                theme.success
-            } else {
-                theme.accent
-            },
-        ))
+        let (count, style) = if updates == 0 {
+            ("no updates".into(), theme.success)
+        } else {
+            (format!("{updates}+ {update_word}"), theme.accent)
+        };
+        Line::from(vec![
+            Span::styled(count, style),
+            Span::styled(
+                format!("   cached indexes: {}", cached.join(", ")),
+                theme.dim,
+            ),
+        ])
     } else if updates == 0 {
         Line::from(Span::styled("up to date", theme.success))
     } else {
@@ -2235,8 +2209,8 @@ fn render_table(
         .filter_map(|r| r.installed)
         .map(|n| n.to_string().len())
         .max()
-        .unwrap_or(4)
-        .max(4) as u16;
+        .unwrap_or(5)
+        .max(5) as u16;
     // A floor's `+` takes its own column, so the digits stay aligned (#17).
     let any_floor = rows.iter().any(|r| r.floor);
     let updates_w = rows
@@ -2244,8 +2218,8 @@ fn render_table(
         .filter_map(|r| r.updates)
         .map(|n| n.to_string().len() + usize::from(any_floor))
         .max()
-        .unwrap_or(3)
-        .max(3) as u16;
+        .unwrap_or(4)
+        .max(4) as u16;
     // Five gaps and the pointer use seven columns in the full table. Switch
     // before ratatui can squeeze a number into a misleading partial value.
     let full_width = 3 + 7 + installed_w.max(5) + updates_w.max(4) + 11 + 7;
@@ -2272,25 +2246,25 @@ fn render_table(
     let sample = area.width >= full_width + 21;
     let header = if compact {
         Row::new(vec![
-            Cell::from("SOURCE"),
-            Cell::from(Line::from("INST").alignment(Alignment::Right)),
-            Cell::from(Line::from("UPD").alignment(Alignment::Right)),
+            Cell::from("Source"),
+            Cell::from(Line::from("Inst.").alignment(Alignment::Right)),
+            Cell::from(Line::from("Upd.").alignment(Alignment::Right)),
         ])
     } else {
         Row::new(vec![
             Cell::from(""),
-            Cell::from("SOURCE"),
-            Cell::from(Line::from("INST").alignment(Alignment::Right)),
-            Cell::from(Line::from("UPD").alignment(Alignment::Right)),
-            Cell::from(if live.is_some() { "STEP" } else { "STATUS" }),
+            Cell::from("Source"),
+            Cell::from(Line::from("Inst.").alignment(Alignment::Right)),
+            Cell::from(Line::from("Upd.").alignment(Alignment::Right)),
+            Cell::from(if live.is_some() { "Step" } else { "Status" }),
             Cell::from(if sample && app.total_updates() > 0 {
-                "PENDING"
+                "Pending"
             } else {
                 ""
             }),
         ])
     }
-    .style(theme.header);
+    .style(theme.dim);
 
     let source_name = |id: &str| {
         if id == "aur" && !app.aur_holds.is_empty() {
@@ -2330,9 +2304,7 @@ fn render_table(
             // the helper is actually the reason — a missing pacman takes the
             // aur source down too, and that is a different sentence.
             let status = match (r.available, warned) {
-                (true, false) => {
-                    Span::styled(format!("{} ok", theme.glyphs.available), theme.success)
-                }
+                (true, false) => Span::styled("ok", theme.dim),
                 (true, true) => Span::styled(format!("{} ok", theme.glyphs.warning), theme.accent),
                 (false, warned) => {
                     // The same answer the CLI status table gives, from the
@@ -2607,12 +2579,12 @@ fn render_table(
     state.select(current);
     frame.render_stateful_widget(table, area, &mut state);
 }
-/// The last row of `area` (for a footer outside a Layout split).
+/// The last row of `area`, one column in: key hints line up with the titles.
 fn bottom_line(area: Rect) -> Rect {
     Rect {
-        x: area.x,
+        x: area.x + 1,
         y: area.bottom().saturating_sub(1),
-        width: area.width,
+        width: area.width.saturating_sub(1),
         height: 1,
     }
 }
@@ -2654,25 +2626,25 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
 
     let commands = overlaps.is_empty();
     let header = Row::new(vec![
-        Cell::from("NAME"),
+        Cell::from("Name"),
         Cell::from(if commands {
             "RUNS FIRST"
         } else if app.scan().shadows.is_empty() {
-            "NATIVE"
+            "Native"
         } else {
-            "NATIVE / RUNS"
+            "Native / runs"
         }),
         Cell::from(if commands {
             "COPIES"
         } else if app.scan().shadows.is_empty() {
-            "FLATPAK"
+            "Flatpak"
         } else {
-            "FLATPAK / #"
+            "Flatpak / #"
         }),
-        Cell::from("CONFIDENCE"),
-        Cell::from("MATCHED VIA"),
+        Cell::from("Confidence"),
+        Cell::from("Matched via"),
     ])
-    .style(theme.header);
+    .style(theme.dim);
     let body: Vec<Row> = overlaps
         .iter()
         .map(|o| {
@@ -2772,7 +2744,7 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
                 theme,
                 &[("j/k", "select"), ("esc", "back"), ("q", "quit")],
             )),
-            chunks[2],
+            bottom_line(chunks[2]),
         );
         return;
     }
@@ -2785,7 +2757,7 @@ fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     }
     render_overlaps_footer(
         frame,
-        chunks[2],
+        bottom_line(chunks[2]),
         theme,
         app.is_migrate_open(),
         app.is_removal_armed(),
@@ -3075,7 +3047,7 @@ fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
         ],
     );
     footer.spans.push(Span::styled("   pacman only", theme.dim));
-    frame.render_widget(Paragraph::new(footer), chunks[1]);
+    frame.render_widget(Paragraph::new(footer), bottom_line(chunks[1]));
 }
 
 /// The transaction list, newest first. A `Table` carries the cursor so the
@@ -3115,7 +3087,7 @@ fn render_transaction_pane(frame: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
     let table = Table::new(body, [Constraint::Length(16), Constraint::Min(10)])
-        .header(Row::new(vec![Cell::from("WHEN"), Cell::from("CHANGED")]).style(theme.header))
+        .header(Row::new(vec![Cell::from("When"), Cell::from("Changed")]).style(theme.dim))
         .column_spacing(2)
         .row_highlight_style(theme.selected)
         .highlight_symbol(theme.glyphs.pointer);
@@ -3384,7 +3356,7 @@ fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
         Some(flash) => Line::styled(flash.to_string(), theme.accent),
         None => keys_line(theme, &hints),
     };
-    frame.render_widget(Paragraph::new(footer), chunks[1]);
+    frame.render_widget(Paragraph::new(footer), bottom_line(chunks[1]));
 }
 
 fn inventory_checked(app: &App, id: crate::model::SourceId) -> bool {
@@ -3463,10 +3435,10 @@ fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
     let table = Table::new(body, [Constraint::Min(15), Constraint::Length(size_w)])
         .header(
             Row::new(vec![
-                Cell::from("NAME"),
-                Cell::from(Line::from("SIZE").alignment(Alignment::Right)),
+                Cell::from("Name"),
+                Cell::from(Line::from("Size").alignment(Alignment::Right)),
             ])
-            .style(theme.header),
+            .style(theme.dim),
         )
         .column_spacing(2)
         .row_highlight_style(theme.selected)
@@ -3497,10 +3469,7 @@ fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(pane, area);
 
     let kv = |label: &str, value: Vec<Span<'static>>| {
-        let mut spans = vec![
-            Span::styled(format!("{} ", theme.glyphs.bullet), theme.dim),
-            Span::styled(format!("{:17}", label), theme.dim),
-        ];
+        let mut spans = vec![Span::styled(format!("{:17}", label), theme.dim)];
         spans.extend(value);
         Line::from(spans)
     };
@@ -4030,10 +3999,10 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
             ("esc", "back"),
             ("q", "quit"),
         ];
-        let rows = wrap_hints(&hints, chunks[3].width as usize);
+        let rows = wrap_hints(&hints, usize::from(chunks[3].width.saturating_sub(1)));
         keys_line(theme, rows.first().map(Vec::as_slice).unwrap_or_default())
     };
-    frame.render_widget(Paragraph::new(line), chunks[3]);
+    frame.render_widget(Paragraph::new(line), bottom_line(chunks[3]));
 }
 
 /// VERSION + TYPE + SIZE (+ KIND) plus the spacing between every column.
@@ -4139,19 +4108,19 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
     }
 
     let header = if narrow {
-        Row::new(vec![Cell::from("NAME"), Cell::from("VERSION")])
+        Row::new(vec![Cell::from("Name"), Cell::from("Version")])
     } else {
-        let mut cells = vec![Cell::from("NAME"), Cell::from("VERSION")];
+        let mut cells = vec![Cell::from("Name"), Cell::from("Version")];
         if kind_col {
             cells.push(Cell::from("KIND"));
         }
         cells.extend([
-            Cell::from(if kind_col { "WHERE" } else { "TYPE" }),
-            Cell::from(Line::from("SIZE").alignment(Alignment::Right)),
+            Cell::from(if kind_col { "Where" } else { "Type" }),
+            Cell::from(Line::from("Size").alignment(Alignment::Right)),
         ]);
         Row::new(cells)
     }
-    .style(theme.header);
+    .style(theme.dim);
 
     // A pending update reads accented whatever the sort — it is the same
     // fact about the package either way. Under a filter the accent would
@@ -4887,7 +4856,7 @@ mod tests {
         );
         let home = render(&app, 80, 24);
         assert!(
-            home.contains("STATUS")
+            home.contains("Status")
                 && home.contains("1 update available")
                 && home.contains("[x] pacman"),
             "{home}"
@@ -4923,7 +4892,7 @@ mod tests {
                 assert!(
                     page.contains(match pane {
                         DashPane::Sources => "[Sources]",
-                        DashPane::Updates => "[pending updates",
+                        DashPane::Updates => "[pacman updates",
                         DashPane::Attention => "[Attention]",
                     }),
                     "{page}"
@@ -4951,7 +4920,7 @@ mod tests {
         );
         let text = render(&app, 70, 14);
         assert!(text.contains("paclens"));
-        assert!(text.contains("SOURCE"));
+        assert!(text.contains("Inst."));
         assert!(text.contains("u update"), "footer hint missing:\n{text}");
         assert!(text.contains("enter open"), "footer hint missing:\n{text}");
     }
@@ -5077,12 +5046,7 @@ mod tests {
             AppOptions::test(),
         );
         let text = render(&app, 96, 24);
-        for pane in [
-            "Sources",
-            "pending updates - pacman (2)",
-            "Attention",
-            "? keys",
-        ] {
+        for pane in ["Sources", "1-2 of 2", "Attention", "? keys"] {
             assert!(text.contains(pane), "pane {pane} missing:\n{text}");
         }
         // A healthy machine: no column of zeros, one line saying so.
@@ -5125,10 +5089,13 @@ mod tests {
             .collect();
         let mut app = App::new(scan_with(ups), Theme::none(), AppOptions::test());
         let text = render(&app, 96, 24);
-        assert!(text.contains("pending updates - pacman (30)"), "{text}");
+        assert!(
+            text.contains("pacman updates") && text.contains(" of 30 "),
+            "{text}"
+        );
         assert!(text.contains("pkg00"), "{text}");
         assert!(!text.contains("pkg29"), "everything fit?!\n{text}");
-        assert!(text.contains("more "), "scroll indicator missing:\n{text}");
+        assert!(text.contains("1-20 of 30"), "range missing:\n{text}");
 
         // Focus the pane and scroll: later rows come into view.
         app.focus_updates();
@@ -5138,6 +5105,7 @@ mod tests {
         let text = render(&app, 96, 24);
         assert!(!text.contains("pkg00"), "did not scroll:\n{text}");
         assert!(text.contains("pkg29"), "end not reachable:\n{text}");
+        assert!(text.contains("-30 of 30"), "range did not follow:\n{text}");
     }
 
     #[test]
@@ -5156,23 +5124,23 @@ mod tests {
         );
         // Row 0 = pacman: only its update shows.
         let screen = render(&app, 96, 24);
-        let text = &screen[screen.find("pending updates").unwrap()..];
-        assert!(text.contains("pending updates - pacman (1)"), "{text}");
+        let text = &screen[screen.find("pacman updates").unwrap()..];
+        assert!(text.contains("pacman updates"), "{text}");
         assert!(text.contains("linux"), "{text}");
         assert!(!text.contains("org.x.App"), "other source leaked:\n{text}");
 
         // Row 1 = flatpak: swaps over.
         app.on_next();
         let screen = render(&app, 96, 24);
-        let text = &screen[screen.find("pending updates").unwrap()..];
-        assert!(text.contains("pending updates - flatpak (1)"), "{text}");
+        let text = &screen[screen.find("flatpak updates").unwrap()..];
+        assert!(text.contains("flatpak updates"), "{text}");
         assert!(text.contains("org.x.App"), "{text}");
         assert!(!text.contains("linux"), "{text}");
 
         // Row 2 = aur: unavailable, nothing pending for it.
         app.on_next();
         let screen = render(&app, 96, 24);
-        let text = &screen[screen.find("pending updates").unwrap()..];
+        let text = &screen[screen.find("aur updates").unwrap()..];
         assert!(
             text.contains("aur unavailable"),
             "unavailable source must be labelled:\n{text}"
@@ -5298,10 +5266,7 @@ mod tests {
             AppOptions::test(),
         );
         let text = render(&app, 120, 30);
-        assert!(
-            text.contains("no updates found - brew from a cached index"),
-            "{text}"
-        );
+        assert!(text.contains("no updates   cached indexes: brew"), "{text}");
         assert!(!text.contains("up to date"), "{text}");
         assert!(!text.contains("pacman-contrib"), "{text}");
         let brew = app
@@ -5402,7 +5367,7 @@ mod tests {
             !text.contains("pacman cache"),
             "quadrants leaked in:\n{text}"
         );
-        assert!(text.contains("SOURCE"), "{text}");
+        assert!(text.contains("Inst."), "{text}");
         assert!(text.contains("1 update available"), "{text}");
     }
 
@@ -6045,7 +6010,7 @@ mod tests {
         let text = render(&pkg_app(), 100, 18);
         assert!(text.contains("pacman"), "title missing:\n{text}");
         assert!(text.contains("3 packages"), "count missing:\n{text}");
-        for col in ["NAME", "VERSION", "TYPE", "SIZE"] {
+        for col in ["Name", "Version", "Type", "Size"] {
             assert!(text.contains(col), "column {col} missing:\n{text}");
         }
         // KIND is Flatpak-only (#55) — on pacman it was a column of em dashes.
@@ -6074,7 +6039,7 @@ mod tests {
         let text = render(&pkg_app(), 200, 18);
         let header = text
             .lines()
-            .find(|l| l.contains("NAME") && l.contains("SIZE"))
+            .find(|l| l.contains("Name") && l.contains("Size"))
             .expect("header row");
         let divider = header.rfind('|').unwrap_or(0);
         assert!(
@@ -6086,9 +6051,9 @@ mod tests {
         let text = render(&pkg_app(), 110, 18);
         let header = text
             .lines()
-            .find(|l| l.contains("NAME") && l.contains("SIZE"))
+            .find(|l| l.contains("Name") && l.contains("Size"))
             .expect("header row");
-        let size_end = header.find("SIZE").unwrap_or(0) + "SIZE".len();
+        let size_end = header.find("Size").unwrap_or(0) + "Size".len();
         let gap = header[size_end..]
             .find('|')
             .expect("the pane divider follows the last column");
@@ -6179,7 +6144,7 @@ mod tests {
         // so only look left of the divider.
         let divider = rows
             .iter()
-            .find(|l| l.contains("NAME"))
+            .find(|l| l.contains("Name"))
             .and_then(|l| l.rfind('|'))
             .unwrap_or(usize::MAX);
         let name_fg = |needle: &str| {
@@ -6204,12 +6169,12 @@ mod tests {
         let mut app = App::new(s, Theme::none(), AppOptions::test());
         app.open_packages();
         let text = render(&app, 56, 14);
-        assert!(text.contains("VERSION"), "version dropped:\n{text}");
+        assert!(text.contains("Version"), "version dropped:\n{text}");
         assert!(
-            !text.contains("TYPE"),
+            !text.contains("Type"),
             "reason survived the squeeze:\n{text}"
         );
-        assert!(!text.contains("SIZE"), "size survived the squeeze:\n{text}");
+        assert!(!text.contains("Size"), "size survived the squeeze:\n{text}");
     }
 
     #[test]
@@ -6263,7 +6228,7 @@ mod tests {
         let app = pkg_app();
         let version_at = |w: u16| -> Option<usize> {
             let text = render(&app, w, 10);
-            text.lines().find(|l| l.contains("NAME"))?.find("VERSION")
+            text.lines().find(|l| l.contains("Name"))?.find("Version")
         };
         for band in [50u16..57, 60..80] {
             let mut last: Option<usize> = None;
@@ -6397,7 +6362,7 @@ mod tests {
         s.stale_processes = vec![stale("a.service"), stale("app-b.scope")];
         let app = App::new(s.clone(), Theme::none(), AppOptions::test());
         let text = render(&app, 80, 24);
-        assert!(text.contains("1 stale - S restart"), "{text}");
+        assert!(text.contains("1 stale   S restart"), "{text}");
         s.stale_processes.remove(0);
         let app = App::new(s, Theme::none(), AppOptions::test());
         assert!(render(&app, 80, 24).contains("1 app to reopen"));
@@ -6629,7 +6594,7 @@ mod tests {
             let text = render(app, 140, 18);
             // The outer panel border is a '|' too — look inside it.
             text.lines()
-                .find(|l| l.contains("NAME"))
+                .find(|l| l.contains("Name"))
                 .and_then(|l| l.get(1..l.len() - 1))
                 .and_then(|l| l.rfind('|'))
                 .unwrap_or(0)
@@ -6685,7 +6650,7 @@ mod tests {
         app.on_next(); // flatpak
         app.open_packages();
         let text = render(&app, 130, 18);
-        assert!(text.contains("WHERE"), "column header missing:\n{text}");
+        assert!(text.contains("Where"), "column header missing:\n{text}");
         assert!(text.contains("user"), "{text}");
         assert!(text.contains("system"), "{text}");
         // And the pane names it for the row under the cursor.
@@ -7430,7 +7395,7 @@ mod tests {
         // Not selected, so no explanation yet.
         assert!(!text.contains("no yay, using paru"), "{text}");
         // And a healthy source is untouched.
-        assert!(source_row(&text, "pacman").contains("* ok"));
+        assert!(source_row(&text, "pacman").contains(" ok"));
     }
 
     #[test]
@@ -7469,12 +7434,12 @@ mod tests {
 
     /// The dashboard table row for `name`.
     ///
-    /// Anchored past the SOURCE header on purpose: the updates pane is titled
-    /// " pending updates - pacman ", which a naive line search happily
+    /// Anchored past the table header on purpose: the updates pane is titled
+    /// " pacman updates ", which a naive line search happily
     /// mistakes for the pacman row.
     fn source_row<'a>(text: &'a str, name: &str) -> &'a str {
         text.lines()
-            .skip_while(|l| !l.contains("SOURCE"))
+            .skip_while(|l| !l.contains("Inst."))
             .find(|l| l.contains(&format!(" {name} ")))
             .unwrap_or_else(|| panic!("no {name} row in:\n{text}"))
     }
@@ -7948,7 +7913,7 @@ mod tests {
         let status = |app: &App, width: u16, id: &str| {
             let text = render(app, width, 24);
             text.lines()
-                .skip_while(|l| !l.contains("SOURCE"))
+                .skip_while(|l| !l.contains("Inst."))
                 .find(|l| l.contains(&format!(" {id} ")))
                 .expect("row")
                 .chars()
@@ -8307,7 +8272,7 @@ mod tests {
                 assert!(
                     text.contains("25%")
                         && text.contains("F4 terminal")
-                        && text.contains("STEP")
+                        && text.contains("Step")
                         && text.contains("pacman phases")
                         && source_row(&text, "pacman").contains("running"),
                     "{text}"
@@ -8468,7 +8433,7 @@ mod tests {
         app.tick();
         let text = render(&app, 70, 12);
         assert!(text.contains("scanning sources"), "{text}");
-        assert!(!text.contains("SOURCE"), "dashboard leaked in:\n{text}");
+        assert!(!text.contains("Inst."), "dashboard leaked in:\n{text}");
     }
 
     #[test]
