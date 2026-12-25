@@ -76,7 +76,8 @@ pub fn run(
     config_path: Option<&Path>,
     no_color: bool,
 ) -> anyhow::Result<()> {
-    let theme = Theme::resolve(config.general.color_theme(), no_color);
+    let rgb = theme::truecolor(std::env::var("COLORTERM").ok().as_deref());
+    let theme = Theme::for_terminal(config.general.color_theme(), no_color, rgb);
 
     let mut terminal = ratatui::init();
     let hook = std::panic::take_hook();

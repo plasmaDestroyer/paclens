@@ -261,7 +261,7 @@ impl Default for General {
             notifications: Notifications::Never,
             log_keep_count: 10,
             log_level: "info".to_string(),
-            color_theme: "dark".to_string(),
+            color_theme: "terminal".to_string(),
             _legacy_look: None,
         }
     }
@@ -350,22 +350,40 @@ impl LogLevel {
     }
 }
 
-/// Color theme. Defaults to `Dark`.
+/// Named palettes affect only the full-screen interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorTheme {
     #[default]
+    Terminal,
+    // Kept for callers that request ANSI colours directly.
     Dark,
     Light,
     None,
+    Named(&'static str),
 }
 
 impl ColorTheme {
+    pub const CHOICES: &[&str] = &[
+        "terminal",
+        "catppuccin-mocha",
+        "rose-pine",
+        "everforest",
+        "gruvbox",
+        "nord",
+        "kanagawa",
+        "flexoki-dark",
+        "catppuccin-latte",
+        "gruvbox-light",
+        "flexoki-light",
+    ];
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "dark" => Some(Self::Dark),
-            "light" => Some(Self::Light),
+            "dark" | "light" | "terminal" => Some(Self::Terminal),
             "none" => Some(Self::None),
-            _ => None,
+            name => Self::CHOICES
+                .iter()
+                .find(|&&n| n == name)
+                .map(|n| Self::Named(n)),
         }
     }
 }
@@ -533,7 +551,7 @@ impl Config {
         }
         if ColorTheme::parse(&self.general.color_theme).is_none() {
             warnings.push(format!(
-                "general.color_theme: invalid value {:?}, using default \"dark\"",
+                "general.color_theme: invalid value {:?}, using default \"terminal\"",
                 self.general.color_theme
             ));
         }
@@ -630,17 +648,23 @@ mod tests {
 
     #[test]
     fn color_theme_accessor_parses_known_values() {
-        assert_eq!(general_with_theme("light").color_theme(), ColorTheme::Light);
+        assert_eq!(
+            general_with_theme("light").color_theme(),
+            ColorTheme::Terminal
+        );
         assert_eq!(general_with_theme("none").color_theme(), ColorTheme::None);
         // case-insensitive
-        assert_eq!(general_with_theme("DARK").color_theme(), ColorTheme::Dark);
+        assert_eq!(
+            general_with_theme("DARK").color_theme(),
+            ColorTheme::Terminal
+        );
     }
 
     #[test]
     fn color_theme_accessor_defaults_on_invalid() {
         assert_eq!(
             general_with_theme("chartreuse").color_theme(),
-            ColorTheme::Dark
+            ColorTheme::Terminal
         );
     }
 

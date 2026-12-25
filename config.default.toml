@@ -35,11 +35,12 @@ aur_helper = ""
 # One password for a whole run works with sudo only; the others may ask again.
 privilege_command = ""
 
-# Color theme: "dark", "light", "none"
-# "dark" and "light" are the same palette — it follows your terminal's colors.
-# "none" disables colors and uses ASCII box drawing, as do --no-color and a
-# non-empty NO_COLOR environment variable.
-color_theme = "dark"
+# T opens the theme picker. terminal follows your ANSI palette (also dark/light).
+# With COLORTERM=truecolor or 24bit, choose catppuccin-mocha, rose-pine,
+# everforest, gruvbox, nord, kanagawa, flexoki-dark, catppuccin-latte,
+# gruvbox-light or flexoki-light. Otherwise paclens uses terminal.
+# none, --no-color and a non-empty NO_COLOR force ASCII without colour.
+color_theme = "terminal"
 
 [sources]
 

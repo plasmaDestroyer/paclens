@@ -28,6 +28,7 @@ const PANE_MAX_WIDTH: u16 = 64;
 /// Returns the plan whose commands are all on screen: what `u` may run.
 pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
     let area = frame.area();
+    frame.buffer_mut().set_style(area, app.theme.primary);
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         render_too_small(frame, area, app);
         return None;
@@ -227,6 +228,7 @@ fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     let block = panel(theme, " keys · any key closes ");
     let inner = block.inner(rect);
     frame.render_widget(ratatui::widgets::Clear, area);
+    frame.buffer_mut().set_style(area, app.theme.primary);
     frame.render_widget(block, rect);
     let slots = Layout::horizontal(vec![Constraint::Fill(1); columns.len()]).split(inner);
     for (lines, slot) in columns.into_iter().zip(slots.iter()) {
@@ -296,6 +298,7 @@ fn draw_auto_settings(frame: &mut Frame, area: Rect, app: &App) {
     let rect = centered(area, 54.min(area.width), 10.min(area.height));
     let inner = block.inner(rect);
     frame.render_widget(ratatui::widgets::Clear, area);
+    frame.buffer_mut().set_style(area, app.theme.primary);
     frame.render_widget(block, rect);
     frame.render_widget(Paragraph::new(lines), inner);
 }
@@ -338,6 +341,7 @@ fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
     let block = panel(theme, " turn on full auto? ");
     let inner = block.inner(rect);
     frame.render_widget(ratatui::widgets::Clear, area);
+    frame.buffer_mut().set_style(area, app.theme.primary);
     frame.render_widget(block, rect);
     frame.render_widget(
         Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
