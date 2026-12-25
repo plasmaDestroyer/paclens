@@ -120,6 +120,7 @@ detection and the update step go away.
 | Key | Where | Action |
 |---|---|---|
 | `↑/↓` `j/k` | everywhere | move |
+| `T` | TUI | preview themes with ↑/↓, Enter saves, Esc restores |
 | `←/→` `h/l` | dashboard, history | switch pane focus |
 | `t` | dashboard | switch between the update overview and source inventory |
 | `space` | dashboard | toggle a source in/out of the update plan |
@@ -210,6 +211,25 @@ paclens transcript --prompt     # the last failed run as a prompt for an AI chat
 cache TTL, source toggles, provider timeout, why depth, overlap ignore list
 and extra mappings, orphan ignore list, color theme, log level, and the
 pacman view's `[update] layout` and `motif`.
+
+### Terminal colours
+
+Press `T` to try a palette on the current screen. Use Up and Down to preview,
+Enter to save `general.color_theme` or Esc to cancel. A filter, password field
+or child terminal receives its own input, including `T`.
+
+The default `terminal` follows your ANSI colours and leaves the background
+alone. Older `dark` and `light` settings still select it. For a built-in
+palette, your terminal must advertise `COLORTERM=truecolor` or `24bit`.
+Otherwise the picker reports the fallback to `terminal`.
+
+- Dark palettes include `catppuccin-mocha`, `rose-pine`, `everforest`,
+  `gruvbox`, `nord`, `kanagawa` and `flexoki-dark`.
+- Light palettes include `catppuccin-latte`, `gruvbox-light` and `flexoki-light`.
+
+`none`, `--no-color` and non-empty `NO_COLOR` override the picker and use
+ASCII. Named palettes apply only to the TUI. The CLI and `paclens pacman`
+keep their ANSI colours. The embedded terminal preserves child colours.
 
 ## Design principles
 
