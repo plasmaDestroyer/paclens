@@ -693,11 +693,7 @@ fn load_history() -> Vec<crate::analyzer::history::Transaction> {
 
 impl App {
     pub fn new(scan: ScanResult, theme: Theme, opts: AppOptions) -> Self {
-        let dash_selected = if scan.sources.is_empty() {
-            None
-        } else {
-            Some(0)
-        };
+        let dash_selected = scan.visible_sources().next().map(|_| 0);
         let enabled = default_toggles(&scan);
         let auto = opts.update.auto_answer;
         let graph = DepGraph::build(&scan);
@@ -921,6 +917,7 @@ impl App {
             .cleanup_cursor
             .min(self.orphans.len().saturating_sub(1));
         self.overlaps = derive_overlaps(&scan, &self.opts);
+        let previous = self.dash_source().map(|s| s.id.clone());
         self.scan = scan;
         self.overlap_cursor = self
             .overlap_cursor
@@ -928,12 +925,24 @@ impl App {
         if self.screen == Screen::Storage {
             self.open_storage();
         }
-        let len = self.scan.sources.len();
-        self.dash_selected = match (len, self.dash_selected) {
-            (0, _) => None,
-            (_, None) => Some(0),
-            (n, Some(i)) => Some(i.min(n - 1)),
-        };
+        let kept = previous
+            .as_ref()
+            .and_then(|id| self.scan.visible_sources().position(|s| &s.id == id));
+        self.dash_selected = kept.or_else(|| {
+            self.scan
+                .visible_sources()
+                .count()
+                .checked_sub(1)
+                .map(|last| self.dash_selected.unwrap_or_default().min(last))
+        });
+        if kept.is_some() {
+            self.updates_scroll = self
+                .updates_scroll
+                .min(self.updates_pane_rows().saturating_sub(1));
+        } else {
+            self.updates_scroll = 0;
+            self.attention_scroll = 0;
+        }
         // A toggle outlives a rescan: a partial result lands after each lane,
         // and space works mid-scan, so a reset here undid it (#22).
         let old = std::mem::take(&mut self.enabled);
@@ -948,7 +957,6 @@ impl App {
         self.scanning = false;
         self.carried.clear();
         self.scan_started = None;
-        self.updates_scroll = 0;
         self.clamp_pkg_cursor();
     }
 
@@ -1274,8 +1282,7 @@ impl App {
 
     pub fn rows(&self) -> Vec<SourceRow> {
         self.scan
-            .sources
-            .iter()
+            .visible_sources()
             .map(|s| {
                 let summary = summarize(&self.scan, |id| id == &s.id);
                 // A count appears when its own source reports, not when the
@@ -1313,7 +1320,7 @@ impl App {
     }
 
     fn select_next(&mut self) {
-        let len = self.scan.sources.len();
+        let len = self.scan.visible_sources().count();
         if len == 0 {
             return;
         }
@@ -1326,7 +1333,7 @@ impl App {
         self.updates_scroll = 0;
     }
     fn select_prev(&mut self) {
-        if self.scan.sources.is_empty() {
+        if self.dash_selected.is_none() {
             return;
         }
         self.dash_selected = Some(match self.dash_selected {
@@ -1338,7 +1345,7 @@ impl App {
 
     /// The source selected on the dashboard (drives the updates pane).
     pub fn dash_source(&self) -> Option<&Source> {
-        self.scan.sources.get(self.dash_selected?)
+        self.scan.visible_sources().nth(self.dash_selected?)
     }
 
     // --- overlap screen ---
@@ -1685,7 +1692,10 @@ impl App {
     /// The plan for the currently enabled sources — the same full upgrade
     /// `paclens update` runs (P5).
     pub fn update_plan(&self) -> ActionPlan {
-        let mut plan = planner::plan_full_upgrade(&self.scan, |id| self.is_enabled(id));
+        let visible: Vec<_> = self.scan.visible_sources().map(|s| &s.id).collect();
+        let mut plan = planner::plan_full_upgrade(&self.scan, |id| {
+            visible.contains(&id) && self.is_enabled(id)
+        });
         if !self.aur_holds.is_empty()
             && self
                 .aur_holds
@@ -1807,8 +1817,7 @@ impl App {
     /// cached index is said by their own notes (#17).
     pub fn stale_update_counts(&self) -> bool {
         self.scan
-            .sources
-            .iter()
+            .visible_sources()
             .any(|s| s.id == SourceId::pacman() && s.available && !s.accurate_updates)
     }
 
@@ -2252,8 +2261,7 @@ impl App {
     // --- package list ---
     /// Dashboard Enter: open the selected source's package list.
     pub fn open_packages(&mut self) {
-        let Some(i) = self.dash_selected else { return };
-        let Some(source) = self.scan.sources.get(i) else {
+        let Some(source) = self.dash_source() else {
             return;
         };
         self.pkg_source = Some(source.id.clone());
@@ -2945,11 +2953,9 @@ mod tests {
     }
 
     fn app() -> App {
-        App::new(
-            scan_with_sources(three_sources()),
-            Theme::none(),
-            AppOptions::test(),
-        )
+        let mut scan = scan_with_sources(three_sources());
+        scan.packages.push(pkg("foreign", SourceId::aur()));
+        App::new(scan, Theme::none(), AppOptions::test())
     }
 
     #[test]
@@ -3199,6 +3205,60 @@ mod tests {
         app.start_exec(24, 80, ExecKind::Update);
         app.toggle_auto();
         assert!(!app.auto_ask(), "not under a run that started without it");
+    }
+
+    #[test]
+    fn empty_checks_leave_without_moving_the_selected_source_or_its_preview() {
+        let mut scan = scan_with_sources(three_sources());
+        scan.sources.insert(
+            0,
+            Source {
+                id: SourceId::gobin(),
+                kind: SourceKind::GoBin,
+                last_scanned: None,
+                ..scan.sources[0].clone()
+            },
+        );
+        scan.updates.push(upd("b", SourceId::pacman()));
+        let mut app = App::new(scan.clone(), Theme::none(), AppOptions::test());
+        assert_eq!(app.rows()[0].id, "gobin");
+        app.on_next();
+        app.focus_right();
+        app.on_next();
+        assert_eq!(app.updates_scroll(), 1);
+        scan.sources[0].last_scanned = Some(Utc::now());
+        app.replace_scan_partial(scan.clone());
+        assert_eq!(app.selected(), Some(0));
+        assert_eq!(app.dash_source().unwrap().id, SourceId::pacman());
+        assert_eq!(app.updates_scroll(), 1);
+        app.replace_scan(scan);
+        assert_eq!(app.updates_scroll(), 1);
+        assert_eq!(app.rows().len(), 2);
+        app.focus_left();
+        app.on_next();
+        assert_eq!(app.dash_source().unwrap().id, SourceId::flatpak());
+        app.on_prev();
+        app.open_packages();
+        assert_eq!(app.pkg_source(), Some(&SourceId::pacman()));
+        assert!(
+            app.update_plan()
+                .steps
+                .iter()
+                .all(|s| s.source_id != SourceId::gobin())
+        );
+    }
+
+    #[test]
+    fn empty_available_sources_have_neither_a_row_nor_a_command() {
+        let mut scan = scan_with_sources(three_sources());
+        scan.packages.clear();
+        scan.updates.clear();
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
+        app.on_next();
+        app.on_prev();
+        assert!(app.rows().is_empty() && app.dash_source().is_none());
+        assert!(app.update_plan().is_empty());
+        assert_eq!(app.scan().sources.len(), 3);
     }
 
     #[test]

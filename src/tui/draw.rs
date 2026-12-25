@@ -1304,6 +1304,17 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     if app.scan_settled() && app.armed.as_ref() == Some(&plan) {
         return draw_review(frame, area, app, &plan);
     }
+    if app.scan_settled() && app.dash_source().is_none() && !app.exec_hidden() {
+        frame.render_widget(
+            Line::styled(" No package sources to show.", theme.primary),
+            area,
+        );
+        frame.render_widget(
+            keys_line(theme, &[("r", "refresh"), ("?", "keys"), ("q", "quit")]),
+            bottom_line(area),
+        );
+        return None;
+    }
     let [sources, attention, updates, footer] = dash_panes(area, app);
     let scope = if !app.scan_settled() {
         scanned_span(app).content.into_owned()
@@ -1418,7 +1429,7 @@ fn dash_panes(area: Rect, app: &App) -> [Rect; 4] {
     let width = ((u32::from(body.width) * 45 / 100) as u16).clamp(39, 90);
     let [left, right] =
         Layout::horizontal([Constraint::Length(width), Constraint::Min(1)]).areas(body);
-    let rows = (app.scan().sources.len() as u16 + 3).clamp(5, body.height - 5);
+    let rows = (app.scan().visible_sources().count() as u16 + 3).clamp(5, body.height - 5);
     let [top, bottom] =
         Layout::vertical([Constraint::Length(rows), Constraint::Min(5)]).areas(left);
     [top, bottom, right, footer]
@@ -2133,21 +2144,18 @@ fn summary_line(app: &App) -> Line<'static> {
     let updates = app.total_updates();
     let failed = app
         .scan()
-        .sources
-        .iter()
+        .visible_sources()
         .filter(|s| s.scan_error.is_some())
         .count();
     let unchecked: Vec<_> = app
         .scan()
-        .sources
-        .iter()
+        .visible_sources()
         .filter(|s| s.updates_unknown() && s.scan_error.is_none())
         .map(|s| s.id.as_str())
         .collect();
     let cached: Vec<_> = app
         .scan()
-        .sources
-        .iter()
+        .visible_sources()
         .filter(|s| s.counts_floor())
         .map(|s| s.id.as_str())
         .collect();
@@ -2213,9 +2221,11 @@ fn render_table(
     let current = live.map_or_else(
         || app.selected(),
         |d| {
-            d.foreground
-                .and_then(|i| d.lanes.get(i))
-                .and_then(|l| app.scan().sources.iter().position(|s| s.id == l.source_id))
+            d.foreground.and_then(|i| d.lanes.get(i)).and_then(|l| {
+                app.scan()
+                    .visible_sources()
+                    .position(|s| s.id == l.source_id)
+            })
         },
     );
     let theme = &app.theme;
@@ -4855,6 +4865,20 @@ mod tests {
     }
 
     #[test]
+    fn no_rows_has_one_empty_message_and_no_update_hint() {
+        let mut scan = scan_with(vec![]);
+        scan.packages.clear();
+        let app = App::new(scan, Theme::none(), AppOptions::test());
+        let text = render(&app, 80, 24);
+        assert!(
+            text.contains("No package sources to show.")
+                && text.contains("r refresh")
+                && !text.contains("u update"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn source_table_is_visible_and_toggle_updates_scope() {
         let mut app = App::new(
             scan_with(vec![upd("linux", "1", "2", SourceId::pacman())]),
@@ -5119,10 +5143,14 @@ mod tests {
     #[test]
     fn updates_pane_follows_the_selected_source() {
         let mut app = App::new(
-            scan_with(vec![
-                upd("linux", "6.9.1", "6.9.2", SourceId::pacman()),
-                upd("org.x.App", "1.0", "1.1", SourceId::flatpak()),
-            ]),
+            {
+                let mut scan = scan_with(vec![
+                    upd("linux", "6.9.1", "6.9.2", SourceId::pacman()),
+                    upd("org.x.App", "1.0", "1.1", SourceId::flatpak()),
+                ]);
+                scan.packages.push(pkg("foreign", SourceId::aur()));
+                scan
+            },
             Theme::none(),
             AppOptions::test(),
         );
@@ -5223,7 +5251,9 @@ mod tests {
         let ups: Vec<PendingUpdate> = (0..5)
             .map(|i| upd(&format!("pkg{i}"), "1", "2", SourceId::pacman()))
             .collect();
-        let mut app = App::new(scan_with(ups), Theme::none(), AppOptions::test());
+        let mut scan = scan_with(ups);
+        scan.packages.push(pkg("org.app", SourceId::flatpak()));
+        let mut app = App::new(scan, Theme::none(), AppOptions::test());
         // Sources focus: ↓ moves the cursor, scroll stays.
         app.on_next();
         assert_eq!(app.selected(), Some(1));
@@ -5246,6 +5276,7 @@ mod tests {
 
     fn cached_brew_scan(ups: Vec<PendingUpdate>) -> ScanResult {
         let mut s = scan_with(ups);
+        s.packages.push(pkg("bat", SourceId::brew()));
         s.sources.push(Source {
             id: SourceId::brew(),
             kind: SourceKind::Brew,
@@ -5305,7 +5336,10 @@ mod tests {
     fn the_brew_note_survives_a_short_pane() {
         let ups = vec![upd("linux", "1", "2", SourceId::pacman())];
         let mut app = App::new(cached_brew_scan(ups), Theme::none(), AppOptions::test());
-        while app.dash_source().is_some_and(|s| s.id != SourceId::brew()) {
+        for _ in 0..app.rows().len() {
+            if app.dash_source().is_some_and(|s| s.id == SourceId::brew()) {
+                break;
+            }
             app.on_next();
         }
         let text = render(&app, 80, 24);
@@ -5326,7 +5360,10 @@ mod tests {
         // pacman has one, so the pane shows brew's own line, not the total.
         let ups = vec![upd("linux", "1", "2", SourceId::pacman())];
         let mut app = App::new(cached_brew_scan(ups), Theme::none(), AppOptions::test());
-        while app.dash_source().is_some_and(|s| s.id != SourceId::brew()) {
+        for _ in 0..app.rows().len() {
+            if app.dash_source().is_some_and(|s| s.id == SourceId::brew()) {
+                break;
+            }
             app.on_next();
         }
         let text = render(&app, 120, 30);
@@ -5388,7 +5425,11 @@ mod tests {
     #[test]
     fn dashboard_sources_table_carries_the_toggles() {
         let mut app = App::new(
-            scan_with(vec![upd("linux", "6.9.1", "6.9.2", SourceId::pacman())]),
+            {
+                let mut scan = scan_with(vec![upd("linux", "6.9.1", "6.9.2", SourceId::pacman())]);
+                scan.packages.push(pkg("org.app", SourceId::flatpak()));
+                scan
+            },
             Theme::none(),
             AppOptions::test(),
         );
@@ -5475,6 +5516,7 @@ mod tests {
             (SourceId::pipx(), SourceKind::Pipx),
             (SourceId::gobin(), SourceKind::GoBin),
         ] {
+            scan.packages.push(pkg("tool", id.clone()));
             scan.sources.push(Source {
                 id,
                 kind,
@@ -5913,8 +5955,7 @@ mod tests {
         let mut off = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
         assert!(!off.update_plan().is_empty(), "clean sources still run");
         off.toggle_selected();
-        off.on_next();
-        off.toggle_selected();
+        assert!(off.dash_source().is_some());
         let text = render(&off, 96, 24);
         assert!(text.contains("nothing to run"), "{text}");
     }
@@ -7216,6 +7257,8 @@ mod tests {
     fn dashboard_shows_a_helperless_aur_as_inactive() {
         use crate::providers::aur::HelperChoice;
         let mut s = scan_with(Vec::new());
+        s.packages.push(pkg("tool", SourceId::aur()));
+        s.packages.push(pkg("org.app", SourceId::flatpak()));
         s.aur_helper = HelperChoice::None;
         // The fixture already carries the aur row; this test only decides
         // whether it can run.
@@ -7264,6 +7307,8 @@ mod tests {
     fn dashboard_reports_a_stale_pin() {
         use crate::providers::aur::{AurHelper, HelperChoice};
         let mut s = scan_with(Vec::new());
+        s.packages.push(pkg("tool", SourceId::aur()));
+        s.packages.push(pkg("org.app", SourceId::flatpak()));
         s.aur_helper = HelperChoice::FellBack {
             configured: "yay".to_string(),
             to: AurHelper::Paru,
@@ -7294,6 +7339,8 @@ mod tests {
         // and came out clipped mid-word, so the row says what it can in the
         // width it has and the system pane carries the tool's name.
         let mut s = scan_with(Vec::new());
+        s.packages.push(pkg("tool", SourceId::cargo()));
+        s.packages.push(pkg("org.app", SourceId::flatpak()));
         s.sources.push(Source {
             id: SourceId::cargo(),
             kind: crate::model::SourceKind::Cargo,
@@ -7336,6 +7383,8 @@ mod tests {
         // The note used to be the aur helper's alone; any degraded source
         // gets one now (#11).
         let mut s = scan_with(Vec::new());
+        s.packages.push(pkg("tool", SourceId::cargo()));
+        s.packages.push(pkg("org.app", SourceId::flatpak()));
         s.sources.push(Source {
             id: SourceId::cargo(),
             kind: crate::model::SourceKind::Cargo,
@@ -7346,7 +7395,10 @@ mod tests {
         });
         let mut app = App::new(s, Theme::none(), AppOptions::test());
         // Move the cursor onto the cargo row.
-        while app.dash_source().map(|s| s.id.clone()) != Some(SourceId::cargo()) {
+        for _ in 0..app.rows().len() {
+            if app.dash_source().is_some_and(|s| s.id == SourceId::cargo()) {
+                break;
+            }
             app.on_next();
         }
         let text = render(&app, 110, 30);
@@ -7360,6 +7412,8 @@ mod tests {
     fn a_degraded_aur_row_is_marked_without_selecting_it() {
         use crate::providers::aur::{AurHelper, HelperChoice};
         let mut s = scan_with(Vec::new());
+        s.packages.push(pkg("tool", SourceId::aur()));
+        s.packages.push(pkg("org.app", SourceId::flatpak()));
         s.aur_helper = HelperChoice::FellBack {
             configured: "yay".to_string(),
             to: AurHelper::Paru,
@@ -7431,6 +7485,8 @@ mod tests {
     fn the_helper_note_follows_the_cursor_off_the_aur_row() {
         use crate::providers::aur::HelperChoice;
         let mut s = scan_with(Vec::new());
+        s.packages.push(pkg("tool", SourceId::aur()));
+        s.packages.push(pkg("org.app", SourceId::flatpak()));
         s.aur_helper = HelperChoice::None;
         // The fixture already carries the aur row; this test only decides
         // whether it can run.
@@ -7547,10 +7603,11 @@ mod tests {
             file: "/usr/lib/libc.so.6".into(),
         }];
         scan.sources.extend(
-            (0..3)
+            (0..5)
                 .map(|n| {
                     let mut src = scan.sources[0].clone();
                     src.id = SourceId(format!("extra{n}"));
+                    src.last_scanned = None;
                     src
                 })
                 .collect::<Vec<_>>(),

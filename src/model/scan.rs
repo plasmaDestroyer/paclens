@@ -223,6 +223,17 @@ pub struct ScanResult {
 }
 
 impl ScanResult {
+    /// Keep unresolved lanes in view until their inventory and update checks
+    /// land. Availability alone says nothing about an inventory-only source.
+    pub fn visible_sources(&self) -> impl Iterator<Item = &Source> {
+        self.sources.iter().filter(|s| {
+            s.unchecked()
+                || s.scan_error.is_some()
+                || self.packages.iter().any(|p| p.source_id == s.id)
+                || self.updates.iter().any(|u| u.source_id == s.id)
+        })
+    }
+
     pub fn estimate_line(&self, plan: &super::ActionPlan) -> Option<String> {
         let mut unknown = Vec::new();
         let mut known = None;
@@ -487,6 +498,30 @@ mod tests {
             accurate_updates: accurate,
             scan_error: None,
         }
+    }
+
+    #[test]
+    fn visibility_depends_on_inventory_updates_errors_and_unfinished_checks() {
+        let mut scan = ScanResult::empty();
+        scan.sources.push(brew_source(true));
+        assert_eq!(scan.visible_sources().count(), 0);
+        scan.sources[0].available = false;
+        assert_eq!(scan.visible_sources().count(), 0);
+        scan.sources[0].scan_error = Some("failed".into());
+        assert_eq!(scan.visible_sources().count(), 1);
+        scan.sources[0].scan_error = None;
+        scan.sources[0].last_scanned = None;
+        assert_eq!(scan.visible_sources().count(), 0);
+        scan.sources[0].available = true;
+        assert_eq!(scan.visible_sources().count(), 1);
+        scan.sources[0].last_scanned = Some(scan.scanned_at);
+        scan.updates.push(PendingUpdate {
+            source_id: scan.sources[0].id.clone(),
+            package_name: "bat".into(),
+            current_version: "1".into(),
+            available_version: "2".into(),
+        });
+        assert_eq!(scan.visible_sources().count(), 1);
     }
 
     #[test]

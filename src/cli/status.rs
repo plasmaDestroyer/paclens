@@ -116,7 +116,10 @@ pub fn run(
         print!("{}", render_json(&scan, since, &lock)?);
         return Ok(());
     }
-    print!("{}", render_status_since(&scan, since, &lock, tool, styles));
+    print!(
+        "{}",
+        render_status_since(&scan, since, &lock, tool, styles, !filter.only.is_empty())
+    );
     Ok(())
 }
 
@@ -274,7 +277,7 @@ fn check_line(scan: Option<&ScanResult>) -> (String, u8) {
 /// deterministic and unit-testable.
 #[cfg(test)]
 fn render_status(scan: &ScanResult, s: &Styles) -> String {
-    render_status_since(scan, None, &DbLock::Free, None, s)
+    render_status_since(scan, None, &DbLock::Free, None, s, false)
 }
 
 /// [`render_status`], with news filtered to posts newer than `since` — the
@@ -285,21 +288,24 @@ fn render_status_since(
     lock: &DbLock,
     tool: Option<&str>,
     s: &Styles,
+    explicit: bool,
 ) -> String {
+    let sources: Vec<_> = if explicit {
+        scan.sources.iter().collect()
+    } else {
+        scan.visible_sources().collect()
+    };
+    if sources.is_empty() {
+        return "No package sources to show.\n".into();
+    }
     let total = scan.updates.len();
-    let failed = scan
-        .sources
-        .iter()
-        .filter(|s| s.scan_error.is_some())
-        .count();
-    let unchecked: Vec<_> = scan
-        .sources
+    let failed = sources.iter().filter(|s| s.scan_error.is_some()).count();
+    let unchecked: Vec<_> = sources
         .iter()
         .filter(|s| s.updates_unknown() && s.scan_error.is_none())
         .map(|s| s.id.as_str())
         .collect();
-    let cached: Vec<_> = scan
-        .sources
+    let cached: Vec<_> = sources
         .iter()
         .filter(|s| s.counts_floor())
         .map(|s| s.id.as_str())
@@ -346,7 +352,7 @@ fn render_status_since(
     // Naming the sources here instead is how `cargo` came to be scanned,
     // cached, and then invisible: a renderer that enumerates what it knows
     // about cannot show a source added later (#11).
-    for source in &scan.sources {
+    for source in &sources {
         let id = source.id.clone();
         let summary = summarize(scan, |candidate| candidate == &id);
         // Why a source cannot be updated, when that is more specific than
@@ -370,7 +376,7 @@ fn render_status_since(
     out.push('\n');
     // Why a source is degraded, and what fixes it. Shared with the TUI
     // dashboard so the two can never word it differently (P5).
-    for source in &scan.sources {
+    for source in &sources {
         if let Some(note) = scan.source_note(&source.id) {
             out.push_str(&s.dim(&format!("  {note}")));
             out.push('\n');
@@ -606,6 +612,48 @@ mod tests {
             check_ms: Default::default(),
             shadows: Vec::new(),
         }
+    }
+
+    #[test]
+    fn absent_tools_stay_in_json_and_an_explicit_status_request() {
+        let mut scan = scan_with(vec![], vec![], false);
+        scan.sources[1].id = SourceId::pipx();
+        scan.sources[1].kind = SourceKind::Pipx;
+        scan.sources[1].last_scanned = None;
+        assert_eq!(
+            render_status(&scan, &ascii_styles()),
+            "No package sources to show.\n"
+        );
+        assert!(
+            render_json(&scan, None, &DbLock::Free)
+                .unwrap()
+                .contains("pipx")
+        );
+        let filter = SourceFilter {
+            only: vec!["pipx".into()],
+            disable: vec![],
+        };
+        filter.narrow(&mut scan).unwrap();
+        let text = render_status_since(&scan, None, &DbLock::Free, None, &ascii_styles(), true);
+        assert!(
+            text.contains("pipx") && text.contains("not found"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn report_only_npm_stays_when_installed_and_takes_its_note_when_empty() {
+        let mut scan = scan_with(vec![pkg("a", SourceId::pacman())], vec![], true);
+        scan.sources[1].id = SourceId::npm();
+        scan.sources[1].kind = SourceKind::Npm;
+        assert!(!render_status(&scan, &ascii_styles()).contains("npm"));
+        scan.packages.push(pkg("tool", SourceId::npm()));
+        let text = render_status(&scan, &ascii_styles());
+        assert!(
+            text.contains("npm: report-only")
+                && text.lines().any(|l| l.trim_start().starts_with("npm ")),
+            "{text}"
+        );
     }
 
     #[test]
@@ -926,6 +974,7 @@ mod tests {
     #[test]
     fn listed_only_source_does_not_make_zero_mean_up_to_date() {
         let mut scan = scan_with(Vec::new(), Vec::new(), true);
+        scan.packages.push(pkg("tool", SourceId::cargo()));
         scan.sources.push(Source {
             id: SourceId::cargo(),
             kind: SourceKind::Cargo,
@@ -955,6 +1004,7 @@ mod tests {
     fn a_missing_helper_reads_as_inactive_and_the_note_names_the_fix() {
         use crate::providers::aur::HelperChoice;
         let mut scan = scan_with(Vec::new(), Vec::new(), true);
+        scan.packages.push(pkg("tool", SourceId::aur()));
         scan.sources.push(Source {
             id: SourceId::aur(),
             kind: SourceKind::Aur,
@@ -1021,11 +1071,12 @@ mod tests {
     }
 
     #[test]
-    fn every_source_the_scan_found_gets_a_row() {
+    fn inventory_only_sources_with_packages_get_a_row() {
         // The bug this pins: the table named its rows, so `cargo` was
         // scanned, cached, and then invisible. A source added later has to
         // appear without this renderer learning its name.
         let mut scan = scan_with(vec![pkg("a", SourceId::pacman())], Vec::new(), true);
+        scan.packages.push(pkg("tool", SourceId::cargo()));
         scan.sources.push(Source {
             id: SourceId::cargo(),
             kind: crate::model::SourceKind::Cargo,
@@ -1059,7 +1110,8 @@ mod tests {
     #[test]
     fn a_stale_pin_is_reported_even_though_the_source_works() {
         use crate::providers::aur::{AurHelper, HelperChoice};
-        let mut scan = scan_with(Vec::new(), Vec::new(), true);
+        let mut scan = scan_with(vec![pkg("a", SourceId::pacman())], Vec::new(), true);
+        scan.packages.push(pkg("tool", SourceId::aur()));
         scan.sources.push(Source {
             id: SourceId::aur(),
             kind: SourceKind::Aur,
@@ -1081,15 +1133,22 @@ mod tests {
     #[test]
     fn a_held_db_lock_is_named_and_a_free_one_is_silent() {
         use crate::model::Confidence;
-        let scan = scan_with(Vec::new(), Vec::new(), true);
+        let scan = scan_with(vec![pkg("a", SourceId::pacman())], Vec::new(), true);
         let held = DbLock::Held {
             pid: 4242,
             name: "pacman".into(),
             confidence: Confidence::Inferred,
         };
-        let out = render_status_since(&scan, None, &held, Some("sudo"), &ascii_styles());
+        let out = render_status_since(&scan, None, &held, Some("sudo"), &ascii_styles(), false);
         assert!(out.contains("likely held by pacman (pid 4242)"), "{out}");
-        let out = render_status_since(&scan, None, &DbLock::Stale, Some("doas"), &ascii_styles());
+        let out = render_status_since(
+            &scan,
+            None,
+            &DbLock::Stale,
+            Some("doas"),
+            &ascii_styles(),
+            false,
+        );
         assert!(out.contains("doas rm /var/lib/pacman/db.lck"), "{out}");
         let out = render_status(&scan, &ascii_styles());
         assert!(!out.contains("db.lck") && !out.contains("locked"), "{out}");
@@ -1098,7 +1157,7 @@ mod tests {
     #[test]
     fn a_stale_core_mirror_is_reported_with_a_command_that_writes_nothing() {
         use crate::providers::mirror::MirrorCheck;
-        let mut scan = scan_with(Vec::new(), Vec::new(), true);
+        let mut scan = scan_with(vec![pkg("a", SourceId::pacman())], Vec::new(), true);
         let check = |mirror| MirrorCheck {
             server: "https://archlinux.cachyos.org/repo/core/os/x86_64".into(),
             mirror,
@@ -1193,7 +1252,8 @@ mod tests {
     #[test]
     fn a_working_but_degraded_aur_row_is_marked() {
         use crate::providers::aur::{AurHelper, HelperChoice};
-        let mut scan = scan_with(Vec::new(), Vec::new(), true);
+        let mut scan = scan_with(vec![pkg("a", SourceId::pacman())], Vec::new(), true);
+        scan.packages.push(pkg("tool", SourceId::aur()));
         scan.sources.push(Source {
             id: SourceId::aur(),
             kind: SourceKind::Aur,
@@ -1256,6 +1316,7 @@ mod tests {
         ];
         for (choice, available, expect_mark, expect_note) in cases {
             let mut scan = scan_with(Vec::new(), Vec::new(), true);
+            scan.packages.push(pkg("tool", SourceId::aur()));
             scan.sources.push(Source {
                 id: SourceId::aur(),
                 kind: SourceKind::Aur,
@@ -1353,7 +1414,9 @@ mod tests {
 
     #[test]
     fn the_floor_marker_keeps_the_digits_aligned() {
-        let text = render_status(&with_cached_brew(Vec::new()), &plain_styles());
+        let mut scan = with_cached_brew(Vec::new());
+        scan.packages.push(pkg("a", SourceId::pacman()));
+        let text = render_status(&scan, &plain_styles());
         let col = |name: &str| {
             let row = text
                 .lines()
@@ -1369,7 +1432,10 @@ mod tests {
 
     #[test]
     fn a_live_source_row_has_no_floor_marker() {
-        let text = render_status(&scan_with(Vec::new(), Vec::new(), true), &plain_styles());
+        let text = render_status(
+            &scan_with(vec![pkg("a", SourceId::pacman())], Vec::new(), true),
+            &plain_styles(),
+        );
         assert!(!text.contains('+'), "{text}");
         assert!(text.starts_with("up to date"), "{text}");
     }

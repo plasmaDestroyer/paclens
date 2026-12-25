@@ -140,7 +140,10 @@ fn status_no_color_is_plain_and_succeeds() {
     let out = run(&home, &["status", "--no-color"]);
     assert!(out.status.success(), "status should exit 0");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("SOURCE"), "stdout was: {stdout}");
+    assert!(
+        stdout.contains("SOURCE") || stdout.trim() == "No package sources to show.",
+        "stdout was: {stdout}"
+    );
     assert!(
         !stdout.contains('\u{1b}'),
         "no-color output must not contain ANSI escapes: {stdout:?}"
@@ -381,7 +384,10 @@ fn run_faked_color(
     std::fs::create_dir_all(&bin).expect("fake bin dir");
     for (name, body) in [
         ("pacman", pacman_body),
-        ("flatpak", ""),
+        (
+            "flatpak",
+            "[ \"$2\" = --app ] && printf 'org.demo.App\\tDemo\\t1\\tflathub\\tuser\\n'\n",
+        ),
         ("sudo", ""),
         ("checkupdates", "echo 'foo 1-1 -> 2-1'\n"),
     ] {
@@ -1190,7 +1196,8 @@ esac"#,
         ),
         (
             "pacman",
-            r#"[ "$1" = -Syu ] || exit 0
+            r#"[ "$1" = -Qi ] && printf 'Name : demo\nVersion : 1\n'
+[ "$1" = -Syu ] || exit 0
 echo ':: Starting full system upgrade...'
 echo 'Package (1)  Old Version  New Version'
 echo 'extra/demo 1 2 0 MiB'
@@ -1311,7 +1318,7 @@ fn a_failed_run_becomes_a_prompt_in_the_dashboard_and_the_shell() -> anyhow::Res
         ("sudo", "[ \"$1\" = -v ] && exit 0\n\"$@\""),
         (
             "pacman",
-            "[ \"$1\" = -Syu ] || exit 0\necho 'error: failed to prepare transaction (could not satisfy dependencies)'\necho ':: installing a (2-1) breaks dependency b'\nexit 1",
+            "[ \"$1\" = -Qi ] && printf 'Name : a\\nVersion : 1\\n'\n[ \"$1\" = -Syu ] || exit 0\necho 'error: failed to prepare transaction (could not satisfy dependencies)'\necho ':: installing a (2-1) breaks dependency b'\nexit 1",
         ),
     ] {
         let path = bin.join(name);

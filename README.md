@@ -32,7 +32,8 @@ needs it, and only one at a time.
 ## Features
 
 - **One dashboard** — browse sources with ↑/↓. The right pane previews
-  the selected source’s updates. Attention shows findings and auto settings.
+  the selected source’s updates. Empty sources disappear once checked unless
+  they failed. Attention shows findings and auto settings.
   Press `u` to review the commands. While updating, the same table shows step
   status alongside pacman phases, transfers and parallel activity.
 - **Accurate update detection** — `checkupdates` (pacman-contrib) so counts

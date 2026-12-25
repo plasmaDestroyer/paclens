@@ -914,7 +914,7 @@ error: pacman scan failed
 
 | Error | Recovery |
 |---|---|
-| provider binary not found | skip source, show "not available" |
+| provider binary not found | hide empty rows unless explicitly requested, retain inventories and errors |
 | provider exits non-zero | show error inline, continue with others |
 | pacman db locked | name the holder, or say likely stale; start no plan that takes the lock |
 | cache write fails | log error, use in-memory data for session |
@@ -2944,6 +2944,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | result must parse to the old file plus those values, or nothing
            | is written. Full auto keeps its warning, and `u` still shows
            | the commands before a second `u` runs them.
+
+2026-12-25 | Show a source while checking or when it has something to report
+           | Dashboard, live steps and plain status share one scan predicate:
+           | packages, updates, a scan error or an unchecked source. Keep
+           | selection and scroll by ID. Hidden sources contribute no plan
+           | steps or notes. Explicit status requests still report absence.
+           | Keep the cache, JSON and scan-free CLI update complete.
 
 2026-12-25 | Sources stay in place through the update (user choice B)
            | One dashboard replaces the quadrants and looks (#39). Accept
