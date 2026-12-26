@@ -98,7 +98,6 @@ impl DepGraph {
 
     /// Only tests assert membership directly today; the TUI/CLI go through
     /// `why()`. Kept because the overlap detector needs it.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn contains(&self, name: &str) -> bool {
         self.index.contains_key(name)
     }

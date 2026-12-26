@@ -1,18 +1,20 @@
 #![deny(clippy::unwrap_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
-mod analyzer;
+pub mod analyzer;
 pub mod cli;
 pub mod config;
-mod executor;
-mod format;
+pub mod executor;
+pub mod format;
 mod fuzzy;
 mod glyphs;
 mod logging;
-mod model;
-mod planner;
+pub mod model;
+pub mod planner;
 mod providers;
-mod scanner;
+pub use providers::SystemCommandRunner;
+pub use providers::aur::{AurHelper, HelperChoice};
+pub mod scanner;
 pub mod skin;
 mod tui;
 pub mod update_view;

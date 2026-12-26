@@ -3073,6 +3073,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | What needs sudo runs first; then `sudo -k`, before cargo, uv,
            | pipx, npm or a user Flatpak: nobody has vetted a new package's
            | build script. Enter takes row 1 only when it is the name typed.
+
+2026-12-27 | The desktop app has its own repository (user decision, #83)
+           | paclens stays one plain cargo package with nothing graphical in
+           | it. `paclens-gui` depends on it for the scan, the analysis and
+           | the plans, so both show the same thing. For that `lib.rs` makes
+           | those modules public. It is no API promise: they change when
+           | paclens needs it, and the app follows.
 ```
 
 ---
