@@ -50,7 +50,11 @@ enum ScanEvent {
 }
 
 /// A scan running on a worker thread; results arrive on the channel.
-struct ScanJob(mpsc::Receiver<ScanEvent>);
+struct ScanJob {
+    events: mpsc::Receiver<ScanEvent>,
+    /// Something ran since it started: what it finds is old, scan again.
+    again: bool,
+}
 
 fn spawn_scan(config: Config) -> ScanJob {
     let (tx, rx) = mpsc::channel();
@@ -64,7 +68,22 @@ fn spawn_scan(config: Config) -> ScanJob {
         });
         let _ = tx.send(ScanEvent::Done(Box::new(result)));
     });
-    ScanJob(rx)
+    ScanJob {
+        events: rx,
+        again: false,
+    }
+}
+
+/// Scan what a run left behind: now, or after the scan that is going. Two at
+/// once could store the older one last.
+fn rescan(app: &mut App, job: &mut Option<ScanJob>, config: &Config) {
+    match job {
+        Some(job) => job.again = true,
+        None => {
+            app.set_scanning(true);
+            *job = Some(spawn_scan(config.clone()));
+        }
+    }
 }
 
 /// Open the TUI, run the event loop, and restore the terminal on exit.
@@ -269,6 +288,10 @@ fn run_loop(
         {
             picker.handle(input::ThemeKey::Cancel, &mut app.theme, None);
         }
+        // Before the draw: a key only ever acts on results that were shown.
+        if let Some(view) = &mut app.search {
+            view.land();
+        }
         let drawn_mode = app.input_mode();
         let mut displayed = None;
         let area = terminal
@@ -284,18 +307,24 @@ fn run_loop(
         // Land what the background scan has sent since the last frame, so
         // the counts on screen never trail the scan.
         while let Some(active) = &job {
-            match active.0.try_recv() {
+            let again = active.again;
+            let mut over = true;
+            match active.events.try_recv() {
                 Ok(ScanEvent::Progress(scanner::Progress::Partial(scan))) => {
-                    app.replace_scan_partial(*scan)
+                    app.replace_scan_partial(*scan);
+                    over = false;
                 }
                 Ok(ScanEvent::Progress(scanner::Progress::Phase(id, phase))) => {
-                    app.set_phase(id, phase)
+                    app.set_phase(id, phase);
+                    over = false;
                 }
                 Ok(ScanEvent::Done(result)) => {
                     match *result {
                         Ok(scan) => {
                             app.replace_scan(scan); // clears the scanning flag
-                            app.review_after_scan();
+                            if !again {
+                                app.review_after_scan();
+                            }
                             // After a run, too: a cancelled pacman can leave
                             // the lock behind (#5).
                             app.set_db_lock(scanner::probe_db_lock());
@@ -308,19 +337,70 @@ fn run_loop(
                             app.set_flash(format!("scan failed: {err:#}"));
                         }
                     }
-                    job = None;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     app.fail_scan();
                     app.set_flash("scan worker vanished — press r to retry");
-                    job = None;
+                }
+            }
+            if over {
+                job = None;
+                if again {
+                    rescan(app, &mut job, config);
                 }
             }
         }
 
-        if let Some(view) = &mut app.search {
-            view.land();
+        // The commands of an install were made: show them, or run them if
+        // they are still the ones on screen.
+        if let Some((made, run)) = app.search.as_mut().and_then(|v| v.checked()) {
+            app.armed = None;
+            let tool = app.privilege_tool();
+            app.set_db_lock(scanner::probe_db_lock());
+            match made {
+                // Another screen came over it: ask again there.
+                _ if app.input_mode() != InputMode::Search => {}
+                Err(why) => app.set_flash(format!("{why:#}")),
+                Ok(made) if made.plan.requires_sudo() && tool.is_none() => {
+                    app.set_flash("no privilege tool found (sudo/doas/pkexec)")
+                }
+                Ok(made) if app.db_lock().blocks(&made.plan) => {
+                    if let Some(why) = app.db_lock().explain(tool) {
+                        app.set_flash(why);
+                    }
+                }
+                Ok(made)
+                    if run
+                        && displayed.as_ref() == Some(&made.plan)
+                        && terminal.size().ok() == Some(area.as_size()) =>
+                {
+                    let (rows, cols) = draw::exec_pty_size(area.width, area.height);
+                    before = made.upgrade.then(scanner::Before::now);
+                    app.start_update(rows, cols, &made.plan, app::ExecKind::Install);
+                    let update = crate::config::schema::Update {
+                        // What needs no sudo gets a session of its own, where
+                        // the password is not remembered.
+                        parallel: true,
+                        ..app.opts.update.for_removal()
+                    };
+                    exec_session = Some(exec::start(
+                        made.plan,
+                        tool.map(String::from),
+                        (rows, cols),
+                        None,
+                        update,
+                    ));
+                }
+                Ok(made) => {
+                    app.review_key = "i";
+                    app.armed = Some(made.plan);
+                    if let Some(view) = &mut app.search {
+                        view.pending = made.pending;
+                    }
+                }
+            }
+            continue;
         }
 
         // Land streamed execution output, if a session is running.
@@ -476,6 +556,7 @@ fn run_loop(
         // A key press dismisses any flash; handlers set fresh ones below.
         app.clear_flash();
         let armed = app.armed.take();
+        let checking = app.search.as_mut().and_then(|v| v.check.take());
         let backup = copy_dir.take();
         let key_shown = std::mem::replace(&mut app.review_key, "u");
         let reviewed = |key: &str, plan: &crate::model::ActionPlan| {
@@ -616,7 +697,9 @@ fn run_loop(
                 }
             }
             // The commands were on screen: back to the results.
-            Action::Back if app.screen() == app::Screen::Search && armed.is_some() => {}
+            Action::Back
+                if app.screen() == app::Screen::Search
+                    && (armed.is_some() || checking.is_some()) => {}
             Action::Back => match app.screen() {
                 app::Screen::Search => app.close_search(),
                 app::Screen::Dashboard => app.focus_sources(),
@@ -676,55 +759,29 @@ fn run_loop(
             // The first press shows the commands, the second runs them. They
             // are made anew each time: only what was shown whole runs.
             Action::Install => {
-                let Some(view) = &app.search else { continue };
-                let picks = view.picks();
-                let tool = app.privilege_tool();
-                let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
-                let made = match picks.is_empty() {
-                    true => Err(anyhow::anyhow!("nothing here to install")),
-                    false => crate::cli::install::prepare(
-                        &runner,
-                        &view.scan,
-                        &picks,
-                        false,
-                        &app.opts.update,
-                        tool,
-                    ),
+                let run = armed.as_ref().is_some_and(|plan| reviewed("i", plan));
+                let update = app.opts.update.clone();
+                let tool = app.privilege_tool().map(String::from);
+                let timeout = config.scan.provider_timeout_secs;
+                let Some(view) = &mut app.search else {
+                    continue;
                 };
-                let made = match made {
-                    Ok(made) => made,
-                    Err(why) => {
-                        app.set_flash(format!("{why:#}"));
-                        continue;
+                let started = match checking {
+                    // Pressed again while it looks: once is enough.
+                    Some(check) => {
+                        view.check = Some(check);
+                        true
+                    }
+                    None => {
+                        let runner = move || SystemCommandRunner::new(timeout);
+                        view.prepare(runner, update, tool, run)
                     }
                 };
-                app.set_db_lock(scanner::probe_db_lock());
-                if made.plan.requires_sudo() && tool.is_none() {
-                    app.set_flash("no privilege tool found (sudo/doas/pkexec)");
-                } else if let Some(why) = app
-                    .db_lock()
-                    .blocks(&made.plan)
-                    .then(|| app.db_lock().explain(tool))
-                    .flatten()
-                {
-                    app.set_flash(why);
-                } else if !reviewed("i", &made.plan) {
-                    app.review_key = "i";
-                    app.armed = Some(made.plan);
-                    if let Some(view) = &mut app.search {
-                        view.pending = made.pending;
-                    }
+                if started {
+                    app.armed = armed;
+                    app.review_key = key_shown;
                 } else {
-                    let (rows, cols) = draw::exec_pty_size(area.width, area.height);
-                    before = made.upgrade.then(scanner::Before::now);
-                    app.start_update(rows, cols, &made.plan, app::ExecKind::Install);
-                    exec_session = Some(exec::start(
-                        made.plan,
-                        tool.map(String::from),
-                        (rows, cols),
-                        None,
-                        app.opts.update.for_removal(),
-                    ));
+                    app.set_flash("nothing here to install");
                 }
             }
             Action::StartFilter => app.start_filter(),
@@ -1097,10 +1154,7 @@ fn finish_exec(app: &mut App, job: &mut Option<ScanJob>, config: &Config) {
     let Some(report) = app.take_exec_report() else {
         return;
     };
-    if job.is_none() {
-        app.set_scanning(true);
-        *job = Some(spawn_scan(config.clone()));
-    }
+    rescan(app, job, config);
     match app.exec_kind() {
         app::ExecKind::Update => {
             let update = app.opts.update.clone();

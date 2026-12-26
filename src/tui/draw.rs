@@ -1826,7 +1826,8 @@ pub(super) fn command_lines(
             ("user  ", app.theme.dim)
         };
         let mut command = display_command(&effective_command(step, tool));
-        if key == "u" && app.parallel() && crate::executor::runs_in_background(step, tool) {
+        let parallel = key == "i" || key == "u" && app.parallel();
+        if parallel && crate::executor::runs_in_background(step, tool) {
             command.push_str(" &");
         }
         push(prefix, style, &command);

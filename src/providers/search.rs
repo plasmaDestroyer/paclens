@@ -423,6 +423,31 @@ fn fetch(runner: &dyn CommandRunner, url: &str) -> Result<Option<String>, String
     }
 }
 
+/// Would these still come from where they were found? The settings of uv,
+/// pipx and npm can change between a search and the install. The first
+/// source that cannot say yes is the error.
+pub fn same_origin(runner: &dyn CommandRunner, picks: &[Hit]) -> Result<(), SourceId> {
+    for (id, kind) in [
+        (SourceId::uv(), SourceKind::Uv),
+        (SourceId::pipx(), SourceKind::Pipx),
+    ] {
+        if picks.iter().any(|h| h.source == id) && super::pypi_index::is_own(&kind) {
+            return Err(id);
+        }
+    }
+    let mut scoped = picks.to_vec();
+    scoped.retain(|h| h.source == SourceId::npm() && h.name.starts_with('@'));
+    let before = scoped.len();
+    if before > 0 {
+        let args = ["config", "ls", "--location=global", "--json"];
+        let config = checked(runner, "npm", &args, 0).map_err(|_| SourceId::npm())?;
+        drop_other_registries(&mut scoped, &config.stdout).map_err(|_| SourceId::npm())?;
+    }
+    (scoped.len() == before)
+        .then_some(())
+        .ok_or(SourceId::npm())
+}
+
 /// npm can take a scope (`@name/…`) from another registry than the one it
 /// searches: what was found is then not what it would install.
 fn drop_other_registries(hits: &mut Vec<Hit>, config: &str) -> Result<(), String> {
@@ -941,6 +966,13 @@ mod tests {
         let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, ["fd", "@b/fd"]);
         assert!(drop_other_registries(&mut hits, "?").is_err());
+
+        let moved = [hit(&SourceId::npm(), "@a/x", "1", "", "npm")];
+        let asked = "npm config ls --location=global --json";
+        let npm = |config: &str| MockRunner::new().with(asked, config, 0);
+        assert_eq!(same_origin(&npm(config), &moved), Err(SourceId::npm()));
+        assert_eq!(same_origin(&npm("{}"), &moved), Ok(()));
+        assert!(same_origin(&MockRunner::new(), &moved).is_err(), "unknown");
     }
 
     #[test]

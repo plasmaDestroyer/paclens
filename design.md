@@ -3108,7 +3108,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | package under them. Marks hold across sources and searches; `i`
            | shows the commands, a second `i` runs exactly those, and that is
            | the yes for tools that do not ask. A source that fails keeps its
-           | marks. Same search, plan and run as the CLI.
+           | marks. Same search, plan and run as the CLI. What needs no sudo
+           | always runs beside pacman, in a session of its own without the
+           | password. Before each `i` paclens asks again whether updates are
+           | pending and whether uv, pipx and npm still install from where
+           | the package was found.
 
 2026-12-27 | The desktop app has its own repository (user decision, #83)
            | paclens stays one plain cargo package with nothing graphical in

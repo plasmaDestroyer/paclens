@@ -17,7 +17,7 @@ use super::draw::{
 };
 use super::input::Action;
 use super::theme::Theme;
-use crate::cli::install::{behind, from, look};
+use crate::cli::install::{Prepared, behind, from, look, prepare};
 use crate::executor::{ExecutionReport, StepStatus};
 use crate::model::{ActionPlan, ScanResult, SourceId};
 use crate::providers::CommandRunner;
@@ -50,6 +50,16 @@ pub struct SearchView {
     source: usize,
     cursor: usize,
     marks: Vec<Hit>,
+    /// The commands being made for `i`.
+    pub check: Option<Check>,
+}
+
+/// Making the commands asks pacman, which can take a while.
+pub struct Check {
+    /// Or the source whose packages would come from somewhere else now.
+    made: mpsc::Receiver<Result<anyhow::Result<Prepared>, SourceId>>,
+    /// The commands were on screen when `i` was pressed.
+    run: bool,
 }
 
 impl SearchView {
@@ -67,7 +77,54 @@ impl SearchView {
             source: 0,
             cursor: 0,
             marks: Vec::new(),
+            check: None,
         }
+    }
+
+    /// Make the commands for what is picked; false when nothing is.
+    pub fn prepare<R: CommandRunner>(
+        &mut self,
+        runner: impl FnOnce() -> R + Send + 'static,
+        update: crate::config::schema::Update,
+        tool: Option<String>,
+        run: bool,
+    ) -> bool {
+        let (picks, scan) = (self.picks(), self.scan.clone());
+        if picks.is_empty() {
+            return false;
+        }
+        let (tx, made) = mpsc::channel();
+        std::thread::spawn(move || {
+            let runner = runner();
+            // A mark can be older than the settings of its tool.
+            let made = search::same_origin(&runner, &picks)
+                .map(|()| prepare(&runner, &scan, &picks, false, &update, tool.as_deref()));
+            let _ = tx.send(made);
+        });
+        self.check = Some(Check { made, run });
+        true
+    }
+
+    /// The commands once they are made, and whether they may run at once.
+    pub fn checked(&mut self) -> Option<(anyhow::Result<Prepared>, bool)> {
+        let check = self.check.as_ref()?;
+        let made = match check.made.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("the check stopped, try again"))
+            }
+            Ok(Ok(made)) => made,
+            Ok(Err(id)) => {
+                // Its rows may be gone, so nobody could unmark them.
+                self.marks.retain(|m| m.source != id);
+                Err(anyhow::anyhow!(
+                    "{id} may install from somewhere else now: unmarked, search again"
+                ))
+            }
+        };
+        let run = check.run;
+        self.check = None;
+        Some((made, run))
     }
 
     pub fn start_typing(&mut self) {
@@ -136,7 +193,15 @@ impl SearchView {
                 self.facts = answer.facts;
                 (self.source, self.cursor) = (0, 0);
                 match answer.found {
-                    Ok(found) => self.found = found,
+                    Ok(found) => {
+                        // Installed since it was marked: done.
+                        let here = |m: &Hit| {
+                            let same = |h: &&Hit| h.id() == m.id();
+                            found.hits.iter().find(same).is_some_and(|h| h.installed)
+                        };
+                        self.marks.retain(|m| !here(m));
+                        self.found = found;
+                    }
                     Err(why) => {
                         self.found = Found::default();
                         self.error = Some(why);
@@ -202,6 +267,9 @@ impl SearchView {
 
     /// Mark or unmark the package under the cursor; why not, if not.
     pub fn mark(&mut self) -> Option<String> {
+        if self.job.is_some() {
+            return None;
+        }
         let hit = self.current()?.clone();
         if hit.installed {
             return Some(format!("{} is already installed", hit.name));
@@ -315,6 +383,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, view: &SearchView) -> Opti
     };
     let keys = match app.flash() {
         Some(flash) => Line::styled(g.prose(flash.to_string()), t.accent),
+        None if view.check.is_some() => {
+            let mut line = keys_line(t, &[("esc", "back")]);
+            line.push_span(Span::styled(
+                format!("  {} checking for updates", app.spinner()),
+                t.accent,
+            ));
+            line
+        }
         None => keys_line(t, &keys),
     };
     frame.render_widget(keys, bottom_line(footer));
@@ -836,6 +912,94 @@ mod tests {
         assert_eq!(names, ["helix", "helix-git"]);
         view.mark();
         assert_eq!(view.picks().len(), 1, "the second press takes it back");
+    }
+
+    #[test]
+    fn nothing_is_marked_while_the_rows_are_hidden() {
+        let mut app = app(three());
+        let view = app.search.as_mut().unwrap();
+        let (_tx, rx) = mpsc::channel();
+        view.job = Some(rx);
+        assert_eq!(view.mark(), None);
+        assert!(view.marks.is_empty());
+    }
+
+    #[test]
+    fn a_marked_package_installed_elsewhere_loses_its_mark() {
+        let mut app = app(three());
+        let view = app.search.as_mut().unwrap();
+        view.mark();
+        view.move_by(1);
+        view.mark();
+        let mut hits = three();
+        hits[0].installed = true;
+        answer(view, found(hits));
+        let names: Vec<_> = view.picks().into_iter().map(|h| h.name).collect();
+        assert_eq!(names, ["helix-git"]);
+    }
+
+    fn wait(view: &mut SearchView) -> (anyhow::Result<Prepared>, bool) {
+        for _ in 0..500 {
+            if let Some(made) = view.checked() {
+                return made;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never made");
+    }
+
+    #[test]
+    fn the_commands_are_made_beside_the_screen_and_run_only_when_seen() {
+        let mut app = app(three());
+        let update = app.opts.update.clone();
+        let view = app.search.as_mut().unwrap();
+        let pacman = || MockRunner::new().with("pacman -Qu", "", 1);
+        for run in [false, true] {
+            assert!(view.prepare(pacman, update.clone(), None, run));
+            let (made, seen) = wait(view);
+            assert_eq!((made.unwrap().plan.steps.len(), seen), (1, run));
+            assert!(view.check.is_none());
+        }
+        view.move_by(2);
+        assert!(!view.prepare(pacman, update, None, false), "installed");
+    }
+
+    #[test]
+    fn a_source_that_moved_loses_its_marks_and_makes_no_commands() {
+        let mut app = app(vec![
+            hit(SourceId::npm(), "@a/x"),
+            hit(SourceId::pacman(), "b"),
+        ]);
+        let update = app.opts.update.clone();
+        let view = app.search.as_mut().unwrap();
+        view.mark();
+        view.move_by(1);
+        view.mark();
+        // npm does not answer: nobody knows where it would come from.
+        assert!(view.prepare(MockRunner::new, update, None, true));
+        let why = wait(view).0.err().unwrap().to_string();
+        assert!(why.contains("npm may install from somewhere else"), "{why}");
+        assert_eq!(view.marks.len(), 1);
+        assert_eq!(view.marks[0].name, "b");
+    }
+
+    /// Lanes are sessions of their own: the password is not found there.
+    #[test]
+    fn what_needs_no_sudo_never_shares_the_terminal_of_an_install() {
+        let mut picks = three();
+        picks.truncate(1);
+        picks.extend(["uv", "pipx", "cargo"].map(|id| hit(SourceId(id.into()), "x")));
+        let context = crate::planner::InstallContext {
+            helper: None,
+            npm_prefix: None,
+            upgrade: false,
+        };
+        let plan = crate::planner::plan_install(&picks, &context).unwrap();
+        let lanes = crate::executor::background_lanes(&plan, Some("sudo"));
+        for (i, step) in plan.steps.iter().enumerate() {
+            let alone = lanes.iter().flatten().any(|l| *l == i);
+            assert_eq!(alone, !crate::executor::sudo::needed_by(step), "{step:?}");
+        }
     }
 
     #[test]
