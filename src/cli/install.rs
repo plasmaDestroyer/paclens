@@ -475,9 +475,13 @@ fn rows(hits: &[Hit], numbered: bool, width: usize, s: &Styles) -> Vec<String> {
         let same = |o: &&Hit| o.source == h.source && o.name == h.name;
         hits.iter().filter(same).count() > 1
     };
-    // A remote can have any name: at most a third of the line.
-    let from = |h: &Hit| match h.place().filter(|_| twin(h)) {
-        Some(place) => cut(&format!("{} {place}", h.source), width / 3),
+    let place = |h: &Hit| h.place().filter(|_| twin(h));
+    // A remote can have any name. A long one gets its own line: cut, two of
+    // them could read the same.
+    let long =
+        |h: &Hit| place(h).filter(|p| h.source.to_string().width() + 1 + p.width() > width / 3);
+    let from = |h: &Hit| match place(h).filter(|_| long(h).is_none()) {
+        Some(place) => format!("{} {place}", h.source),
         None => h.source.to_string(),
     };
     let source_w = hits.iter().map(|h| from(h).width()).max().unwrap_or(0);
@@ -524,7 +528,8 @@ fn rows(hits: &[Hit], numbered: bool, width: usize, s: &Styles) -> Vec<String> {
                 line.push_str("  ");
                 line.push_str(&s.dim(&cut(&h.description, room)));
             }
-            line.trim_end().to_string()
+            let below = long(h).map(|p| format!("\n{:number_w$}  from {p}", ""));
+            line.trim_end().to_string() + &below.unwrap_or_default()
         })
         .collect()
 }
@@ -620,6 +625,15 @@ mod tests {
                 assert!(line.contains(repo), "{line}");
             }
         }
+        // Remotes that only differ at the end can still be told apart.
+        let remotes = ["east", "west"].map(|end| Hit {
+            scope: Some(crate::model::FlatpakScope::User),
+            repo: format!("shared-prefix-remote-{end}"),
+            ..hit(SourceId::flatpak(), "a.b.C")
+        });
+        let lines = rows(&remotes, true, 80, &s);
+        assert!(lines[0].ends_with("\n      from user/shared-prefix-remote-east"));
+        assert!(lines[1].ends_with("remote-west"), "{lines:?}");
         // A pipe gets the whole description.
         let piped = rows(&hits, false, usize::MAX, &s);
         assert!(piped[0].ends_with("more of that"), "{piped:?}");

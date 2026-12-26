@@ -501,7 +501,7 @@ fn numbered(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
 }
 
 /// Zero-based picks from an answer over `count` numbered rows; `0` is the
-/// first `all`.
+/// first `all`, and a range ends there too.
 fn picks(answer: &str, count: usize, all: usize) -> Result<Vec<usize>, String> {
     let answer = answer.trim();
     if answer == "0" {
@@ -511,6 +511,9 @@ fn picks(answer: &str, count: usize, all: usize) -> Result<Vec<usize>, String> {
     for word in answer.split([' ', ',']).filter(|w| !w.is_empty()) {
         let (from, to) = word.split_once('-').unwrap_or((word, word));
         match (from.parse::<usize>(), to.parse::<usize>()) {
+            (Ok(from), Ok(to)) if from < to && all < to && to <= count => {
+                return Err(format!("{word}: {to} only goes by its own number"));
+            }
             (Ok(from), Ok(to)) if 1 <= from && from <= to && to <= count => {
                 out.extend(from - 1..to);
             }
@@ -535,6 +538,8 @@ mod tests {
         // The third row is `checkservices`: only its own number takes it.
         assert_eq!(picks("0", 3, 2), Ok(vec![0, 1]));
         assert_eq!(picks("3", 3, 2), Ok(vec![2]));
+        assert_eq!(picks("1-2 3", 3, 2), Ok(vec![0, 1, 2]));
+        assert!(picks("1-3", 3, 2).is_err());
         for bad in [
             "0 1",
             "0-2",

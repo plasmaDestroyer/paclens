@@ -67,7 +67,11 @@ fn in_toml(text: &str) -> bool {
 fn in_ini(text: &str) -> bool {
     text.lines()
         .filter_map(|line| line.split_once(['=', ':']))
-        .any(|(key, _)| KEYS.contains(&key.trim()))
+        .any(|(key, _)| {
+            // pip takes `--Index_URL` for `index-url`.
+            let key = key.trim().to_lowercase().replace('_', "-");
+            KEYS.contains(&key.strip_prefix("--").unwrap_or(&key))
+        })
 }
 
 #[cfg(test)]
@@ -107,6 +111,9 @@ mod tests {
 
         let pip = [("/h/.pip/pip.conf", "[global]\nindex-url = https://a")];
         assert!(own(Pipx, &[], &pip) && !own(Uv, &[], &pip));
+        for key in ["index_url", "Index-URL", "--index-url"] {
+            assert!(in_ini(&format!("[global]\n{key} = https://a")), "{key}");
+        }
         assert!(!own(
             Pipx,
             &[],
