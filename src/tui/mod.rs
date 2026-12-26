@@ -417,9 +417,15 @@ fn run_loop(
             app.tick();
             continue;
         }
+        // Resized since the last draw: show it before a key counts.
+        if terminal.size().is_ok_and(|now| now != area.as_size()) {
+            continue;
+        }
         let mode = app.input_mode();
         let action = match read_action(mode, app.exec_is_done(), app.hold_console())? {
             None => continue,
+            // Nothing on screen to scroll, a pager's page included.
+            Some(Action::Wheel(..)) if draw::too_small(area) => continue,
             // Scrolling is not a key press: what a key showed stays.
             Some(Action::Wheel(delta, x, y)) => {
                 match mode {

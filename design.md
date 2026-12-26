@@ -3039,10 +3039,11 @@ YYYY-MM-DD | no --noconfirm for pacman
            | Full auto answers only a program that is running, in front of
            | the terminal, and has no other reader beside it; a line you
            | typed at is yours. ^C in pacman's view ends the whole run, as
-           | everywhere else. Automatic restarts need a transaction finished
-           | by this run, not by an earlier one. The timer writes down the
+           | everywhere else. Automatic restarts need a finished transaction
+           | in what pacman logged since this run began. The timer writes down the
            | sources it showed: one installed later needs its own yes.
-           | `--config` goes along to every paclens that paclens starts.
+           | `--config` goes along to every paclens that paclens starts; a
+           | path that is not UTF-8 is refused, as in the commands shown.
 ```
 
 ---

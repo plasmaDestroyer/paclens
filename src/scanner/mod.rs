@@ -370,6 +370,18 @@ pub fn pacman_log() -> String {
     read_tail(Path::new(PACMAN_LOG), TAIL_BYTES).unwrap_or_default()
 }
 
+pub fn pacman_log_len() -> u64 {
+    std::fs::metadata(crate::cli::history::PACMAN_LOG).map_or(0, |m| m.len())
+}
+
+/// What pacman logged after the first `from` bytes; nothing if the log is
+/// shorter by now.
+pub fn pacman_log_after(from: u64) -> String {
+    use crate::cli::history::{PACMAN_LOG, read_tail};
+    let new = pacman_log_len().saturating_sub(from);
+    read_tail(Path::new(PACMAN_LOG), new).unwrap_or_default()
+}
+
 /// What a run is compared with once it is over: did it change packages, and
 /// is a reboot due that was not before?
 #[derive(PartialEq, Eq)]

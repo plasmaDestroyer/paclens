@@ -2665,6 +2665,8 @@ impl App {
         self.cleanup_why = false;
         self.flash = Some(if report.failed() > 0 {
             format!("{what} did not finish (L for the log)")
+        } else if report.skipped() > 0 && report.executed() > 0 {
+            format!("{what} did not finish")
         } else if report.skipped() > 0 {
             format!("{what} did not run")
         } else {
@@ -4399,6 +4401,12 @@ mod tests {
         };
         app.finish_one(&report);
         assert_eq!(app.flash(), Some("removal did not run"));
+        // Stopped between two commands: the first one did its part.
+        let mut done = report.steps[0].clone();
+        done.status = crate::executor::StepStatus::Succeeded;
+        report.steps.insert(0, done);
+        app.finish_one(&report);
+        assert_eq!(app.flash(), Some("removal did not finish"));
     }
 
     #[test]

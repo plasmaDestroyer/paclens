@@ -1059,6 +1059,7 @@ esac"#,
 
 /// Run the TUI on a pty with only `home/bin` on PATH. Each step waits for its
 /// text on the screen, then types its keys. Gives back everything printed.
+/// Keys after `small:` come while the window is too small to show anything.
 fn drive_tui(
     home: &std::path::Path,
     steps: &[(&str, &str)],
@@ -1117,7 +1118,21 @@ fn drive(
             screen.process(&bytes);
             raw.extend(bytes);
         }
-        writer.write_all(key.as_bytes())?;
+        let Some(hidden) = key.strip_prefix("small:") else {
+            writer.write_all(key.as_bytes())?;
+            continue;
+        };
+        let size = |rows, cols| portable_pty::PtySize {
+            rows,
+            cols,
+            ..Default::default()
+        };
+        pair.master.resize(size(8, 38))?;
+        writer.write_all(hidden.as_bytes())?;
+        std::thread::sleep(Duration::from_millis(400));
+        writer.write_all(hidden.as_bytes())?;
+        std::thread::sleep(Duration::from_millis(400));
+        pair.master.resize(size(30, 110))?;
     }
     Ok((raw, child.wait()?))
 }
@@ -1169,6 +1184,45 @@ esac
         .expect("title pop before quit");
     assert!(during.contains("\x1b]2;paclens · pipx"));
     assert!(status.success());
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// A question nobody can see takes no answer: not in the moment before the
+/// small window is drawn, not after it.
+#[test]
+fn a_window_too_small_for_the_question_answers_nothing() -> anyhow::Result<()> {
+    let home = sandbox("small-window");
+    stubs(
+        &home,
+        &[(
+            "pipx",
+            r#"case "$1" in
+list) printf '{"venvs":{}}\n' ;;
+upgrade-all) printf 'Proceed? [Y/n] '; read -r a; echo "[$a]" > "$HOME/answer" ;;
+esac"#,
+        )],
+    )?;
+    std::os::unix::fs::symlink("/bin/sh", home.join("bin/sh"))?;
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(
+        config.join("config.toml"),
+        "[scan]\narch_news=false\nmirror_check=false\nstale_services=false\n",
+    )?;
+    let (_, status) = drive_tui(
+        &home,
+        &[
+            ("1 scan failed", "u"),
+            ("u again runs", ""),
+            ("pipx upgrade-all", "u"),
+            ("input needed", "small:n\r"),
+            ("input needed", "y\r"),
+            ("Finished", "\x03"),
+        ],
+    )?;
+    assert!(status.success());
+    assert_eq!(std::fs::read_to_string(home.join("answer"))?, "[y]\n");
     std::fs::remove_dir_all(home)?;
     Ok(())
 }
@@ -1393,6 +1447,46 @@ fn a_failed_run_becomes_a_prompt_in_the_dashboard_and_the_shell() -> anyhow::Res
     Ok(())
 }
 
+/// The path goes into the commands paclens starts, as it is or not at all.
+#[test]
+fn a_config_path_that_cannot_be_passed_on_is_refused() -> anyhow::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let home = sandbox("config-utf8");
+    let path = home.join(std::ffi::OsStr::from_bytes(b"\xff.toml"));
+    std::fs::write(&path, "")?;
+    let out = Command::new(BIN)
+        .arg("--config")
+        .arg(&path)
+        .args(["update", "--dry-run"])
+        .output()?;
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("not UTF-8"), "{err}");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// Nothing new in the log since the run began: nothing to restart for, and
+/// without knowing where it began, the same.
+#[test]
+fn automatic_restarts_need_packages_from_this_run() -> anyhow::Result<()> {
+    let home = sandbox("restart-auto");
+    let from = std::fs::metadata("/var/log/pacman.log").map_or(0, |m| m.len());
+    for from in [None, Some(from)] {
+        let out = Command::new(BIN)
+            .args(["restart", "--auto"])
+            .env_clear()
+            .envs(from.map(|from| ("PACLENS_LOG_FROM", from.to_string())))
+            .env("HOME", &home)
+            .env("PATH", home.join("bin"))
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("no packages changed"), "{out:?}");
+    }
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
 /// The same in the shell: pacman under its view and paru on the terminal are
 /// both answered, while hooks, a replacement and paru's review are not (#27).
 #[test]
@@ -1599,17 +1693,19 @@ fn ctrl_c_in_the_view_stops_the_whole_run() -> anyhow::Result<()> {
                 ("sudo", SUDO),
                 (
                     "pacman",
-                    "[ \"$1\" = -Syu ] || exit 0\nprintf ':: Proceed with installation? [Y/n] '\nread -r a",
+                    "[ \"$1\" = -Syu ] || exit 0\nfor i in {1..20}; do [ -e \"$HOME/started\" ] && break; /usr/bin/sleep 0.05; done\nprintf ':: Proceed with installation? [Y/n] '\nread -r a",
                 ),
                 (
                     "pipx",
-                    "[ \"$1\" = upgrade-all ] || exit 0\n/usr/bin/sleep 2; echo > \"$HOME/updated\"",
+                    "[ \"$1\" = upgrade-all ] || exit 0\necho > \"$HOME/started\"; /usr/bin/sleep 2; echo > \"$HOME/updated\"",
                 ),
             ],
         )?;
+        let parallel = args.len() > 1;
         let args = [args, &["--only", "pacman,pipx"]].concat();
         let (raw, status) = drive(&home, &args, &[("Proceed with installation?", "\x03")])?;
         assert!(!status.success());
+        assert_eq!(home.join("started").exists(), parallel, "{args:?}");
         std::thread::sleep(std::time::Duration::from_millis(2300));
         assert!(
             !home.join("updated").exists(),

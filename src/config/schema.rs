@@ -15,7 +15,7 @@ pub struct Config {
     /// The file given with `--config`, absolute: commands paclens runs or
     /// writes down for later have to read the same one.
     #[serde(skip)]
-    pub file: Option<std::path::PathBuf>,
+    pub file: Option<String>,
     pub general: General,
     pub sources: Sources,
     pub scan: Scan,
@@ -464,8 +464,7 @@ impl Overlap {
 impl Config {
     /// `--config PATH` again, for another paclens; nothing for the default.
     pub fn file_args(&self) -> Vec<String> {
-        // Lossy: a path that cannot be passed on fails, not the default instead.
-        let path = self.file.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let path = self.file.clone();
         path.map_or_else(Vec::new, |p| vec!["--config".into(), p])
     }
 }

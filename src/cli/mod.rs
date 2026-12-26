@@ -240,6 +240,14 @@ impl From<MigrateTarget> for crate::model::Direction {
     }
 }
 
+/// `--config` as it is passed on: absolute, and UTF-8 like any command shown.
+fn config_path(path: &std::path::Path) -> anyhow::Result<String> {
+    std::path::absolute(path)?
+        .into_os_string()
+        .into_string()
+        .map_err(|path| anyhow::anyhow!("the path to the config is not UTF-8: {path:?}"))
+}
+
 /// Parse args, load config, initialize logging, and dispatch.
 pub fn run() -> ExitCode {
     let (argv, pacman_args) = split_pacman(std::env::args_os().collect());
@@ -260,10 +268,14 @@ pub fn run() -> ExitCode {
         }
     };
     let mut config = loaded.config;
-    config.file = cli
-        .config
-        .as_deref()
-        .and_then(|p| std::path::absolute(p).ok());
+    // Every paclens this one starts gets the same file, or none starts.
+    config.file = match cli.config.as_deref().map(config_path).transpose() {
+        Ok(file) => file,
+        Err(err) => {
+            eprintln!("{} {err:#}", early_err.error("error:"));
+            return ExitCode::FAILURE;
+        }
+    };
     let config = config;
     let err_styles = Styles::resolve(cli.no_color, config.general.color_theme(), stderr_tty);
     for key in &loaded.unknown_keys {

@@ -242,53 +242,67 @@ fn parse_stat(stat: &str) -> Option<Proc> {
     })
 }
 
-/// Is this process's input a terminal? One we may not look at counts as yes,
-/// except `sudo -n`, which never asks: the loop that keeps sudo unlocked.
+/// Is this process's input a terminal, or does it hold `/dev/tty` open? One we
+/// may not look at counts as yes, except `sudo -n`, which never asks: the loop
+/// that keeps sudo unlocked.
 fn reads_terminal(pid: u32) -> bool {
     let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
     if std::fs::read(proc.join("cmdline")).is_ok_and(|c| c.starts_with(b"sudo\0-n\0")) {
         return false;
     }
-    match std::fs::read_link(proc.join("fd/0")) {
-        Ok(input) => input.starts_with("/dev/pts") || input.to_string_lossy().contains("/tty"),
-        Err(err) => err.kind() == io::ErrorKind::PermissionDenied,
-    }
+    let fds = match std::fs::read_dir(proc.join("fd")) {
+        Ok(fds) => fds,
+        Err(err) => return err.kind() == io::ErrorKind::PermissionDenied,
+    };
+    fds.flatten().any(|fd| {
+        let Ok(file) = std::fs::read_link(fd.path()) else {
+            return false;
+        };
+        let terminal = file.starts_with("/dev/pts") || file.to_string_lossy().contains("/tty");
+        file.as_os_str() == "/dev/tty" || (terminal && fd.file_name() == "0")
+    })
 }
 
 fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(u32) -> bool) -> bool {
     let children = |pid| procs.iter().filter(move |p| p.parent == pid);
-    let mut under = vec![root];
-    let mut i = 0;
-    let mut found = None;
-    while let Some(&pid) = under.get(i) {
-        if let Some(proc) = procs.iter().find(|p| p.pid == pid && p.name == name) {
-            if found.is_some() || children(pid).next().is_some() {
-                return false;
+    // A process and everything below it.
+    let tree = |top: u32| {
+        let mut pids = vec![top];
+        let mut i = 0;
+        while let Some(&pid) = pids.get(i) {
+            for child in children(pid) {
+                if !pids.contains(&child.pid) {
+                    pids.push(child.pid);
+                }
             }
-            found = Some(proc);
+            i += 1;
         }
-        for child in children(pid) {
-            if !under.contains(&child.pid) {
-                under.push(child.pid);
-            }
-        }
-        i += 1;
-    }
-    let Some(asker) = found.filter(|p| !p.stopped) else {
+        pids
+    };
+    let under = tree(root);
+    let mut askers = procs
+        .iter()
+        .filter(|p| p.name == name && under.contains(&p.pid));
+    let (Some(asker), None) = (askers.next(), askers.next()) else {
         return false;
     };
-    // sudo may give its command a terminal of its own; on ours it has to be
-    // the one the terminal listens to.
-    let ours = procs.iter().find(|p| p.pid == root).map(|p| p.tty);
-    if ours == Some(asker.tty) && asker.tty != 0 && asker.group != asker.foreground {
+    // Its terminal, ours or the one sudo gave it, has to be listening to it.
+    if asker.stopped
+        || children(asker.pid).next().is_some()
+        || (asker.tty != 0 && asker.group != asker.foreground)
+    {
         return false;
     }
     // Up to the root: whatever else was started on the way must not be
     // reading the terminal.
     let mut below = asker;
     while below.pid != root {
-        let beside = |p: &&Proc| p.pid != below.pid && p.tty != 0 && reads(p.pid);
-        if children(below.parent).any(|p| beside(&p)) {
+        let reader = |p: &Proc| p.tty != 0 && reads(p.pid);
+        let mut beside = children(below.parent).filter(|p| p.pid != below.pid);
+        if beside.any(|b| {
+            let pids = tree(b.pid);
+            procs.iter().any(|p| pids.contains(&p.pid) && reader(p))
+        }) {
             return false;
         }
         match procs.iter().find(|p| p.pid == below.parent) {
@@ -303,6 +317,16 @@ fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(u32) -> bool) -> 
 pub fn wipe(bytes: &mut [u8]) {
     bytes.fill(0);
     std::hint::black_box(bytes);
+}
+
+/// Typed bytes on their way to a program: wiped wherever they end up, a
+/// queue nobody reads any more included.
+pub struct Typed(pub Vec<u8>);
+
+impl Drop for Typed {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
 }
 
 /// End the run the way ^C ends it when no view reads the keys: a SIGINT for
@@ -461,7 +485,23 @@ mod tests {
         });
         assert!(alone(&detached, 10, "pacman", |pid| pid == 13));
 
-        // Stopped, or in the background of our terminal: not reading.
+        // Nor what it started, however quiet it is itself.
+        let wrapped = with(p(13, 10, "hook"));
+        let wrapped = [&wrapped[..], &[p(14, 13, "sh")]].concat();
+        assert!(alone(&wrapped, 10, "pacman", quiet));
+        assert!(!alone(&wrapped, 10, "pacman", |pid| pid == 14));
+
+        // Stopped, or in the background of its terminal: not reading.
+        let behind = Proc {
+            group: 13,
+            ..pacman.clone()
+        };
+        assert!(!alone(
+            &[&run[..2], &[behind]].concat(),
+            10,
+            "pacman",
+            quiet
+        ));
         let as_pacman = |pacman| [p(10, 1, "sh"), pacman];
         assert!(alone(&as_pacman(p(12, 10, "pacman")), 10, "pacman", quiet));
         let stopped = Proc {
@@ -479,6 +519,33 @@ mod tests {
             ..p(12, 10, "pacman")
         };
         assert!(!alone(&as_pacman(background), 10, "pacman", quiet));
+    }
+
+    /// stdin from nowhere is not enough: a question can come over `/dev/tty`.
+    #[test]
+    fn a_process_that_holds_the_terminal_open_counts_as_a_reader() -> anyhow::Result<()> {
+        for (script, reads) in [
+            ("exec </dev/null; echo up; exec sleep 5", false),
+            ("exec </dev/null 7</dev/tty; echo up; exec sleep 5", true),
+            ("echo up; exec sleep 5", true),
+        ] {
+            let argv: Vec<String> = ["sh", "-c", script].iter().map(|s| s.to_string()).collect();
+            let mut pty = spawn(&argv, 5, 40)?;
+            let mut up = [0; 2];
+            pty.reader.read_exact(&mut up)?;
+            let pid = pty.child.process_id().ok_or_else(|| anyhow!("no pid"))?;
+            assert_eq!(reads_terminal(pid), reads, "{script}");
+            pty.child.kill()?;
+            pty.child.wait()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn typed_bytes_can_be_wiped() {
+        let mut typed = Typed(b"hunter2".to_vec());
+        wipe(&mut typed.0);
+        assert_eq!(typed.0, [0; 7]);
     }
 
     #[test]

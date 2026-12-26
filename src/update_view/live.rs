@@ -64,6 +64,8 @@ pub struct ViewOptions {
     pub installed: HashMap<String, String>,
     /// pacman.log.
     pub log: PathBuf,
+    /// How long it was before the run, for [`crate::executor::LOG_FROM`].
+    pub log_from: u64,
     pub transcript_dir: Option<PathBuf>,
     /// `sudo -v` was done on our terminal before the run (`update`): a
     /// `sudo` step shares our session so it finds that timestamp, and the
@@ -101,7 +103,8 @@ impl StepRunner for ViewRunner {
             full_auto::pass_on_interrupt();
             result
         } else {
-            InteractiveRunner.run(argv)
+            let from = (crate::executor::LOG_FROM, self.opts.log_from.to_string());
+            crate::executor::run_attached(argv, Some(from))
         };
         if let Some(file) = &self.opts.auto {
             let _ = fs::remove_file(file);
@@ -886,6 +889,7 @@ mod tests {
             live: false,
             keys: false,
             installed: HashMap::new(),
+            log_from: 7,
             log,
             transcript_dir: Some(dir.clone()),
             primed: false,
@@ -1024,5 +1028,13 @@ mod tests {
     fn non_pacman_steps_go_to_the_terminal_runner() {
         let (opts, _) = opts("runner");
         assert_eq!(ViewRunner { opts }.run(&argv(["true"])).unwrap(), Some(0));
+    }
+
+    /// `restart --auto` tells this run's packages from an earlier one's by it.
+    #[test]
+    fn a_step_knows_where_the_log_was_when_the_run_began() {
+        let (opts, _) = opts("log-from");
+        let step = argv(["sh", "-c", "exit $PACLENS_LOG_FROM"]);
+        assert_eq!(ViewRunner { opts }.run(&step).unwrap(), Some(7));
     }
 }

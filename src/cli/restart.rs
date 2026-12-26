@@ -8,10 +8,7 @@ use std::io::Write;
 use crate::analyzer::services::{
     UnitScope, is_quiet_helper, parse_system_list, system_list_command,
 };
-use crate::analyzer::{
-    StaleUnit,
-    history::{finished_since, last_transaction_finished},
-};
+use crate::analyzer::{StaleUnit, history::last_transaction_finished};
 use crate::cli::style::Styles;
 use crate::config::{Config, schema::RestartServices};
 use crate::executor::{self, StepRunner, UpdateLog, sudo};
@@ -134,7 +131,7 @@ pub fn after_update(
         .and_then(|note| executor::full_auto::notify_reboot(&config.update, note));
     if asks
         && config.update.restart_services() == RestartServices::Ask
-        && last_transaction_finished(&scanner::pacman_log())
+        && last_transaction_finished(&scanner::pacman_log()).unwrap_or(true)
     {
         let gone = kernel.is_some_and(|k| k.modules_gone());
         offer(config, gone, s)?;
@@ -300,10 +297,13 @@ fn menu(quiet: &[StaleUnit], modules_gone: bool, width: usize, s: &Styles) -> Ve
 /// helpers go, the rest is named. A problem here is told, never guessed at.
 pub fn auto(config: &Config, s: &Styles) -> anyhow::Result<()> {
     let leave = |why: &str| println!("{}", s.dim(&format!("services skipped: {why}")));
-    // Started by the run it belongs to: an earlier run's packages are no
-    // reason to restart anything now.
-    let log = scanner::pacman_log();
-    if !parent_started().is_some_and(|start| finished_since(&log, start)) {
+    // Only what the run it belongs to added to the log: an earlier run's
+    // packages are no reason to restart anything now.
+    let from = std::env::var(executor::LOG_FROM).ok();
+    let log = from
+        .and_then(|from| from.parse().ok())
+        .map(scanner::pacman_log_after);
+    if !log.is_some_and(|log| last_transaction_finished(&log) == Some(true)) {
         leave("no packages changed, or pacman did not finish");
         return Ok(());
     }
@@ -331,28 +331,6 @@ pub fn auto(config: &Config, s: &Styles) -> anyhow::Result<()> {
         anyhow::ensure!(code == Some(0), "a service did not restart, see above");
     }
     Ok(())
-}
-
-/// When the process that started this one was started itself.
-fn parent_started() -> Option<chrono::DateTime<chrono::FixedOffset>> {
-    let stat = std::fs::read_to_string(format!(
-        "/proc/{}/stat",
-        std::os::unix::process::parent_id()
-    ));
-    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
-    let uptime: f64 = uptime.split(' ').next()?.parse().ok()?;
-    let ago = uptime - started_after_boot(&stat.ok()?)?;
-    // The log has whole seconds.
-    let ago = chrono::Duration::milliseconds((ago * 1000.0) as i64 + 1000);
-    Some((chrono::Local::now() - ago).fixed_offset())
-}
-
-/// Seconds from boot to the start of the process: field 22 of its `stat`.
-fn started_after_boot(stat: &str) -> Option<f64> {
-    let ticks: f64 = stat.rsplit_once(") ")?.1.split(' ').nth(19)?.parse().ok()?;
-    // SAFETY: sysconf takes no pointers.
-    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    (per_second > 0).then_some(ticks / per_second as f64)
 }
 
 fn named(units: &[StaleUnit], names: &[String]) -> anyhow::Result<Vec<StaleUnit>> {
@@ -585,14 +563,5 @@ mod tests {
             let err = named(&units, &[name.into()]).unwrap_err();
             assert!(err.to_string().contains("by number"), "{err}");
         }
-    }
-
-    #[test]
-    fn the_start_of_a_process_is_field_22() {
-        let ticks = 250 * unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-        let stat = format!("7 (a) b) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {ticks} 5 6");
-        assert_eq!(started_after_boot(&stat), Some(250.0));
-        let ours = parent_started().unwrap();
-        assert!(ours < chrono::Local::now());
     }
 }

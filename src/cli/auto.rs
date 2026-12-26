@@ -18,7 +18,7 @@ use crate::tui::app::ExecView;
 
 enum Event {
     Output(Vec<u8>),
-    Typed(Vec<u8>),
+    Typed(pty::Typed),
 }
 
 /// Run this command again under full auto; its exit code.
@@ -62,7 +62,9 @@ fn pump(
     let (tx, events) = mpsc::channel();
     let output = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
     forward(output, tx.clone(), Event::Output);
-    forward(std::io::stdin(), tx, Event::Typed);
+    forward(std::io::stdin(), tx, |bytes| {
+        Event::Typed(pty::Typed(bytes))
+    });
 
     let mut out = std::io::stdout();
     let mut view = ExecView::new(size.1, size.0);
@@ -72,10 +74,9 @@ fn pump(
                 let _ = out.write_all(&bytes).and_then(|()| out.flush());
                 view.feed(&bytes);
             }
-            Ok(Event::Typed(mut bytes)) => {
+            Ok(Event::Typed(bytes)) => {
                 view.manual_input();
-                type_in(&mut pty, &bytes);
-                pty::wipe(&mut bytes);
+                type_in(&mut pty, &bytes.0);
             }
             Err(_) => {}
         }

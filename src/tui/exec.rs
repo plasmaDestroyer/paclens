@@ -41,9 +41,9 @@ pub enum ExecEvent {
 }
 
 enum Input {
-    Keys(Vec<u8>),
-    Secret(Vec<u8>),
-    Proceed(Vec<u8>),
+    Keys(pty::Typed),
+    Secret(pty::Typed),
+    Proceed(pty::Typed),
     /// Say yes to the routine question this program is asking (#27).
     Yes(&'static str),
 }
@@ -58,16 +58,16 @@ impl ExecSession {
     /// Forward raw bytes (typed keys) to the running command's pty.
     /// Best-effort: after the command exits there is nobody to receive them.
     pub fn forward(&self, bytes: Vec<u8>) {
-        let _ = self.input.send(Input::Keys(bytes));
+        let _ = self.input.send(Input::Keys(pty::Typed(bytes)));
     }
 
     /// Keys for pacman's question: dropped once pacman is no longer the step.
     pub fn proceed(&self, bytes: Vec<u8>) {
-        let _ = self.input.send(Input::Proceed(bytes));
+        let _ = self.input.send(Input::Proceed(pty::Typed(bytes)));
     }
 
     pub fn secret(&self, bytes: Vec<u8>) {
-        let _ = self.input.send(Input::Secret(bytes));
+        let _ = self.input.send(Input::Secret(pty::Typed(bytes)));
     }
 
     /// Say yes to `asker`'s question, if it is still the one waiting.
@@ -181,7 +181,14 @@ fn run_session(
     } else {
         Vec::new()
     };
-    let script = notes
+    // For the automatic restarts: what this run adds to the log starts here.
+    let from = format!(
+        "export {}={}\n",
+        executor::LOG_FROM,
+        crate::scanner::pacman_log_len()
+    );
+    let script = from
+        + &notes
         + &session_script(
             &runnable,
             &lanes,
@@ -608,7 +615,7 @@ fn run_step<'a>(
         }
         match input.recv_timeout(std::time::Duration::from_millis(60)) {
             Ok(typed) => {
-                let mut bytes = match typed {
+                let bytes = match typed {
                     Input::Keys(bytes) => bytes,
                     Input::Proceed(bytes) => {
                         if !current()
@@ -619,9 +626,8 @@ fn run_step<'a>(
                         }
                         bytes
                     }
-                    Input::Secret(mut bytes) => {
+                    Input::Secret(bytes) => {
                         if !current().1 || !echo_off(&pty) {
-                            pty::wipe(&mut bytes);
                             continue;
                         }
                         bytes
@@ -635,14 +641,13 @@ fn run_step<'a>(
                             continue;
                         }
                         log.line(&full_auto::log_line(asker));
-                        full_auto::YES.to_vec()
+                        pty::Typed(full_auto::YES.to_vec())
                     }
                 };
                 if let Some(w) = &mut pty.writer {
-                    let _ = w.write_all(&bytes);
+                    let _ = w.write_all(&bytes.0);
                     let _ = w.flush();
                 }
-                pty::wipe(&mut bytes);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -768,6 +773,22 @@ mod tests {
             "primed a run with nothing privileged in it:\n{text}"
         );
         assert_eq!(report.succeeded(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_step_knows_where_the_log_was_when_the_run_began() {
+        let dir = std::env::temp_dir().join(format!("paclens-exec-from-{}", std::process::id()));
+        let session = start(
+            plan_for("echo from=$PACLENS_LOG_FROM."),
+            None,
+            (24, 80),
+            Some(dir.clone()),
+            Default::default(),
+        );
+        let (text, _) = drain(&session, None);
+        let from = format!("from={}.", crate::scanner::pacman_log_len());
+        assert!(text.contains(&from), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

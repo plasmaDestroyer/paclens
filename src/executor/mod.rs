@@ -46,17 +46,27 @@ pub trait StepRunner {
     }
 }
 
+/// For `paclens restart --auto`: how long pacman's log was when the run began,
+/// so it can tell what this run did from what came before.
+pub const LOG_FROM: &str = "PACLENS_LOG_FROM";
+
+/// Run attached to the terminal, with `env` on top of our own.
+pub fn run_attached(argv: &[String], env: Option<(&str, String)>) -> anyhow::Result<Option<i32>> {
+    let (program, args) = argv.split_first().context("empty command")?;
+    let status = std::process::Command::new(program)
+        .args(args)
+        .envs(env)
+        .status()
+        .with_context(|| format!("failed to launch `{program}`"))?;
+    Ok(status.code())
+}
+
 /// The production runner: spawns the command attached to the real terminal.
 pub struct InteractiveRunner;
 
 impl StepRunner for InteractiveRunner {
     fn run(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
-        let (program, args) = argv.split_first().context("empty command")?;
-        let status = std::process::Command::new(program)
-            .args(args)
-            .status()
-            .with_context(|| format!("failed to launch `{program}`"))?;
-        Ok(status.code())
+        run_attached(argv, None)
     }
 
     /// stdin is `/dev/null` on purpose: a step that declared itself

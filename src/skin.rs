@@ -163,6 +163,9 @@ impl Work {
                 self.start(name, "Install");
             }
             self.pct = Some(pct);
+        } else if self.pct == Some(100) && !t.is_empty() {
+            // As in `line`: the full bar belongs to what is over.
+            (self.pct, self.detail) = (None, None);
         }
     }
 
@@ -287,6 +290,17 @@ mod tests {
         assert_eq!(text(50, 12, Mouth::Chew, true), "──────ᗧ ·  •");
         assert_eq!(text(99, 12, Mouth::Chew, true), "───────────●");
         assert_eq!(text(100, 12, Mouth::Chew, true), "━━━━━━━━━━━✓");
+    }
+
+    /// The same for a line that never ends: a linker's, a long test's.
+    #[test]
+    fn a_full_bar_goes_when_the_live_line_moves_on() {
+        let mut w = Work::default();
+        w.live("################ 100%");
+        w.live("");
+        assert_eq!(w.pct, Some(100));
+        w.live("Linking next target...");
+        assert_eq!((w.pct, w.detail), (None, None));
     }
 
     #[test]
