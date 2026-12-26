@@ -335,7 +335,7 @@ pub(super) fn outcome(
 /// A cancelled or failed prompt stops the run: nothing has been changed yet,
 /// and carrying on would only ask again at every privileged step.
 /// `sudo_loop` keeps it answered for as long as the run takes.
-fn prime_privilege(plan: &ActionPlan, tool: Option<&str>) -> bool {
+pub(super) fn prime_privilege(plan: &ActionPlan, tool: Option<&str>) -> bool {
     if !executor::sudo::worth_priming(plan, tool) {
         return false;
     }

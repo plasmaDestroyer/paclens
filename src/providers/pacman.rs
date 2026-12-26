@@ -23,6 +23,20 @@ pub fn update_command() -> Vec<String> {
     vec![PACMAN_BIN.to_string(), "-Syu".to_string()]
 }
 
+/// Newer versions pacman's own database already knows of. With any, a single
+/// package would be installed ahead of the rest.
+pub fn pending(runner: &dyn CommandRunner) -> anyhow::Result<usize> {
+    let out = runner.run("pacman", &["-Qu"])?;
+    // 1 with no output: nothing to upgrade.
+    anyhow::ensure!(
+        out.exit_code == 0 || out.stdout.is_empty() && out.stderr.is_empty(),
+        "cannot tell whether updates are pending: {}",
+        out.stderr.trim()
+    );
+    let ignored = |l: &&str| l.ends_with(']');
+    Ok(out.stdout.lines().filter(|l| !ignored(l)).count())
+}
+
 pub struct PacmanProvider<'a> {
     runner: &'a dyn CommandRunner,
     /// checkupdates (pacman-contrib) found on PATH at construction.
@@ -511,6 +525,15 @@ fn parse_updates(stdout: &str) -> Vec<PendingUpdate> {
 #[cfg(test)]
 mod tests {
     use super::{RepoOffer, parse_si_arches, parse_sync_list};
+
+    #[test]
+    fn pending_updates_leave_out_the_ignored_ones() {
+        let qu = |out: &str, code| MockRunner::new().with("pacman -Qu", out, code);
+        assert_eq!(pending(&qu("", 1)).unwrap(), 0);
+        let two = "a 1-1 -> 2-1\nb 1-1 -> 2-1\nc 1-1 -> 2-1 [ignored]\n";
+        assert_eq!(pending(&qu(two, 0)).unwrap(), 2);
+        assert!(pending(&MockRunner::new()).is_err(), "unknown is not none");
+    }
 
     #[test]
     fn the_sync_list_parses_repo_name_and_version() {

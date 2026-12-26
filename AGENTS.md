@@ -2,7 +2,7 @@
 
 A TUI-first system inspection and update tool for **Arch Linux**. It unifies pacman, the AUR and Flatpak into one interface and layers on advisory features: a `why` dependency inspector, a Flatpak/native overlap detector with migration advisory and execution, and an orphan/cache reporter.
 
-paclens is **not** a package manager. It wraps pacman, whichever AUR helper you already use, and Flatpak; it reads their state and presents it. It never acts without confirmation and never guesses package relationships.
+paclens is a front end, **not** a package manager of its own: it also searches and installs, but always through the tool that owns the package (design §5). It wraps pacman, whichever AUR helper you already use, and Flatpak; it reads their state and presents it. It never acts without confirmation and never guesses package relationships.
 
 ## Status
 

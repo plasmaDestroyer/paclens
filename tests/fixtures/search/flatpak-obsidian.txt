@@ -1,0 +1,15 @@
+org.gtk.Gtk3theme.Obsidian-2	Obsidian-2 Gtk Theme	Obsidian-2 theme	2.25	flathub
+org.gtk.Gtk3theme.Obsidian-2-Teal	Obsidian-2-Teal Gtk Theme	Obsidian-2-Teal theme	2.25	flathub
+org.gtk.Gtk3theme.Obsidian-2-Red	Obsidian-2-Red Gtk Theme	Obsidian-2-Red theme	2.25	flathub
+org.gtk.Gtk3theme.Obsidian-2-Purple	Obsidian-2-Purple Gtk Theme	Obsidian-2-Purple theme	2.25	flathub
+org.gtk.Gtk3theme.Obsidian-2-Mint	Obsidian-2-Mint Gtk Theme	Obsidian-2-Mint theme	2.25	flathub
+org.gtk.Gtk3theme.Obsidian-2-Indigo	Obsidian-2-Indigo Gtk Theme	Obsidian-2-Indigo theme	2.25	flathub
+org.gtk.Gtk3theme.Obsidian-2-Green	Obsidian-2-Green Gtk Theme	Obsidian-2-Green theme	2.25	flathub
+org.gtk.Gtk3theme.Obsidian-2-Gray	Obsidian-2-Gray Gtk Theme	Obsidian-2-Gray theme	2.25	flathub
+org.gtk.Gtk3theme.Obsidian-2-Aqua	Obsidian-2-Aqua Gtk Theme	Obsidian-2-Aqua theme	2.25	flathub
+org.gtk.Gtk3theme.Obsidian-2-Amber	Obsidian-2-Amber Gtk Theme	Obsidian-2-Amber theme	2.25	flathub
+md.obsidian.Obsidian	Obsidian	Markdown-based knowledge base	1.16.2	flathub
+com.super_productivity.SuperProductivity	Super Productivity	To-do list and time tracker	v20.4.0	flathub
+io.github.suchnsuch.Tangent	Tangent	Record and connect your thoughts	0.12.9	flathub
+io.github.piotrek_k._2dTaskBoard	2dTaskBoard	Task management productivity app with markdown support	0.4.4	flathub
+app.prelora.Prelora	Prelora	Tasks, timers and reminders offline	0.10.0	flathub

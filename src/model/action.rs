@@ -66,6 +66,8 @@ pub enum ActionKind {
     PreHook,
     PostHook,
     Update,
+    /// Something new, asked for by name.
+    Install,
     /// Migration copy step: backup or `cp -aT` of user-owned profile
     /// dirs. Never privileged, regardless of source.
     Migrate,

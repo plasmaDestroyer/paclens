@@ -16,6 +16,7 @@ pub mod npm;
 pub mod pacman;
 pub mod pipx;
 pub mod rustup;
+pub mod search;
 pub mod simple;
 pub mod uv;
 

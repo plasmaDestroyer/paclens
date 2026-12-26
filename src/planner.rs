@@ -500,6 +500,98 @@ fn machine_needs(name: &str) -> bool {
         .contains(&name)
 }
 
+/// What [`plan_install`] cannot read out of the picks.
+#[derive(Debug, Default)]
+pub struct InstallContext {
+    pub helper: Option<aur::AurHelper>,
+    /// npm's own prefix: without one of yours, a global install needs root.
+    pub npm_prefix: Option<String>,
+    /// Update the system along with it. A package from a database newer than
+    /// the rest of the system is a partial upgrade (design §3).
+    pub upgrade: bool,
+}
+
+/// Install what was picked from a search. One command for each tool; the
+/// ones that take a single name get one each.
+pub fn plan_install(
+    picks: &[crate::providers::search::Hit],
+    context: &InstallContext,
+) -> Result<ActionPlan, String> {
+    let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let mut steps: Vec<ActionStep> = Vec::new();
+    // pacman and the helper share a database: pacman first, the way an
+    // update runs them. It also goes when only the system needs updating.
+    let mut add = |id: &SourceId, base: Vec<String>, name: String, target: Option<&str>| {
+        let alpm = [SourceId::pacman(), SourceId::aur()].contains(id);
+        let same = |s: &&mut ActionStep| &s.source_id == id && s.command.starts_with(&base);
+        let one_each = [SourceId::uv(), SourceId::pipx()].contains(id);
+        if let Some(step) = steps.iter_mut().find(same).filter(|_| !one_each) {
+            step.command.extend(target.map(String::from));
+            step.targets.push(name);
+            return;
+        }
+        let mut command = base;
+        command.extend(target.map(String::from));
+        steps.push(ActionStep {
+            source_id: id.clone(),
+            kind: ActionKind::Install,
+            label: format!("{id} · install"),
+            targets: vec![name],
+            privileged: *id == SourceId::pacman() || command.iter().any(|a| a == "--system"),
+            // These list what comes along and ask. The others just start.
+            interactive: alpm || *id == SourceId::flatpak(),
+            pacman_db: alpm,
+            after: None,
+            command,
+        });
+    };
+    let of = |id: SourceId| picks.iter().filter(move |hit| hit.source == id);
+    let pacman = argv(&["pacman", if context.upgrade { "-Syu" } else { "-S" }]);
+    for hit in of(SourceId::pacman()) {
+        let target = format!("{}/{}", hit.repo, hit.name);
+        add(&hit.source, pacman.clone(), hit.name.clone(), Some(&target));
+    }
+    if context.upgrade
+        && of(SourceId::aur()).next().is_some()
+        && of(SourceId::pacman()).next().is_none()
+    {
+        add(&SourceId::pacman(), pacman, "the system".into(), None);
+    }
+    for hit in picks.iter().filter(|hit| hit.source != SourceId::pacman()) {
+        let name = hit.name.as_str();
+        let (base, target) = match hit.source.as_str() {
+            "aur" => {
+                let helper = context
+                    .helper
+                    .ok_or("no AUR helper found (paru, yay or pikaur)")?;
+                (argv(&[helper.bin(), "-S"]), format!("aur/{name}"))
+            }
+            "flatpak" => {
+                let scope = hit.scope.ok_or("no Flatpak installation has its remote")?;
+                (
+                    argv(&["flatpak", "install", scope.flag(), &hit.repo]),
+                    name.into(),
+                )
+            }
+            "cargo" => (argv(&["cargo", "install"]), name.into()),
+            "uv" => (argv(&["uv", "tool", "install"]), name.into()),
+            "pipx" => (argv(&["pipx", "install"]), name.into()),
+            "npm" => {
+                let prefix = context.npm_prefix.as_deref().ok_or(
+                    "npm's global folder is not yours: npm config set prefix ~/.local first",
+                )?;
+                (
+                    argv(&["npm", "install", "-g", "--prefix", prefix]),
+                    name.into(),
+                )
+            }
+            other => return Err(format!("paclens cannot install from {other}")),
+        };
+        add(&hit.source, base, hit.name.clone(), Some(&target));
+    }
+    Ok(ActionPlan { steps })
+}
+
 /// Remove one package whose why report is on screen (#48). Only a confirmed
 /// "nothing needs it" gives a plan; everything else is the reason it does not
 /// (design §3).
@@ -1637,6 +1729,111 @@ mod tests {
             ],
             "{lines:?}"
         );
+    }
+
+    fn found(source: SourceId, name: &str, repo: &str) -> crate::providers::search::Hit {
+        crate::providers::search::Hit {
+            source,
+            name: name.into(),
+            title: None,
+            version: "1".into(),
+            description: String::new(),
+            repo: repo.into(),
+            scope: None,
+            installed: false,
+            aur: None,
+        }
+    }
+
+    fn installs(
+        picks: &[crate::providers::search::Hit],
+        context: &InstallContext,
+    ) -> Vec<(String, bool, bool)> {
+        let plan = plan_install(picks, context).unwrap();
+        plan.steps
+            .iter()
+            .map(|s| (s.command.join(" "), s.privileged, s.interactive))
+            .collect()
+    }
+
+    #[test]
+    fn each_tool_installs_its_own() {
+        let context = InstallContext {
+            helper: Some(aur::AurHelper::Paru),
+            npm_prefix: Some("/home/me/.npm".into()),
+            upgrade: false,
+        };
+        let mut yours = found(SourceId::flatpak(), "org.a.B", "own");
+        yours.scope = Some(crate::model::FlatpakScope::User);
+        let mut system = found(SourceId::flatpak(), "org.c.D", "flathub");
+        system.scope = Some(crate::model::FlatpakScope::System);
+        let picks = [
+            found(SourceId::aur(), "paru", "aur"),
+            found(SourceId::pacman(), "fd", "extra"),
+            found(SourceId::pacman(), "zlib", "core"),
+            yours,
+            system,
+            found(SourceId::cargo(), "bat", "crates.io"),
+            found(SourceId::uv(), "ruff", "pypi"),
+            found(SourceId::uv(), "black", "pypi"),
+            found(SourceId::npm(), "@a/b", "npm"),
+        ];
+        let step = |command: &str, root, asks| (command.to_string(), root, asks);
+        assert_eq!(
+            installs(&picks, &context),
+            [
+                step("pacman -S extra/fd core/zlib", true, true),
+                // Never under sudo: the helper asks for it itself.
+                step("paru -S aur/paru", false, true),
+                step("flatpak install --user own org.a.B", false, true),
+                step("flatpak install --system flathub org.c.D", true, true),
+                step("cargo install bat", false, false),
+                step("uv tool install ruff", false, false),
+                step("uv tool install black", false, false),
+                step("npm install -g --prefix /home/me/.npm @a/b", false, false),
+            ]
+        );
+    }
+
+    /// Design §3: nothing ahead of the rest of the system.
+    #[test]
+    fn with_updates_pending_the_system_goes_first() {
+        let context = InstallContext {
+            helper: Some(aur::AurHelper::Yay),
+            upgrade: true,
+            ..Default::default()
+        };
+        let aur = found(SourceId::aur(), "x", "aur");
+        let repo = found(SourceId::pacman(), "fd", "extra");
+        let commands = |picks: &[_]| -> Vec<String> {
+            let steps = installs(picks, &context).into_iter();
+            steps.map(|(command, ..)| command).collect()
+        };
+        assert_eq!(
+            commands(std::slice::from_ref(&aur)),
+            ["pacman -Syu", "yay -S aur/x"]
+        );
+        assert_eq!(
+            commands(&[aur, repo]),
+            ["pacman -Syu extra/fd", "yay -S aur/x"]
+        );
+        // A failed update holds the helper back, as in an update (#85).
+        let plan = plan_install(&[found(SourceId::aur(), "x", "aur")], &context).unwrap();
+        assert!(plan.steps.iter().all(|s| s.pacman_db));
+    }
+
+    #[test]
+    fn an_install_that_cannot_work_says_why() {
+        let none = InstallContext::default();
+        for (hit, why) in [
+            (found(SourceId::aur(), "x", "aur"), "AUR helper"),
+            (found(SourceId::npm(), "x", "npm"), "not yours"),
+            (found(SourceId::flatpak(), "x", "flathub"), "installation"),
+            (found(SourceId::fwupd(), "x", "x"), "cannot install"),
+        ] {
+            let err = plan_install(&[hit], &none).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod auto;
 mod cleanup;
 pub(crate) mod filter;
 pub(crate) mod history;
+mod install;
 mod migrate;
 mod output;
 mod overlaps;
@@ -130,6 +131,36 @@ pub enum Command {
         #[arg(long, hide = true, value_name = "FILE")]
         auto_session: Option<std::path::PathBuf>,
     },
+    /// Look for packages in every source at once.
+    Search {
+        /// What to look for: a name, or words from the description.
+        #[arg(required = true, value_name = "WORD")]
+        words: Vec<String>,
+        /// How many to show.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[command(flatten)]
+        filter: SourceFilter,
+        /// Output format (JSON implies --no-color).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+    },
+    /// Install packages. Asks which one when several sources have it.
+    Install {
+        /// A name, or `SOURCE:NAME` (`aur:paru`, `flatpak:org.gimp.GIMP`).
+        #[arg(required = true, value_name = "[SOURCE:]PACKAGE")]
+        packages: Vec<String>,
+        /// Print the commands without running them.
+        #[arg(long)]
+        dry_run: bool,
+        /// Update the system in the same go. On by itself while updates are
+        /// pending: one new package ahead of the rest can break things.
+        #[arg(long)]
+        upgrade: bool,
+        /// How `--dry-run` answers (JSON implies --no-color).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text, requires = "dry_run")]
+        format: OutputFormat,
+    },
     /// Build installed AUR packages again at the same version, for when a
     /// library they use changed under them.
     Rebuild {
@@ -209,6 +240,12 @@ impl Command {
         matches!(
             self,
             Command::Status {
+                format: OutputFormat::Json,
+                ..
+            } | Command::Search {
+                format: OutputFormat::Json,
+                ..
+            } | Command::Install {
                 format: OutputFormat::Json,
                 ..
             } | Command::Why {
@@ -295,6 +332,7 @@ pub fn run() -> ExitCode {
             cli.command,
             Some(
                 Command::Update { .. }
+                    | Command::Install { .. }
                     | Command::Rebuild { .. }
                     | Command::Restart { .. }
                     | Command::Background { update: true, .. }
@@ -333,6 +371,44 @@ pub fn run() -> ExitCode {
             &err_styles,
         ),
         Command::Timer { action } => report(timer::run(&config, &action), &err_styles),
+        Command::Search {
+            words,
+            limit,
+            filter,
+            format,
+        } => {
+            let out_styles = Styles::resolve(
+                cli.no_color,
+                config.general.color_theme(),
+                std::io::stdout().is_terminal(),
+            );
+            report(
+                install::search(&config, &words, limit, &filter, format, &out_styles),
+                &err_styles,
+            )
+        }
+        Command::Install {
+            packages,
+            dry_run,
+            upgrade,
+            format,
+        } => {
+            let out_styles = Styles::resolve(
+                cli.no_color,
+                config.general.color_theme(),
+                std::io::stdout().is_terminal(),
+            );
+            let options = install::Options {
+                dry_run,
+                upgrade,
+                format,
+                stdin_is_tty: std::io::stdin().is_terminal(),
+            };
+            report(
+                install::run(&config, &packages, &options, &out_styles),
+                &err_styles,
+            )
+        }
         Command::Rebuild { packages } => report(
             update::rebuild(&config, &packages, std::io::stdin().is_terminal()),
             &err_styles,

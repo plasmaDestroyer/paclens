@@ -23,7 +23,7 @@ your system uninvited.
 u update  ^v move  <> pane  enter open  space toggle  a auto  ? keys  q quit
 ```
 
-paclens is **not** a package manager. It wraps `pacman` and `flatpak`, reads
+paclens is a front end, **not** a package manager of its own. It wraps `pacman` and `flatpak`, reads
 their state, and presents it. Updates run the real commands in a terminal
 emulated inside the TUI — sudo and pacman prompt you exactly as they would in
 your shell. It removes a package only from its `why` report, only when nothing
@@ -184,6 +184,9 @@ paclens status --format json  # machine output (also why, overlaps, cleanup)
 paclens status --check    # one line for a status bar: 0 up to date, 1 pending, 2 unknown
 paclens update flatpak uv:ruff,black   # these sources, or these packages in one
 paclens update --raw      # just the commands, one after another: no view, no report
+paclens search ripgrep    # every source at once: repos, AUR, Flatpak, cargo, uv, npm
+paclens install ripgrep   # asks which source if several have it, then runs that tool (--dry-run to look)
+paclens install aur:paru flatpak:org.gimp.GIMP   # from these
 paclens rebuild <aur-package>  # build it again at the same version
 paclens update --disable pacman,aur  # every source but these (--only a,b: just these; status takes both too)
 paclens cleanup           # one line per finding; --all for the lists

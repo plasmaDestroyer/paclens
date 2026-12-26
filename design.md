@@ -95,6 +95,9 @@ even when paclens just checked for updates and "knows" the answer. A half-synced
 system breaks later, somewhere unrelated, in a way that looks like a different
 bug entirely.
 
+The same goes for installing: while updates are pending, a new package comes
+with the full upgrade, never ahead of it.
+
 **An AUR helper is never run under sudo.**
 Whichever one is in use — paru, yay, pikaur — it builds as you and elevates only
 for the install step. Running a build as root is the failure that PKGBUILD
@@ -180,10 +183,11 @@ If you find yourself wanting to *forbid* one of these, re-read the test above.
 
 ## 5. Not in scope
 
-**paclens is not a package manager.** It wraps pacman, whichever AUR helper you
-already use, and Flatpak; it reads their state and explains it. Where it acts, it acts by running the real tools
-in a real terminal, visibly. It does not reimplement them and does not want to
-replace them.
+**paclens is a front end, not a package manager of its own.** It searches,
+installs, updates and removes through the tool that owns the package: pacman,
+your AUR helper, Flatpak, cargo and the rest, run in a real terminal, visibly.
+It never resolves a dependency, unpacks a file or writes to a package database
+itself.
 
 **Arch only.** Not a portability decision that might change — a scope decision.
 Everything above depends on knowing exactly how one package manager behaves.
@@ -3044,6 +3048,28 @@ YYYY-MM-DD | no --noconfirm for pacman
            | sources it showed: one installed later needs its own yes.
            | `--config` goes along to every paclens that paclens starts; a
            | path that is not UTF-8 is refused, as in the commands shown.
+
+2026-12-27 | Search and install, in every source at once (§5 reworded)
+           | The owner's decision: updates, removal and cleanup were there,
+           | finding and adding a package was not. §5 said "not a package
+           | manager"; it meant "does not reimplement one", and says so now.
+           | `search` asks each source's own search (AUR and PyPI over HTTP
+           | with curl; PyPI only by exact name, it has no search). Not brew,
+           | go or rustup: no output here to test a parser against, or no
+           | search. A source that did not answer is named, never left out
+           | in silence. Text from the network loses its control characters,
+           | and a name that could not be a package's is dropped.
+           | `install` takes the identical name only; near spellings are
+           | rows for a person to pick from, never picked for them. Several
+           | sources: it asks, and with nobody there it stops, also when a
+           | source did not answer. Results carry an id `install` takes, and
+           | `--dry-run` answers in JSON, for scripts and AI agents.
+           | Tools that ask for themselves (pacman, helper, flatpak) do;
+           | cargo, uv, pipx and npm would start at once and run code from
+           | the internet, so paclens asks, and no is the default.
+           | `pacman -Qu` not empty means pacman's database is ahead of the
+           | system: then `-Syu` with the package, not `-S` (§3).
+           | For the AUR: maintainer, votes and age are shown, no verdict.
 ```
 
 ---

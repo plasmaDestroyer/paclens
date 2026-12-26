@@ -1,0 +1,12 @@
+extra/repgrep 0.17.1-1
+    An interactive command line replacer for ripgrep
+extra/ripgrep 16.0.0-1 [installed]
+    A search tool that combines the usability of ag with the raw speed of grep
+extra/ripgrep-all 0.10.10-3 [installed]
+    rga: ripgrep, but also search in PDFs, E-Books, Office documents, zip, tar.gz, etc.
+core/zlib 1:1.4-1 [installed]
+    Compression library implementing the deflate compression method found in gzip and PKZIP
+extra/zlib-ng-compat 2.3.3-1
+    zlib replacement with optimizations for next generation systems (zlib compat)
+core/gcc 16.2.1+r23+gd564253eb6c8-1 [installed]
+    The GNU Compiler Collection - C and C++ frontends

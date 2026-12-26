@@ -1955,3 +1955,171 @@ fn rebuild_runs_the_helper_on_installed_aur_packages_only() -> anyhow::Result<()
     std::fs::remove_dir_all(home)?;
     Ok(())
 }
+
+/// Stubs for an install: pacman and cargo both have `demo`; each command that
+/// changes something writes itself to `ran`.
+fn install_stubs(home: &Path, pending: &str) -> anyhow::Result<()> {
+    let pacman = format!(
+        r#"case "$1" in
+-Ss) [ "${{3,,}}" = demo ] && printf 'extra/demo 1-1\n    A demo\nextra/demo-extras 1-1\n    More\n' ;;
+-Qu) printf '{pending}'; [ -n '{pending}' ] ;;
+-S*) printf ':: Proceed with installation? [Y/n] '; read -r a; echo "pacman $* [$a]" >> "$HOME/ran" ;;
+-Q*) exit 0 ;;
+esac"#
+    );
+    stubs(
+        home,
+        &[
+            ("sudo", SUDO),
+            ("pacman", &pacman),
+            (
+                "cargo",
+                r#"case "$1 $2" in
+"search "*) echo 'demo = "2.0.0"    # Another demo' ;;
+"install --list") ;;
+install*) echo "cargo $*" >> "$HOME/ran" ;;
+esac"#,
+            ),
+        ],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn search_lists_every_source_and_says_what_failed() -> anyhow::Result<()> {
+    let home = sandbox("search");
+    install_stubs(&home, "")?;
+    // No curl here: PyPI cannot be asked.
+    stubs(&home, &[("uv", "")])?;
+    let out = run_isolated(&home, &["search", "demo"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    let first: Vec<&str> = text
+        .lines()
+        .map(|l| l.split(' ').next().unwrap_or(""))
+        .collect();
+    assert_eq!(first, ["demo", "demo", "demo-extras"], "{text}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("uv not searched"), "{err}");
+
+    let out = run_isolated(
+        &home,
+        &["search", "demo", "--format", "json", "--limit", "1"],
+    );
+    let json = json_stdout(&out);
+    assert_eq!(json["total"], 3);
+    assert_eq!(json["results"][0]["source"], "pacman");
+    assert_eq!(json["not_searched"][0]["source"], "uv");
+
+    assert!(
+        !run_isolated(&home, &["search", "nothing", "--only", "pacman"])
+            .status
+            .success()
+    );
+    assert!(
+        !run_isolated(&home, &["search", "--", "--root=/"])
+            .status
+            .success()
+    );
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+fn run_isolated(home: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(BIN)
+        .arg("--no-color")
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", home.join("bin"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run paclens")
+}
+
+#[test]
+fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
+    let home = sandbox("install");
+    install_stubs(&home, "")?;
+    let ran = || std::fs::read_to_string(home.join("ran")).unwrap_or_default();
+
+    // Two sources, enter is the first; pacman asks its own question.
+    let (raw, status) = drive(
+        &home,
+        &["install", "demo"],
+        &[
+            ("install which?", "\r"),
+            ("Proceed with installation?", "y\r"),
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&raw);
+    assert!(status.success(), "{text}");
+    assert_eq!(ran(), "pacman -S extra/demo [y]\n");
+    assert!(text.contains("sudo pacman -S extra/demo"), "{text}");
+
+    // cargo asks nothing, so paclens does, and no is the default.
+    for (answer, after) in [("\r", ""), ("y\r", "cargo install demo\n")] {
+        std::fs::remove_file(home.join("ran")).ok();
+        let (_, status) = drive(
+            &home,
+            &["install", "cargo:demo"],
+            &[("Run it? [y/N]", answer)],
+        )?;
+        assert!(status.success());
+        assert_eq!(ran(), after);
+    }
+
+    // Nobody to ask: nothing runs. A preview says which are meant.
+    std::fs::remove_file(home.join("ran")).ok();
+    let out = run_isolated(&home, &["install", "pacman:demo"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("needs a terminal"));
+    let out = run_isolated(&home, &["install", "demo", "--dry-run"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("pacman:demo, cargo:demo"));
+    // Nearly the name is not the name.
+    let out = run_isolated(&home, &["install", "pacman:Demo", "--dry-run"]);
+    assert!(!out.status.success(), "{out:?}");
+    // With a source silent, a bare name is not settled.
+    stubs(&home, &[("uv", ""), ("cargo", "")])?;
+    let out = run_isolated(&home, &["install", "demo", "--dry-run"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("not every source"),
+        "{err}"
+    );
+    assert_eq!(ran(), "");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// A package ahead of the rest of the system is a partial upgrade.
+#[test]
+fn install_updates_the_system_first_while_updates_are_pending() -> anyhow::Result<()> {
+    let home = sandbox("install-pending");
+    install_stubs(&home, "a 1-1 -> 2-1\\n")?;
+    let out = run_isolated(&home, &["install", "pacman:demo", "--dry-run"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(text.contains("1 update is pending"), "{text}");
+    assert!(text.contains("$ sudo pacman -Syu extra/demo"), "{text}");
+    let args = ["install", "pacman:demo", "--dry-run", "--format", "json"];
+    let json = json_stdout(&run_isolated(&home, &args));
+    assert_eq!(json["install"][0], "pacman:demo");
+    assert_eq!(json["pending_updates"], 1);
+    let step = &json["steps"][0];
+    assert_eq!(step["command"].as_array().map(Vec::len), Some(4));
+    assert_eq!(
+        (&step["root"], &step["tool_asks"]),
+        (&true.into(), &true.into())
+    );
+    // cargo's own do not touch the system.
+    let out = run_isolated(&home, &["install", "cargo:demo", "--dry-run"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text, "$ cargo install demo\n");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
