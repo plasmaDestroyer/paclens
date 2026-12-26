@@ -96,9 +96,10 @@ impl SearchView {
         let (tx, made) = mpsc::channel();
         std::thread::spawn(move || {
             let runner = runner();
-            // A mark can be older than the settings of its tool.
-            let made = search::same_origin(&runner, &picks)
-                .map(|()| prepare(&runner, &scan, &picks, false, &update, tool.as_deref()));
+            let made = prepare(&runner, &scan, &picks, false, &update, tool.as_deref());
+            // A mark can be older than the settings of its tool. Asked last:
+            // pacman can take a while, and they can change meanwhile.
+            let made = search::same_origin(&runner, &picks).map(|()| made);
             let _ = tx.send(made);
         });
         self.check = Some(Check { made, run });

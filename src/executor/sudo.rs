@@ -45,10 +45,10 @@ pub fn needed_by(step: &crate::model::ActionStep) -> bool {
 }
 
 /// The step to lock sudo again after: the last one that needs it, when more
-/// updates follow. Those can run third-party build scripts in the same
+/// updates or installs follow. Those can run third-party build scripts in the same
 /// terminal. A hook can need sudo too, whatever it is.
 pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option<usize> {
-    use crate::model::ActionKind::Update;
+    use crate::model::ActionKind::{Install, Update};
     if !worth_priming(plan, tool) {
         return None;
     }
@@ -60,7 +60,7 @@ pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option
     plan.steps[last + 1..]
         .iter()
         .filter(runs)
-        .any(|st| st.kind == Update)
+        .any(|st| matches!(st.kind, Update | Install))
         .then_some(last)
 }
 
@@ -201,6 +201,15 @@ mod tests {
             Some(1)
         );
         assert_eq!(at(vec![cargo()], Some("sudo")), None, "never unlocked");
+        // It asks, so it stays in the terminal: locked before it starts.
+        let install = |id, root| step(id, root, ActionKind::Install);
+        assert_eq!(
+            at(
+                vec![install("pacman", true), install("flatpak", false)],
+                Some("sudo")
+            ),
+            Some(0)
+        );
         assert_eq!(at(vec![pacman(), cargo()], Some("doas")), None);
         assert_eq!(
             at(vec![pacman(), cargo(), hook()], Some("sudo")),
