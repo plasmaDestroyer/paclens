@@ -48,9 +48,52 @@ pub struct AurFacts {
 }
 
 impl Hit {
+    /// Where in its source it is, when a name there can mean several things:
+    /// `extra`, `system/flathub`.
+    pub fn place(&self) -> Option<String> {
+        match (self.source.as_str(), self.scope) {
+            ("pacman", _) => Some(self.repo.clone()),
+            ("flatpak", Some(scope)) => Some(format!("{}/{}", scope.label(), self.repo)),
+            _ => None,
+        }
+    }
+
     /// Names it and nothing else; `install` takes it back.
     pub fn id(&self) -> String {
-        format!("{}:{}", self.source, self.name)
+        match self.place() {
+            Some(place) => format!("{}:{place}/{}", self.source, self.name),
+            None => format!("{}:{}", self.source, self.name),
+        }
+    }
+}
+
+/// What to install: `name`, `source:name`, or an id from [`Hit::id`].
+#[derive(Debug, PartialEq)]
+pub struct Target<'a> {
+    pub source: Option<&'a str>,
+    place: Option<&'a str>,
+    pub name: &'a str,
+}
+
+impl<'a> Target<'a> {
+    pub fn parse(text: &'a str, is_source: impl Fn(&str) -> bool) -> Self {
+        let Some((source, rest)) = text.split_once(':').filter(|(s, _)| is_source(s)) else {
+            return Target {
+                source: None,
+                place: None,
+                name: text,
+            };
+        };
+        // An npm name has a slash of its own.
+        let split = match source {
+            "pacman" | "flatpak" => rest.rsplit_once('/'),
+            _ => None,
+        };
+        Target {
+            source: Some(source),
+            place: split.map(|(place, _)| place),
+            name: split.map_or(rest, |(_, name)| name),
+        }
     }
 }
 
@@ -74,12 +117,24 @@ pub enum Choice {
     Nothing(Vec<Hit>),
 }
 
-/// Pick what `name` means. Only the identical name is ever taken without
+/// Pick what `target` means. Only the identical name is ever taken without
 /// asking: `foo-bar` must not become somebody's `foobar`. `person`: somebody
 /// is there to look at a list, so near spellings are worth a row in it.
-pub fn choose(found: &Found, name: &str, person: bool) -> Choice {
+pub fn choose(found: &Found, target: &Target, person: bool) -> Choice {
+    let name = target.name;
     let same = |h: &&Hit| h.name == name;
-    let hits = || found.hits.iter();
+    let mut seen = HashSet::new();
+    let offers: Vec<&Hit> = found
+        .hits
+        .iter()
+        .filter(|h| match target.place {
+            Some(place) => h.place().as_deref() == Some(place),
+            // The first repository in pacman.conf is the one pacman takes,
+            // now and at every update.
+            None => h.source != SourceId::pacman() || seen.insert(&h.name),
+        })
+        .collect();
+    let hits = || offers.iter().copied();
     if let Some(have) = hits().filter(same).find(|h| h.installed) {
         return Choice::Installed(have.clone());
     }
@@ -116,15 +171,11 @@ pub fn search(
     allows: impl Fn(&SourceId) -> bool,
     words: &str,
 ) -> Found {
-    let mut asked: Vec<_> = scan
+    let asked: Vec<_> = scan
         .sources
         .iter()
         .filter(|s| s.available && searchable(&s.kind) && allows(&s.id))
         .collect();
-    // Both install from PyPI: one of them is enough.
-    if asked.iter().any(|s| s.kind == SourceKind::Uv) {
-        asked.retain(|s| s.kind != SourceKind::Pipx);
-    }
     let mut found = Found::default();
     let answers: Vec<_> = std::thread::scope(|scope| {
         let lanes: Vec<_> = asked
@@ -141,6 +192,11 @@ pub fn search(
             Ok(hits) => found.hits.extend(hits.into_iter().filter_map(clean)),
             Err(why) => found.failed.push((id.clone(), plain(&why))),
         }
+    }
+    // Both install from PyPI: uv is enough, unless pipx has it already.
+    if found.hits.iter().any(|h| h.source == SourceId::uv()) {
+        let spare = |h: &Hit| h.source == SourceId::pipx() && !h.installed;
+        found.hits.retain(|h| !spare(h));
     }
     let ranks: Vec<SourceId> = ORDER
         .iter()
@@ -249,6 +305,14 @@ fn ask(
             .map(|out| out.stdout)
             .map_err(|err| err.to_string())
     };
+    // 1 is "nothing found", unless it says what went wrong.
+    let quiet = |bin: &str, args: &[&str]| {
+        let out = checked(runner, bin, args, 1).map_err(|err| err.to_string())?;
+        match out.exit_code == 1 && !out.stderr.trim().is_empty() {
+            true => Err(out.stderr),
+            false => Ok(out.stdout),
+        }
+    };
     let one_word = !words.contains(' ');
     match kind {
         SourceKind::Pacman => {
@@ -256,12 +320,11 @@ fn ask(
             let escaped = escape_regex(words);
             let mut args = vec!["-Ss", "--"];
             args.extend(escaped.split(' '));
-            // 1: nothing found.
-            Ok(parse_pacman(id, &run("pacman", &args, 1)?))
+            Ok(parse_pacman(id, &quiet("pacman", &args)?))
         }
         SourceKind::Aur => {
             let api = "https://aur.archlinux.org/rpc/v5";
-            let get = |url: String| run("curl", &["-fsSL", &url], 0);
+            let get = |url: String| fetch(runner, &url)?.ok_or("HTTP 404".to_string());
             let found = get(format!("{api}/search/{}?by=name-desc", encode(words)))?;
             let mut hits = match parse_aur(id, &found) {
                 // Too short, or too many results: still find it by name.
@@ -270,18 +333,36 @@ fn ask(
                 }
                 other => other?,
             };
-            let mine = run("pacman", &["-Qmq"], 1)?;
-            mark(&mut hits, mine.lines());
+            // In no repository: built here, or left from one that is gone.
+            let foreign = quiet("pacman", &["-Qmq"])?;
+            let foreign: HashSet<&str> = foreign.lines().collect();
+            let names = hits.iter().map(|h| h.name.as_str());
+            let mut args = vec!["-Qi", "--"];
+            args.extend(names.filter(|n| foreign.contains(n)));
+            if args.len() > 2 {
+                let mut mine = super::pacman::parse_qi(&run("pacman", &args, 0)?);
+                mine.retain(crate::analyzer::provenance::built_here);
+                mark(&mut hits, mine.iter().map(|p| p.name.as_str()));
+            }
             Ok(hits)
         }
+        // Each installation has its own remotes and its own apps.
         SourceKind::Flatpak => {
-            let columns = "--columns=application,name,description,version,remotes";
-            let found = run("flatpak", &["search", columns, words], 0)?;
-            let remotes = run("flatpak", &["remotes", "--columns=name,options"], 0)?;
-            let mut hits = parse_flatpak(id, &found, &remotes);
-            let mine = run("flatpak", &["list", "--columns=application"], 0)?;
-            mark(&mut hits, mine.lines());
-            Ok(hits)
+            let mut all = Vec::new();
+            for scope in [FlatpakScope::User, FlatpakScope::System] {
+                let flag = scope.flag();
+                let remotes = run("flatpak", &["remotes", flag, "--columns=name"], 0)?;
+                if remotes.trim().is_empty() {
+                    continue;
+                }
+                let columns = "--columns=application,name,description,version,remotes";
+                let found = run("flatpak", &["search", flag, columns, words], 0)?;
+                let mut hits = parse_flatpak(id, &found, &remotes, scope);
+                let mine = run("flatpak", &["list", flag, "--columns=application"], 0)?;
+                mark(&mut hits, mine.lines());
+                all.extend(hits);
+            }
+            Ok(all)
         }
         SourceKind::Cargo => {
             let found = run("cargo", &["search", "--limit", "20", "--", words], 0)?;
@@ -293,9 +374,14 @@ fn ask(
         }
         // PyPI has no search, only a page per name.
         SourceKind::Uv | SourceKind::Pipx if one_word => {
+            if super::pypi_index::is_own(kind) {
+                return Err("set up with its own package index, only PyPI is searched".into());
+            }
             let url = format!("https://pypi.org/pypi/{}/json", encode(words));
-            // 22: no such page.
-            let mut hits = parse_pypi(id, &run("curl", &["-fsSL", &url], 22)?);
+            let mut hits = match fetch(runner, &url)? {
+                Some(page) => parse_pypi(id, &page)?,
+                None => Vec::new(),
+            };
             let mine = match kind {
                 SourceKind::Uv => run("uv", &["tool", "list"], 0)?,
                 _ => run("pipx", &["list", "--short"], 0)?,
@@ -304,8 +390,14 @@ fn ask(
             Ok(hits)
         }
         SourceKind::Npm => {
-            let args = ["search", "--json", "--searchlimit=20", "--", words];
+            // Global: `install -g` does not read a project's .npmrc either.
+            const GLOBAL: &str = "--location=global";
+            let args = ["search", GLOBAL, "--json", "--searchlimit=20", "--", words];
             let mut hits = parse_npm(id, &run("npm", &args, 0)?)?;
+            if hits.iter().any(|h| h.name.starts_with('@')) {
+                let config = run("npm", &["config", "ls", GLOBAL, "--json"], 0)?;
+                drop_other_registries(&mut hits, &config)?;
+            }
             let args = ["ls", "-g", "--depth=0", "--parseable", "--long"];
             let mine = super::npm::parse_ls(&run("npm", &args, 0)?);
             mark(&mut hits, mine.iter().map(|(_, name, _)| name.as_str()));
@@ -313,6 +405,30 @@ fn ask(
         }
         _ => Ok(Vec::new()),
     }
+}
+
+/// `None`: no such page. Any other trouble is an error, never "not found".
+fn fetch(runner: &dyn CommandRunner, url: &str) -> Result<Option<String>, String> {
+    let out = checked(runner, "curl", &["-sSL", "-w", "\\n%{http_code}", url], 0)
+        .map_err(|err| err.to_string())?;
+    match out.stdout.rsplit_once('\n') {
+        Some((page, "200")) => Ok(Some(page.into())),
+        Some((_, "404")) => Ok(None),
+        other => Err(format!("HTTP {}", other.map_or("?", |(_, code)| code))),
+    }
+}
+
+/// npm can take a scope (`@name/…`) from another registry than the one it
+/// searches: what was found is then not what it would install.
+fn drop_other_registries(hits: &mut Vec<Hit>, config: &str) -> Result<(), String> {
+    let config: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(config).map_err(|e| format!("npm config: {e}"))?;
+    hits.retain(|h| {
+        let scope = h.name.split_once('/').map(|(scope, _)| scope);
+        let own = scope.and_then(|scope| config.get(&format!("{scope}:registry")));
+        own.is_none_or(|own| Some(own) == config.get("registry"))
+    });
+    Ok(())
 }
 
 fn mark<'a>(hits: &mut [Hit], installed: impl Iterator<Item = &'a str>) {
@@ -406,33 +522,28 @@ fn parse_aur(id: &SourceId, json: &str) -> Result<Vec<Hit>, String> {
         .collect())
 }
 
-/// `remotes` says which installation knows a remote; yours wins over the
-/// system's, which needs root.
-fn parse_flatpak(id: &SourceId, out: &str, remotes: &str) -> Vec<Hit> {
-    let yours: HashSet<&str> = remotes
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .filter(|(_, options)| options.split(',').any(|o| o == "user"))
-        .map(|(name, _)| name)
-        .collect();
-    out.lines()
-        .filter_map(|line| {
-            let mut cols = line.split('\t');
-            let (app, title, about) = (cols.next()?, cols.next()?, cols.next()?);
-            let (version, from) = (cols.next()?, cols.next()?);
-            let own = from.split(',').find(|r| yours.contains(r));
-            let scope = match own {
-                Some(_) => FlatpakScope::User,
-                None => FlatpakScope::System,
-            };
-            let remote = own.or_else(|| from.split(',').next())?;
-            Some(Hit {
-                title: Some(title.into()),
-                scope: Some(scope),
-                ..hit(id, app, version, about, remote)
-            })
-        })
-        .collect()
+/// One installation's answer: a hit for every remote of it that has the app.
+fn parse_flatpak(id: &SourceId, out: &str, remotes: &str, scope: FlatpakScope) -> Vec<Hit> {
+    let remotes: HashSet<&str> = remotes.lines().map(str::trim).collect();
+    let mut seen = HashSet::new();
+    let mut hits = Vec::new();
+    for line in out.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        let &[app, title, about, version, from] = cols.as_slice() else {
+            continue;
+        };
+        for remote in from.split(',').filter(|r| remotes.contains(r)) {
+            // A row for each branch; flatpak asks which.
+            if seen.insert((app, remote)) {
+                hits.push(Hit {
+                    title: Some(title.into()),
+                    scope: Some(scope),
+                    ..hit(id, app, version, about, remote)
+                });
+            }
+        }
+    }
+    hits
 }
 
 /// `name = "1.0"    # description`.
@@ -465,7 +576,7 @@ fn parse_npm(id: &SourceId, json: &str) -> Result<Vec<Hit>, String> {
         .collect())
 }
 
-fn parse_pypi(id: &SourceId, json: &str) -> Vec<Hit> {
+fn parse_pypi(id: &SourceId, json: &str) -> Result<Vec<Hit>, String> {
     #[derive(Deserialize)]
     struct Page {
         info: Info,
@@ -476,13 +587,9 @@ fn parse_pypi(id: &SourceId, json: &str) -> Vec<Hit> {
         version: String,
         summary: Option<String>,
     }
-    let page: Option<Page> = serde_json::from_str(json).ok();
-    page.map(|Page { info }| {
-        let about = info.summary.unwrap_or_default();
-        hit(id, &info.name, &info.version, &about, "pypi")
-    })
-    .into_iter()
-    .collect()
+    let Page { info } = serde_json::from_str(json).map_err(|e| format!("PyPI answer: {e}"))?;
+    let about = info.summary.unwrap_or_default();
+    Ok(vec![hit(id, &info.name, &info.version, &about, "pypi")])
 }
 
 #[cfg(test)]
@@ -499,9 +606,6 @@ mod tests {
     const CARGO: &str = include_str!("../../tests/fixtures/search/cargo.txt");
     const NPM: &str = include_str!("../../tests/fixtures/search/npm.json");
     const PYPI: &str = include_str!("../../tests/fixtures/search/pypi-ruff.json");
-    const REMOTES: &str = "flathub\tsystem\nladybird\tuser\n";
-    const FLATPAK_SEARCH: &str =
-        "flatpak search --columns=application,name,description,version,remotes";
 
     fn named<'a>(hits: &'a [Hit], name: &str) -> &'a Hit {
         hits.iter().find(|h| h.name == name).unwrap()
@@ -545,25 +649,89 @@ mod tests {
     }
 
     #[test]
-    fn flatpak_prefers_the_remote_that_needs_no_root() {
+    fn flatpak_offers_every_remote_of_an_installation() {
         let id = SourceId::flatpak();
-        let app = |hits: Vec<Hit>| named(&hits, "md.obsidian.Obsidian").clone();
-        let obsidian = app(parse_flatpak(&id, FLATPAK, REMOTES));
+        let hits = parse_flatpak(&id, FLATPAK, "flathub\n", FlatpakScope::System);
+        let obsidian = named(&hits, "md.obsidian.Obsidian");
         assert_eq!(obsidian.title.as_deref(), Some("Obsidian"));
-        assert_eq!(obsidian.scope, Some(FlatpakScope::System));
-        let yours = app(parse_flatpak(
-            &id,
-            FLATPAK,
-            "flathub\tsystem\nflathub\tuser\n",
-        ));
-        assert_eq!(yours.scope, Some(FlatpakScope::User));
-        let two = "a.b.C\tC\tx\t1\tfedora,ladybird\n";
-        let hit = &parse_flatpak(&id, two, REMOTES)[0];
+        assert_eq!(obsidian.id(), "flatpak:system/flathub/md.obsidian.Obsidian");
+        let two = "a.b.C\tC\tx\t1\tfedora,testing,gone\na.b.C\tC\tx\t2\ttesting\n";
+        let hits = parse_flatpak(&id, two, "fedora\ntesting\n", FlatpakScope::User);
+        let ids: Vec<String> = hits.iter().map(Hit::id).collect();
         assert_eq!(
-            (hit.repo.as_str(), hit.scope),
-            ("ladybird", Some(FlatpakScope::User))
+            ids,
+            ["flatpak:user/fedora/a.b.C", "flatpak:user/testing/a.b.C"]
         );
-        assert!(parse_flatpak(&id, "No matches found\n", REMOTES).is_empty());
+        let none = "No matches found\n";
+        assert!(parse_flatpak(&id, none, "flathub\n", FlatpakScope::System).is_empty());
+    }
+
+    #[test]
+    fn each_flatpak_installation_answers_for_itself() {
+        let columns = "--columns=application,name,description,version,remotes";
+        let row = |remote: &str| format!("a.b.C\tC\tx\t1\t{remote}\n");
+        let runner = MockRunner::new()
+            .with("flatpak remotes --user --columns=name", "testing\n", 0)
+            .with("flatpak remotes --system --columns=name", "flathub\n", 0)
+            .with(
+                &format!("flatpak search --user {columns} a.b.C"),
+                &row("testing"),
+                0,
+            )
+            .with(
+                &format!("flatpak search --system {columns} a.b.C"),
+                &row("flathub"),
+                0,
+            )
+            .with("flatpak list --user --columns=application", "a.b.C\n", 0)
+            .with("flatpak list --system --columns=application", "", 0);
+        let scan = scan(&[(SourceId::flatpak(), SourceKind::Flatpak)]);
+        let found = search(&runner, &scan, |_| true, "a.b.C");
+        assert!(found.failed.is_empty(), "{:?}", found.failed);
+        let take = |text: &str| choose(&found, &Target::parse(text, |s| s == "flatpak"), false);
+        assert!(matches!(take("a.b.C"), Choice::Installed(h) if h.repo == "testing"));
+        // The other installation does not have it.
+        let system = take("flatpak:system/flathub/a.b.C");
+        assert!(matches!(system, Choice::One(h) if h.scope == Some(FlatpakScope::System)));
+        assert!(matches!(
+            take("flatpak:user/flathub/a.b.C"),
+            Choice::Nothing(_)
+        ));
+    }
+
+    #[test]
+    fn a_target_names_a_source_and_a_place() {
+        let parse = |text| {
+            let t = Target::parse(text, |s| ["pacman", "flatpak", "npm", "aur"].contains(&s));
+            (t.source, t.place, t.name)
+        };
+        assert_eq!(parse("fd"), (None, None, "fd"));
+        assert_eq!(parse("what:fd"), (None, None, "what:fd"));
+        assert_eq!(parse("aur:fd"), (Some("aur"), None, "fd"));
+        assert_eq!(
+            parse("pacman:extra/fd"),
+            (Some("pacman"), Some("extra"), "fd")
+        );
+        assert_eq!(parse("npm:@a/b"), (Some("npm"), None, "@a/b"));
+        assert_eq!(
+            parse("flatpak:user/x/a.b.C"),
+            (Some("flatpak"), Some("user/x"), "a.b.C")
+        );
+    }
+
+    /// pacman takes the first repository in its config, so that one is meant.
+    #[test]
+    fn a_name_in_two_repositories_is_the_first_ones() {
+        let id = SourceId::pacman();
+        let found = Found {
+            hits: ["core", "extra"].map(|r| hit(&id, "fd", "1", "", r)).into(),
+            failed: Vec::new(),
+        };
+        let take = |text| choose(&found, &Target::parse(text, |s| s == "pacman"), false);
+        assert!(matches!(take("fd"), Choice::One(h) if h.repo == "core"));
+        assert!(matches!(take("pacman:fd"), Choice::One(h) if h.repo == "core"));
+        assert!(matches!(take("pacman:extra/fd"), Choice::One(h) if h.repo == "extra"));
+        assert!(matches!(take("pacman:testing/fd"), Choice::Nothing(_)));
     }
 
     #[test]
@@ -575,9 +743,9 @@ mod tests {
         let hits = parse_npm(&SourceId::npm(), NPM).unwrap();
         assert_eq!(hits[1].name, "@vscode/ripgrep-linux-x64");
         assert!(parse_npm(&SourceId::npm(), "[]").unwrap().is_empty());
-        let hits = parse_pypi(&SourceId::uv(), PYPI);
+        let hits = parse_pypi(&SourceId::uv(), PYPI).unwrap();
         assert_eq!((hits[0].name.as_str(), hits.len()), ("ruff", 1));
-        assert!(parse_pypi(&SourceId::uv(), "").is_empty(), "no such page");
+        assert!(parse_pypi(&SourceId::uv(), "").is_err(), "no answer");
     }
 
     #[test]
@@ -608,23 +776,22 @@ mod tests {
                 .collect(),
             failed: Vec::new(),
         };
+        let pick =
+            |f: &Found, name: &str, person| choose(f, &Target::parse(name, |_| false), person);
         let one = some(&[("foobar", false)]);
         let foobar = one.hits[0].clone();
-        assert_eq!(choose(&one, "foobar", false), Choice::One(foobar.clone()));
+        assert_eq!(pick(&one, "foobar", false), Choice::One(foobar.clone()));
         // A look-alike: a person sees it, nobody else gets it.
         assert_eq!(
-            choose(&one, "foo-bar", true),
+            pick(&one, "foo-bar", true),
             Choice::Several(vec![foobar.clone()])
         );
-        assert_eq!(
-            choose(&one, "foo-bar", false),
-            Choice::Nothing(vec![foobar])
-        );
+        assert_eq!(pick(&one, "foo-bar", false), Choice::Nothing(vec![foobar]));
         let both = some(&[("a", false), ("a", false), ("A", false)]);
-        assert!(matches!(choose(&both, "a", true), Choice::Several(v) if v.len() == 3));
-        assert!(matches!(choose(&both, "a", false), Choice::Several(v) if v.len() == 2));
+        assert!(matches!(pick(&both, "a", true), Choice::Several(v) if v.len() == 3));
+        assert!(matches!(pick(&both, "a", false), Choice::Several(v) if v.len() == 2));
         let have = some(&[("a", false), ("a", true)]);
-        assert!(matches!(choose(&have, "a", true), Choice::Installed(h) if h.installed));
+        assert!(matches!(pick(&have, "a", true), Choice::Installed(h) if h.installed));
     }
 
     /// From the network into a terminal and an argv.
@@ -674,26 +841,48 @@ mod tests {
     #[test]
     fn one_source_failing_keeps_the_others_and_is_named() {
         let runner = MockRunner::new()
-            .with("pacman -Ss -- obsidian", "", 1)
-            .with(&format!("{FLATPAK_SEARCH} obsidian"), FLATPAK, 0)
-            .with("flatpak remotes --columns=name,options", REMOTES, 0)
-            .with(
-                "flatpak list --columns=application",
-                "md.obsidian.Obsidian\n",
-                0,
-            );
+            .with("pacman -Ss -- fd", "extra/fd 1-1\n    x\n", 0)
+            .with("pacman -Ss -- none", "", 1)
+            .fails("pacman -Ss -- broken", "error: database is not there", 1);
         let scan = scan(&[
             (SourceId::pacman(), SourceKind::Pacman),
             (SourceId::npm(), SourceKind::Npm),
-            (SourceId::flatpak(), SourceKind::Flatpak),
         ]);
-        let found = search(&runner, &scan, |_| true, "obsidian");
-        assert_eq!(found.hits[0].name, "md.obsidian.Obsidian");
-        assert!(found.hits[0].installed);
+        let found = search(&runner, &scan, |_| true, "fd");
+        assert_eq!(found.hits[0].id(), "pacman:extra/fd");
         assert_eq!(found.failed.len(), 1);
         assert_eq!(found.failed[0].0, SourceId::npm());
-        let none = search(&runner, &scan, |id| *id == SourceId::pacman(), "obsidian");
+        let pacman = |words| search(&runner, &scan, |id| *id == SourceId::pacman(), words);
+        let none = pacman("none");
         assert!(none.hits.is_empty() && none.failed.is_empty());
+        assert!(pacman("broken").failed[0].1.contains("not there"));
+    }
+
+    /// Only a 404 means there is no such page.
+    #[test]
+    fn a_page_that_is_missing_is_not_one_that_fails() {
+        let get = |answer: &str| {
+            let runner = MockRunner::new().with("curl -sSL -w \\n%{http_code} u", answer, 0);
+            fetch(&runner, "u")
+        };
+        assert_eq!(get("{}\n\n200"), Ok(Some("{}\n".into())));
+        assert_eq!(get("<html>\n404"), Ok(None));
+        assert_eq!(get("busy\n503"), Err("HTTP 503".into()));
+        assert_eq!(get("\n403"), Err("HTTP 403".into()));
+    }
+
+    #[test]
+    fn npm_scopes_from_another_registry_are_left_out() {
+        let id = SourceId::npm();
+        let mut hits: Vec<Hit> = ["fd", "@a/fd", "@b/fd"]
+            .map(|name| hit(&id, name, "1", "", "npm"))
+            .into();
+        let config =
+            r#"{"registry":"https://r/","@a:registry":"https://own/","@b:registry":"https://r/"}"#;
+        drop_other_registries(&mut hits, config).unwrap();
+        let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["fd", "@b/fd"]);
+        assert!(drop_other_registries(&mut hits, "?").is_err());
     }
 
     #[test]
@@ -717,14 +906,23 @@ mod tests {
 
     #[test]
     fn an_aur_name_with_too_many_results_is_still_found() {
-        let api = "curl -fsSL https://aur.archlinux.org/rpc/v5";
+        let api = "curl -sSL -w \\n%{http_code} https://aur.archlinux.org/rpc/v5";
+        let ok = |json: &str| format!("{json}\n200");
         let runner = MockRunner::new()
-            .with(&format!("{api}/search/go?by=name-desc"), TOO_MANY, 0)
-            .with(&format!("{api}/info?arg%5B%5D=go"), AUR, 0)
-            .with("pacman -Qmq", "ripgrep-git\n", 0);
+            .with(&format!("{api}/search/go?by=name-desc"), &ok(TOO_MANY), 0)
+            .with(&format!("{api}/info?arg%5B%5D=go"), &ok(AUR), 0)
+            .with("pacman -Qmq", "other\nripgrep-all-git\nripgrep-git\n", 0)
+            // One built here, one from a repository that is gone.
+            .with(
+                "pacman -Qi -- ripgrep-all-git ripgrep-git",
+                "Name : ripgrep-all-git\nVersion : 1-1\nPackager : A <a@b>\nValidated By : SHA-256 Sum  Signature\n\n\
+                 Name : ripgrep-git\nVersion : 1-1\nPackager : Unknown Packager\nValidated By : None\n",
+                0,
+            );
         let scan = scan(&[(SourceId::aur(), SourceKind::Aur)]);
         let found = search(&runner, &scan, |_| true, "go");
         assert!(found.failed.is_empty(), "{:?}", found.failed);
         assert!(named(&found.hits, "ripgrep-git").installed);
+        assert!(!named(&found.hits, "ripgrep-all-git").installed);
     }
 }

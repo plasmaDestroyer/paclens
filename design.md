@@ -3070,9 +3070,28 @@ YYYY-MM-DD | no --noconfirm for pacman
            | `pacman -Qu` not empty means pacman's database is ahead of the
            | system: then `-Syu` with the package, not `-S` (§3).
            | For the AUR: maintainer, votes and age are shown, no verdict.
-           | What needs sudo runs first; then `sudo -k`, before cargo, uv,
-           | pipx, npm or a user Flatpak: nobody has vetted a new package's
-           | build script. Enter takes row 1 only when it is the name typed.
+           | What needs sudo runs first. Enter takes row 1 only when it is
+           | the name typed.
+
+2026-12-27 | sudo stays unlocked only for steps that need it (user decision)
+           | Replaces, for the shell, the 2026-12-24 choice to leave it open
+           | for all. pacman, the AUR helper, restarts and the user's hooks
+           | keep the terminal. Every other step runs without a controlling
+           | terminal (`TIOCNOTTY`): it prints, reads keys and gets ^C as
+           | before, but sudo files a remembered password under terminal and
+           | session, so nothing there finds it. No second password for the
+           | service question, and no `sudo -k`. A step that calls sudo itself
+           | fails instead. With `timestamp_type=global` in sudoers it does
+           | not help. AUR builds are still in reach: paru needs sudo. The
+           | dashboard keeps its `sudo -k`.
+
+2026-12-27 | What is installed is what was found (Sol's review)
+           | An id says where: `pacman:extra/fd`, `flatpak:user/flathub/…`.
+           | A bare pacman name means the first repository in pacman.conf, as
+           | it does to pacman. Flatpak's two installations are searched one
+           | by one. uv and pipx with an index of their own are not searched,
+           | npm scopes from another registry are left out. Only a 404 is
+           | "not there"; any other failure is named. Hooks run after a yes.
 
 2026-12-27 | The desktop app has its own repository (user decision, #83)
            | paclens stays one plain cargo package with nothing graphical in

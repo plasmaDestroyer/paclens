@@ -1972,9 +1972,7 @@ esac"#
         &[
             (
                 "sudo",
-                r#"[ "$1" = -k ] && [ -e "$HOME/stuck" ] && exit 1
-[ "$1" = -k ] && { echo locked >> "$HOME/ran"; exit 0; }
-[ "$1" = -n ] && shift
+                r#"[ "$1" = -n ] && shift
 [ "$1" = -v ] && { [ ! -e "$HOME/denied" ]; exit; }
 exec "$@""#,
             ),
@@ -1984,7 +1982,9 @@ exec "$@""#,
                 r#"case "$1 $2" in
 "search "*) echo 'demo = "2.0.0"    # Another demo' ;;
 "install --list") ;;
-install*) echo "cargo $*" >> "$HOME/ran" ;;
+install*) (: </dev/tty) 2>/dev/null && echo "cargo could use sudo" >> "$HOME/ran"
+[ -t 1 ] || echo "cargo is blind" >> "$HOME/ran"
+echo "cargo $*" >> "$HOME/ran" ;;
 esac"#,
             ),
         ],
@@ -2079,7 +2079,8 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
         assert_eq!(ran(), after);
     }
 
-    // Whatever the order asked for, cargo's build scripts find sudo locked.
+    // Whatever the order asked for, pacman is first, and cargo's build
+    // scripts do not have the terminal sudo knows (the stub looks).
     std::fs::remove_file(home.join("ran")).ok();
     let both = ["install", "cargo:demo", "pacman:demo"];
     let (raw, status) = drive(
@@ -2091,45 +2092,14 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
         ],
     )?;
     assert!(status.success(), "{}", String::from_utf8_lossy(&raw));
-    assert_eq!(
-        ran(),
-        "pacman -S extra/demo [y]\nlocked\ncargo install demo\n"
-    );
+    assert_eq!(ran(), "pacman -S extra/demo [y]\ncargo install demo\n");
     let out = run_isolated(
         &home,
         &[&both[..], &["--dry-run", "--format", "json"]].concat(),
     );
-    let steps = &json_stdout(&out)["steps"];
-    assert_eq!(steps[0]["locks_sudo"], false, "{steps}");
-    assert_eq!(steps[1]["locks_sudo"], true, "{steps}");
-    // sudo that will not lock stops every installer, not only the first.
-    std::fs::remove_file(home.join("ran")).ok();
-    std::fs::write(home.join("stuck"), "")?;
-    stubs(
-        &home,
-        &[
-            (
-                "uv",
-                r#"case "$1 $2" in "tool install") echo "uv $*" >> "$HOME/ran" ;; esac"#,
-            ),
-            ("curl", r#"echo '{"info":{"name":"demo","version":"1"}}'"#),
-        ],
-    )?;
-    let (raw, status) = drive(
-        &home,
-        &["install", "pacman:demo", "cargo:demo", "uv:demo"],
-        &[
-            ("Run it? [y/N]", "y\r"),
-            ("Proceed with installation?", "y\r"),
-        ],
-    )?;
-    let text = String::from_utf8_lossy(&raw);
-    assert!(!status.success(), "{text}");
-    assert!(text.contains("uv tool install demo"), "{text}");
-    assert_eq!(ran(), "pacman -S extra/demo [y]\n", "{text}");
-    for stub in ["bin/uv", "bin/curl", "stuck"] {
-        std::fs::remove_file(home.join(stub))?;
-    }
+    let json = json_stdout(&out);
+    assert_eq!(json["authenticate"][1], "-v", "{json}");
+    assert_eq!(json["install"][1], "pacman:extra/demo", "{json}");
     // No password, no install.
     std::fs::remove_file(home.join("ran")).ok();
     std::fs::write(home.join("denied"), "")?;
@@ -2144,7 +2114,7 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
     assert!(String::from_utf8_lossy(&out.stderr).contains("needs a terminal"));
     let out = run_isolated(&home, &["install", "demo", "--dry-run"]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("pacman:demo, cargo:demo"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("pacman:extra/demo, cargo:demo"));
     // Nearly the name is not the name.
     let out = run_isolated(&home, &["install", "pacman:Demo", "--dry-run"]);
     assert!(!out.status.success(), "{out:?}");
@@ -2161,6 +2131,32 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// They would run before pacman gets to ask anything.
+#[test]
+fn install_asks_before_your_own_hooks_run() -> anyhow::Result<()> {
+    let home = sandbox("install-hooks");
+    install_stubs(&home, "a 1-1 -> 2-1\\n")?;
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(
+        config.join("config.toml"),
+        "[update]\npre_commands = [\"echo hook >> $HOME/ran\"]\n",
+    )?;
+    let ran = || std::fs::read_to_string(home.join("ran")).unwrap_or_default();
+    let args = ["install", "pacman:demo"];
+    let (raw, _) = drive(&home, &args, &[("Run it? [y/N]", "\r")])?;
+    assert_eq!(ran(), "", "{}", String::from_utf8_lossy(&raw));
+    let steps = [
+        ("Run it? [y/N]", "y\r"),
+        ("Proceed with installation?", "y\r"),
+    ];
+    let (raw, _) = drive(&home, &args, &steps)?;
+    let text = String::from_utf8_lossy(&raw);
+    assert_eq!(ran(), "hook\npacman -Syu extra/demo [y]\n", "{text}");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
 /// A package ahead of the rest of the system is a partial upgrade.
 #[test]
 fn install_updates_the_system_first_while_updates_are_pending() -> anyhow::Result<()> {
@@ -2173,7 +2169,7 @@ fn install_updates_the_system_first_while_updates_are_pending() -> anyhow::Resul
     assert!(text.contains("$ sudo pacman -Syu extra/demo"), "{text}");
     let args = ["install", "pacman:demo", "--dry-run", "--format", "json"];
     let json = json_stdout(&run_isolated(&home, &args));
-    assert_eq!(json["install"][0], "pacman:demo");
+    assert_eq!(json["install"][0], "pacman:extra/demo");
     assert_eq!(json["pending_updates"], 1);
     let step = &json["steps"][0];
     assert_eq!(step["command"].as_array().map(Vec::len), Some(4));

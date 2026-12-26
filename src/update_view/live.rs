@@ -74,8 +74,6 @@ pub struct ViewOptions {
     /// Full auto is on (#27): the `--auto-session` file that says which kind
     /// of step runs. pacman's routine question is answered here.
     pub auto: Option<PathBuf>,
-    /// The commands `sudo -k` runs before ([`sudo::locked_commands`]).
-    pub locked: Vec<Vec<String>>,
 }
 
 /// Runs pacman transactions under the live view, every other step as the
@@ -86,9 +84,6 @@ pub struct ViewRunner {
 
 impl StepRunner for ViewRunner {
     fn run(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
-        if self.opts.locked.iter().any(|command| command == argv) {
-            sudo::lock()?;
-        }
         let pacman = is_pacman_transaction(argv);
         if let Some(file) = &self.opts.auto {
             full_auto::stop_if_interrupted();
@@ -109,12 +104,21 @@ impl StepRunner for ViewRunner {
             result
         } else {
             let from = (crate::executor::LOG_FROM, self.opts.log_from.clone());
-            crate::executor::run_attached(argv, Some(from))
+            crate::executor::run_attached(argv, Some(from), false)
         };
         if let Some(file) = &self.opts.auto {
             let _ = fs::remove_file(file);
             full_auto::stop_if_interrupted();
         }
+        result
+    }
+
+    /// Never a pacman step or the helper: those need sudo.
+    fn run_locked(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
+        full_auto::stop_if_interrupted();
+        let from = (crate::executor::LOG_FROM, self.opts.log_from.clone());
+        let result = crate::executor::run_attached(argv, Some(from), true);
+        full_auto::stop_if_interrupted();
         result
     }
 
@@ -899,7 +903,6 @@ mod tests {
             transcript_dir: Some(dir.clone()),
             primed: false,
             auto: None,
-            locked: Vec::new(),
         };
         (o, dir)
     }

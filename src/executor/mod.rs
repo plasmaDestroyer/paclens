@@ -32,6 +32,12 @@ pub trait StepRunner {
     /// answers its prompts directly (design §11).
     fn run(&self, argv: &[String]) -> anyhow::Result<Option<i32>>;
 
+    /// [`run`](Self::run) for a step with no use for sudo
+    /// ([`sudo::needed_by`]): the password sudo remembers is out of its reach.
+    fn run_locked(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
+        self.run(argv)
+    }
+
     /// Run detached from the terminal, returning what it printed.
     ///
     /// Only for steps that declared `interactive: false`. Used by
@@ -51,11 +57,23 @@ pub trait StepRunner {
 pub const LOG_FROM: &str = "PACLENS_LOG_FROM";
 
 /// Run attached to the terminal, with `env` on top of our own.
-pub fn run_attached(argv: &[String], env: Option<(&str, String)>) -> anyhow::Result<Option<i32>> {
+///
+/// `locked`: it still prints there, reads the keys and gets ^C, but the
+/// terminal is not its controlling one. sudo files a remembered password
+/// under that, so nothing the step starts finds ours.
+pub fn run_attached(
+    argv: &[String],
+    env: Option<(&str, String)>,
+    locked: bool,
+) -> anyhow::Result<Option<i32>> {
     let (program, args) = argv.split_first().context("empty command")?;
-    let status = std::process::Command::new(program)
-        .args(args)
-        .envs(env)
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args).envs(env);
+    if locked {
+        // SAFETY: the hook makes system calls only.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(&mut cmd, pty::leave_terminal) };
+    }
+    let status = cmd
         .status()
         .with_context(|| format!("failed to launch `{program}`"))?;
     Ok(status.code())
@@ -66,7 +84,11 @@ pub struct InteractiveRunner;
 
 impl StepRunner for InteractiveRunner {
     fn run(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
-        run_attached(argv, None)
+        run_attached(argv, None, false)
+    }
+
+    fn run_locked(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
+        run_attached(argv, None, true)
     }
 
     /// stdin is `/dev/null` on purpose: a step that declared itself
@@ -302,13 +324,17 @@ fn run_step(
     let mut log_lines = vec![format!("{}: {doing}", step.label)];
     tracing::info!(source = %step.source_id, command = %cmd, "executing update step");
 
+    let attached = |argv: &[String]| match sudo::needed_by(step) {
+        true => runner.run(argv),
+        false => runner.run_locked(argv),
+    };
     let (result, output) = if capture {
         match runner.run_captured(argv) {
             Ok((code, text)) => (Ok(code), Some(text)),
             Err(err) => (Err(err), None),
         }
     } else {
-        (runner.run(argv), None)
+        (attached(argv), None)
     };
 
     let status = match result {
@@ -1142,6 +1168,52 @@ mod tests {
         captured.sort();
         assert_eq!(captured, vec!["cargo", "flatpak"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The password sudo remembers belongs to pacman, the helper, restarts
+    /// and your own hooks, wherever in the plan they are.
+    #[test]
+    fn only_steps_that_need_sudo_can_reach_it() {
+        struct Kinds(RefCell<Vec<(String, bool)>>);
+        impl StepRunner for Kinds {
+            fn run(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
+                self.0.borrow_mut().push((argv.join(" "), true));
+                Ok(Some(0))
+            }
+            fn run_locked(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
+                self.0.borrow_mut().push((argv.join(" "), false));
+                Ok(Some(0))
+            }
+            fn run_captured(&self, _: &[String]) -> anyhow::Result<(Option<i32>, String)> {
+                unreachable!()
+            }
+        }
+        let own = |id: SourceId, cmd: &str| privileged_step(id, &["x"], &[cmd], false);
+        let mut hook = own(SourceId("post-hook".into()), "hook");
+        hook.kind = ActionKind::PostHook;
+        let plan = ActionPlan {
+            steps: vec![
+                step(SourceId::pacman(), &["x"], &["pacman"]),
+                own(SourceId::cargo(), "cargo"),
+                own(SourceId::aur(), "paru"),
+                hook,
+            ],
+        };
+        let runner = Kinds(RefCell::default());
+        let dir = sandbox("sudo-reach");
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        execute(&plan, &runner, &mut log, Some("sudo"));
+        let seen = runner.0.into_inner();
+        let seen: Vec<(&str, bool)> = seen.iter().map(|(c, s)| (c.as_str(), *s)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("sudo pacman", true),
+                ("cargo", false),
+                ("paru", true),
+                ("hook", true)
+            ]
+        );
     }
 
     #[test]

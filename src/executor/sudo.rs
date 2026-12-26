@@ -35,49 +35,33 @@ pub fn prime_command() -> Vec<String> {
     vec!["sudo".to_string(), "-v".to_string()]
 }
 
+/// May this step find sudo unlocked? Root ones, the AUR helper, restarts, and
+/// the user's own hooks. Everything else runs third-party code without it.
+pub fn needed_by(step: &crate::model::ActionStep) -> bool {
+    use crate::model::ActionKind::{PostHook, PreHook, Restart};
+    step.privileged
+        || step.source_id.as_str() == "aur"
+        || matches!(step.kind, PreHook | PostHook | Restart)
+}
+
 /// The step to lock sudo again after: the last one that needs it, when more
 /// updates follow. Those can run third-party build scripts in the same
 /// terminal. A hook can need sudo too, whatever it is.
 pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option<usize> {
-    use crate::model::ActionKind::{PostHook, PreHook, Restart, Update};
+    use crate::model::ActionKind::Update;
     if !worth_priming(plan, tool) {
         return None;
     }
     let runs = |st: &&crate::model::ActionStep| super::skip_reason(st, tool).is_none();
-    let last = plan.steps.iter().rposition(|st| {
-        runs(&st)
-            && (st.privileged
-                || st.source_id.as_str() == "aur"
-                || matches!(st.kind, PreHook | PostHook | Restart))
-    })?;
+    let last = plan
+        .steps
+        .iter()
+        .rposition(|st| runs(&st) && needed_by(st))?;
     plan.steps[last + 1..]
         .iter()
         .filter(runs)
         .any(|st| st.kind == Update)
         .then_some(last)
-}
-
-/// The commands of an install that `sudo -k` runs before: they run third-party
-/// build scripts and need no root. Each of them, not only the first: a failed
-/// lock must stop them all. Empty when nothing unlocked sudo.
-pub fn locked_commands(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Vec<Vec<String>> {
-    if !worth_priming(plan, tool) {
-        return Vec::new();
-    }
-    let open = |st: &&crate::model::ActionStep| {
-        st.kind == crate::model::ActionKind::Install
-            && !st.privileged
-            && st.source_id.as_str() != "aur"
-    };
-    let steps = plan.steps.iter().filter(open);
-    steps.map(|st| st.command.clone()).collect()
-}
-
-/// `sudo -k`: the next sudo in this terminal asks again.
-pub fn lock() -> anyhow::Result<()> {
-    let status = std::process::Command::new("sudo").arg("-k").status()?;
-    anyhow::ensure!(status.success(), "sudo could not be locked");
-    Ok(())
 }
 
 /// Keeps the sudo timestamp warm while a run executes, and stops the moment
@@ -223,35 +207,6 @@ mod tests {
             None,
             "a post-hook would ask again"
         );
-    }
-
-    #[test]
-    fn an_install_locks_sudo_before_what_needs_none() {
-        use crate::model::{ActionKind, ActionPlan, ActionStep, SourceId};
-        let step = |source: &str, privileged| ActionStep {
-            kind: ActionKind::Install,
-            source_id: SourceId(source.into()),
-            label: source.into(),
-            command: vec![source.into()],
-            targets: Vec::new(),
-            privileged,
-            interactive: true,
-            pacman_db: false,
-            after: None,
-        };
-        let steps = vec![
-            step("pacman", true),
-            step("aur", false),
-            step("npm", false),
-            step("uv", false),
-        ];
-        let plan = ActionPlan { steps };
-        assert_eq!(locked_commands(&plan, Some("sudo")), [["npm"], ["uv"]]);
-        assert!(locked_commands(&plan, Some("doas")).is_empty());
-        let only = ActionPlan {
-            steps: vec![step("npm", false)],
-        };
-        assert!(locked_commands(&only, Some("sudo")).is_empty());
     }
 
     #[test]

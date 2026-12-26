@@ -12,12 +12,12 @@ use super::output::{self, OutputFormat};
 use crate::cli::style::Styles;
 use crate::config::Config;
 use crate::executor::{self, UpdateLog};
-use crate::model::{ActionPlan, ScanResult, SourceId};
+use crate::model::{ActionKind, ActionPlan, ActionStep, ScanResult, SourceId};
 use crate::planner::{self, InstallContext};
 use crate::providers::SystemCommandRunner;
-use crate::providers::search::{self, Choice, Found, Hit};
+use crate::providers::search::{self, Choice, Found, Hit, Target};
 use crate::scanner;
-use crate::update_view::live::{ViewOptions, ViewRunner};
+use crate::update_view::live::ViewRunner;
 
 pub fn search(
     config: &Config,
@@ -127,12 +127,10 @@ pub fn run(
     {
         println!("{}", s.dim(&facts));
     }
-    let locked = executor::sudo::locked_commands(&plan, tool);
+    if let Some(command) = authenticate(&plan, tool) {
+        println!("$ {}", crate::format::display_command(&command));
+    }
     for step in &plan.steps {
-        // Shown once: the rest find it locked already.
-        if locked.first() == Some(&step.command) {
-            println!("$ sudo -k");
-        }
         let skipped = executor::skip_reason(step, tool);
         let command = crate::format::display_command(&executor::effective_command(step, tool));
         println!("$ {}", skipped.unwrap_or(&command));
@@ -146,8 +144,10 @@ pub fn run(
         return Ok(());
     }
     // pacman, the helper and flatpak ask for themselves. The rest would
-    // start at once, and run code from the internet to do it.
-    if plan.steps.iter().any(|step| !step.interactive) {
+    // start at once, and run code from the internet to do it. Your own hooks
+    // would run before pacman gets to ask.
+    let hook = |step: &ActionStep| matches!(step.kind, ActionKind::PreHook | ActionKind::PostHook);
+    if plan.steps.iter().any(|s| !s.interactive || hook(s)) {
         print!("Run it? [y/N] ");
         std::io::stdout().flush()?;
         if !accepts(&read_answer()?) {
@@ -161,10 +161,7 @@ pub fn run(
         "not authenticated — nothing ran"
     );
     let runner = ViewRunner {
-        opts: ViewOptions {
-            locked,
-            ..super::pacman::view_options(s, primed)
-        },
+        opts: super::pacman::view_options(s, primed),
     };
     let before = scanner::Before::now();
     let report = executor::execute(&plan, &runner, &mut UpdateLog::open_default()?, tool);
@@ -173,6 +170,11 @@ pub fn run(
         false => Ok(()),
     };
     super::update::outcome(&report, &config.update.for_removal()).and(after)
+}
+
+/// What asks for the password, once, before the first step.
+fn authenticate(plan: &ActionPlan, tool: Option<&str>) -> Option<Vec<String>> {
+    executor::sudo::worth_priming(plan, tool).then(executor::sudo::prime_command)
 }
 
 /// The sources here, by whether they can install.
@@ -228,16 +230,12 @@ fn choose(
     person: bool,
     s: &Styles,
 ) -> anyhow::Result<Pick> {
-    let source = target
-        .split_once(':')
-        .filter(|(id, _)| scan.sources.iter().any(|s| s.id.as_str() == *id));
-    let (only, name) = match source {
-        Some((id, name)) => (vec![id.to_string()], name),
-        None => (Vec::new(), target),
-    };
-    let named = !only.is_empty();
+    let target = Target::parse(target, |id| {
+        scan.sources.iter().any(|s| s.id.as_str() == id)
+    });
+    let (named, name) = (target.source.is_some(), target.name);
     let filter = SourceFilter {
-        only,
+        only: target.source.map(String::from).into_iter().collect(),
         ..Default::default()
     };
     let mut found = look(runner, scan, &filter, name)?;
@@ -246,7 +244,7 @@ fn choose(
         // No answer where it cannot install, unless it was asked for.
         found.hits.retain(|h| h.source != SourceId::npm());
     }
-    match search::choose(&found, name, person && !named) {
+    match search::choose(&found, &target, person && !named) {
         Choice::Installed(hit) => Ok(Pick::Have(hit)),
         // Another source may have it too, and nobody is there to notice.
         Choice::One(hit) if !person && !named && !found.failed.is_empty() => {
@@ -271,7 +269,7 @@ fn choose(
         Choice::Several(hits) if !person => {
             let ids: Vec<String> = hits.iter().map(Hit::id).collect();
             anyhow::bail!(
-                "{name:?} is in several sources, say which: {}",
+                "{name:?} is in several places, say which: {}",
                 ids.join(", ")
             )
         }
@@ -327,9 +325,10 @@ fn behind(hit: &Hit, now: i64) -> Option<String> {
         None => "no maintainer".into(),
     };
     let mut out = format!(
-        "aur/{}: {who}, {} votes, first uploaded {}, changed {}",
+        "aur/{}: {who}, {} vote{}, first uploaded {}, changed {}",
         hit.name,
         facts.votes,
+        if facts.votes == 1 { "" } else { "s" },
         age(facts.first_submitted),
         age(facts.last_modified)
     );
@@ -370,8 +369,6 @@ fn plan_json(
     #[derive(serde::Serialize)]
     struct Step<'a> {
         label: &'a str,
-        /// `sudo -k` runs before this one.
-        locks_sudo: bool,
         command: Vec<String>,
         root: bool,
         /// The tool asks before it changes anything; paclens does otherwise.
@@ -383,14 +380,14 @@ fn plan_json(
         install: Vec<String>,
         already_installed: Vec<String>,
         pending_updates: usize,
+        /// Runs before the steps, when one of them needs the password.
+        authenticate: Option<Vec<String>>,
         steps: Vec<Step<'a>>,
         blocked: Option<&'a str>,
     }
     let ids = |hits: &[Hit]| hits.iter().map(Hit::id).collect();
-    let locked = executor::sudo::locked_commands(plan, tool);
     let steps = plan.steps.iter().map(|step| Step {
         label: &step.label,
-        locks_sudo: locked.contains(&step.command),
         command: executor::effective_command(step, tool),
         root: step.privileged,
         tool_asks: step.interactive,
@@ -402,6 +399,7 @@ fn plan_json(
             install: ids(picks),
             already_installed: ids(installed),
             pending_updates: pending,
+            authenticate: authenticate(plan, tool),
             steps: steps.collect(),
             blocked,
         },
@@ -468,11 +466,21 @@ fn rows(hits: &[Hit], numbered: bool, width: usize, s: &Styles) -> Vec<String> {
         let widths = hits.iter().map(|h| text(h).width());
         widths.max().unwrap_or(0).min(most)
     };
-    let name: fn(&Hit) -> &str = |h| &h.name;
-    let version: fn(&Hit) -> &str = |h| &h.version;
-    let source: fn(&Hit) -> &str = |h| h.source.as_str();
-    let (name_w, version_w, source_w) = (widest(name, 36), widest(version, 16), widest(source, 9));
+    // One name in two repositories or remotes: say which row is which.
+    let twin = |h: &Hit| {
+        let same = |o: &&Hit| o.source == h.source && o.name == h.name;
+        hits.iter().filter(same).count() > 1
+    };
+    let from = |h: &Hit| match h.place().filter(|_| twin(h)) {
+        Some(place) => format!("{} {place}", h.source),
+        None => h.source.to_string(),
+    };
+    let source_w = hits.iter().map(|h| from(h).width()).max().unwrap_or(0);
     let number_w = if numbered { 4 } else { 0 };
+    // On a narrow terminal the version gives way first, then the name.
+    let room = width.saturating_sub(number_w + source_w + 4);
+    let version_w = widest(|h| &h.version, 16).min(room / 3);
+    let name_w = widest(|h| &h.name, 36).min(room - version_w);
     hits.iter()
         .enumerate()
         .map(|(i, h)| {
@@ -484,10 +492,13 @@ fn rows(hits: &[Hit], numbered: bool, width: usize, s: &Styles) -> Vec<String> {
                 "{number}{}  {}  {}",
                 s.title(&pad(&cut(&h.name, name_w), name_w)),
                 pad(&cut(&h.version, version_w), version_w),
-                s.dim(&pad(h.source.as_str(), source_w)),
+                s.dim(&pad(&from(h), source_w)),
             );
             let mut used = number_w + name_w + version_w + source_w + 4;
             let mut note = |text: &str, styled: String| {
+                if used + 2 + text.width() > width {
+                    return;
+                }
                 line.push_str("  ");
                 line.push_str(&styled);
                 used += 2 + text.width();
@@ -589,6 +600,21 @@ mod tests {
         assert!(lines[0].starts_with(" 1  "), "{lines:?}");
         assert!(lines[0].contains("installed"), "{lines:?}");
         assert!(lines[1].contains("no maintainer  out of date"), "{lines:?}");
+        // Wide names and versions still leave every choice on one line.
+        let mut wide = hit(SourceId::pacman(), &"n".repeat(50));
+        wide.version = "1".repeat(30);
+        wide.repo = "core".into();
+        let mut twin = wide.clone();
+        twin.repo = "extra".into();
+        for width in [40, 60, 80] {
+            for (line, repo) in rows(&[wide.clone(), twin.clone()], true, width, &s)
+                .iter()
+                .zip(["pacman core", "pacman extra"])
+            {
+                assert!(line.width() <= width, "{width}: {line}");
+                assert!(line.contains(repo), "{line}");
+            }
+        }
         // A pipe gets the whole description.
         let piped = rows(&hits, false, usize::MAX, &s);
         assert!(piped[0].ends_with("more of that"), "{piped:?}");
@@ -607,7 +633,7 @@ mod tests {
         let row = &json["results"][0];
         assert_eq!(
             (&row["name"], &row["id"]),
-            (&"a".into(), &"pacman:a".into())
+            (&"a".into(), &"pacman:extra/a".into())
         );
         assert_eq!(row["exact"], true);
         assert_eq!(json["not_searched"][0]["source"], "aur");

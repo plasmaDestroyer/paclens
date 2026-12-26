@@ -27,10 +27,12 @@ pub fn update_command() -> Vec<String> {
 /// package would be installed ahead of the rest.
 pub fn pending(runner: &dyn CommandRunner) -> anyhow::Result<usize> {
     let out = runner.run("pacman", &["-Qu"])?;
-    // 1 with no output: nothing to upgrade.
+    // 1 with no output: nothing to upgrade. Anything else is no answer.
+    let none = out.exit_code == 1 && out.stdout.is_empty() && out.stderr.is_empty();
     anyhow::ensure!(
-        out.exit_code == 0 || out.stdout.is_empty() && out.stderr.is_empty(),
-        "cannot tell whether updates are pending: {}",
+        out.exit_code == 0 || none,
+        "cannot tell whether updates are pending: pacman -Qu, exit {} {}",
+        out.exit_code,
         out.stderr.trim()
     );
     let ignored = |l: &&str| l.ends_with(']');
@@ -139,7 +141,7 @@ impl PacmanProvider<'_> {
 }
 
 /// Parse `pacman -Qi`: blank-line-separated records of `Key : Value` pairs.
-fn parse_qi(stdout: &str) -> Vec<Package> {
+pub(super) fn parse_qi(stdout: &str) -> Vec<Package> {
     let mut packages = Vec::new();
     let mut record: Vec<&str> = Vec::new();
     for line in stdout.lines() {
@@ -533,6 +535,7 @@ mod tests {
         let two = "a 1-1 -> 2-1\nb 1-1 -> 2-1\nc 1-1 -> 2-1 [ignored]\n";
         assert_eq!(pending(&qu(two, 0)).unwrap(), 2);
         assert!(pending(&MockRunner::new()).is_err(), "unknown is not none");
+        assert!(pending(&qu("", -1)).is_err(), "killed without a word");
     }
 
     #[test]

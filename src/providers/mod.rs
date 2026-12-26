@@ -15,6 +15,7 @@ pub mod news;
 pub mod npm;
 pub mod pacman;
 pub mod pipx;
+mod pypi_index;
 pub mod rustup;
 pub mod search;
 pub mod simple;
@@ -266,6 +267,15 @@ pub(crate) mod test_support {
                     exit_code,
                 },
             );
+            self
+        }
+
+        /// Nothing on stdout, a reason on stderr.
+        pub(crate) fn fails(mut self, key: &str, stderr: &str, exit_code: i32) -> Self {
+            self = self.with(key, "", exit_code);
+            if let Some(out) = self.responses.get_mut(key) {
+                out.stderr = stderr.to_string();
+            }
             self
         }
     }
