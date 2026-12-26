@@ -462,6 +462,16 @@ pub fn map_live(key: KeyEvent, focus: super::dashboard::Focus, done: bool, hold:
     }
 }
 
+/// Does this key go to the running tool, other than to stop it?
+pub fn answers(action: &Action) -> bool {
+    match action {
+        Action::PasswordKey(key) | Action::AnswerKey(key) | Action::ExecKey(key) => {
+            !(key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
+        }
+        _ => false,
+    }
+}
+
 /// Execution console key map. While the command runs, EVERY key passes
 /// through to the pty — Ctrl-C included (it interrupts the child, exactly
 /// like a terminal; quitting the TUI mid-update is not on offer). When
@@ -591,6 +601,21 @@ mod tests {
 
     fn plain(code: KeyCode) -> KeyEvent {
         key(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn only_ctrl_c_passes_while_the_question_is_hidden() {
+        let enter = KeyEvent::from(KeyCode::Enter);
+        for action in [
+            Action::PasswordKey(enter),
+            Action::AnswerKey(enter),
+            Action::ExecKey(enter),
+        ] {
+            assert!(answers(&action));
+        }
+        let stop = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(!answers(&Action::ExecKey(stop)));
+        assert!(!answers(&Action::HideExec));
     }
 
     #[test]

@@ -113,6 +113,10 @@ impl Work {
     /// A line the tool finished.
     pub fn line(&mut self, line: &str) {
         let t = line.trim();
+        // Something came after a full bar: that part is over, the work is not.
+        if self.pct == Some(100) && !t.is_empty() {
+            (self.pct, self.detail) = (None, None);
+        }
         if let Some(head) = t.strip_prefix("==> ") {
             if let Some(made) = head.strip_prefix("Finished making: ") {
                 self.finish(&name_version(made));
@@ -283,6 +287,18 @@ mod tests {
         assert_eq!(text(50, 12, Mouth::Chew, true), "──────ᗧ ·  •");
         assert_eq!(text(99, 12, Mouth::Chew, true), "───────────●");
         assert_eq!(text(100, 12, Mouth::Chew, true), "━━━━━━━━━━━✓");
+    }
+
+    #[test]
+    fn a_finished_part_does_not_fill_the_bar_of_what_follows() {
+        let mut w = Work::default();
+        w.line("[100%] Built target codec");
+        assert_eq!(w.pct, Some(100));
+        w.line("Linking next target");
+        assert_eq!(w.pct, None);
+        w.line("[ 45%] Building CXX object x.o");
+        w.line("a warning");
+        assert_eq!(w.pct, Some(45));
     }
 
     #[test]

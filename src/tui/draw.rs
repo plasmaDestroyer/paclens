@@ -25,11 +25,16 @@ const SIDE_PANE_MIN_WIDTH: u16 = 90;
 /// report, and the width beyond that reads better as table.
 const PANE_MAX_WIDTH: u16 = 64;
 
+/// Below this nothing but a notice is drawn.
+pub fn too_small(area: Rect) -> bool {
+    area.width < MIN_WIDTH || area.height < MIN_HEIGHT
+}
+
 /// Returns the plan whose commands are all on screen: what `u` may run.
 pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
     let area = frame.area();
     frame.buffer_mut().set_style(area, app.theme.primary);
-    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+    if too_small(area) {
         render_too_small(frame, area, app);
         return None;
     }
@@ -748,17 +753,30 @@ fn question_rows(
     screen: &vt100::Screen,
     width: u16,
 ) -> Vec<Line<'static>> {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
     let (row, col) = screen.cursor_position();
     let text = screen.contents_between(row, 0, row, col);
     let text = text.trim_end_matches('\n');
     let hidden = d.focus == super::dashboard::Focus::Password
         || (text.to_lowercase().contains("password") && text.trim_end().ends_with(':'));
     let stars = "*".repeat(if hidden { d.hidden } else { 0 });
-    let gap = " ".repeat(usize::from(col).saturating_sub(text.chars().count()).min(1));
-    let shown: Vec<char> = format!("{text}{gap}{stars} ").chars().collect();
+    let gap = " ".repeat(usize::from(col).saturating_sub(text.width()).min(1));
+    // By columns, not characters: a wide one takes two.
+    let (mut shown, mut used) = (vec![String::new()], 0);
+    for c in format!("{text}{gap}{stars} ").chars() {
+        let wide = c.width().unwrap_or(0);
+        if used + wide > usize::from(width.max(1)) {
+            shown.push(String::new());
+            used = 0;
+        }
+        used += wide;
+        if let Some(row) = shown.last_mut() {
+            row.push(c);
+        }
+    }
     let mut rows: Vec<_> = shown
-        .chunks(usize::from(width.max(1)))
-        .map(|row| Line::styled(row.iter().collect::<String>(), t.selected))
+        .into_iter()
+        .map(|row| Line::styled(row, t.selected))
         .collect();
     if let Some(span) = rows.last_mut().and_then(|l| l.spans.last_mut()) {
         span.content.to_mut().pop();
@@ -8664,6 +8682,18 @@ mod tests {
     }
 
     /// sudo, pacman and any other tool ask in one place, in one way.
+    #[test]
+    fn a_wide_answer_wraps_by_columns() {
+        let mut parser = vt100::Parser::new(5, 80, 0);
+        parser.process("Name: 漢字漢字".as_bytes());
+        let plan = crate::model::ActionPlan { steps: vec![] };
+        let d = crate::tui::dashboard::Dashboard::new(&plan, &scan_with(vec![]), 80, None);
+        let rows = question_rows(&Theme::none(), &d, parser.screen(), 11);
+        assert!(rows.iter().all(|r| r.width() <= 11), "{rows:?}");
+        let text: String = rows.iter().map(|r| r.to_string()).collect();
+        assert_eq!(text.trim_end(), "Name: 漢字漢字");
+    }
+
     #[test]
     fn every_question_is_asked_beside_the_sources() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
