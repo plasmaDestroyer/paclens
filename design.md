@@ -3103,6 +3103,13 @@ YYYY-MM-DD | no --noconfirm for pacman
            | leaves out (npm it cannot write to, named Flatpak installations)
            | unless npm was asked for by name; `status` does.
 
+2026-12-27 | Search and install in the TUI: `/` on the dashboard (user's pick)
+           | Laid out like the dashboard: sources left, results right, the
+           | package under them. Marks hold across sources and searches; `i`
+           | shows the commands, a second `i` runs exactly those, and that is
+           | the yes for tools that do not ask. A source that fails keeps its
+           | marks. Same search, plan and run as the CLI.
+
 2026-12-27 | The desktop app has its own repository (user decision, #83)
            | paclens stays one plain cargo package with nothing graphical in
            | it. `paclens-gui` depends on it for the scan, the analysis and

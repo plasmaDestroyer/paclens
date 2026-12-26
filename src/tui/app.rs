@@ -102,6 +102,8 @@ pub enum Screen {
     Storage,
     /// pacman transaction history (#8), entered with `H`.
     History,
+    /// Search and install, entered with `/`.
+    Search,
 }
 
 /// Which pane of the history screen owns j/k: the transaction list, or the
@@ -167,6 +169,9 @@ pub enum InputMode {
     Overlaps,
     Cleanup,
     History,
+    Search,
+    /// The search field: letters are typed.
+    SearchField,
     /// Inline log viewer overlay.
     LogView,
     /// The AI prompt for a failed run.
@@ -534,6 +539,8 @@ pub struct App {
     log_view: Option<LogView>,
     pub(super) prompt: Option<PromptView>,
     pub(super) restart: Option<RestartView>,
+    /// Kept when the screen is left, so `/` comes back to it.
+    pub(super) search: Option<super::search::SearchView>,
     /// The `?` key reference is open (any screen).
     help: bool,
     /// Full auto (#27): routine prompts are answered. `auto_ask` is its
@@ -630,6 +637,8 @@ pub enum ExecKind {
     Clean,
     /// Services restarted from the dashboard.
     Restart,
+    /// Packages picked on the search screen.
+    Install,
 }
 
 impl ExecKind {
@@ -640,6 +649,7 @@ impl ExecKind {
             ExecKind::Remove => ("removing", "removal"),
             ExecKind::Clean => ("cleaning", "cache clean"),
             ExecKind::Restart => ("restarting services", "restart"),
+            ExecKind::Install => ("installing", "install"),
             ExecKind::Update | ExecKind::Migrate | ExecKind::Removal => ("updating", "update"),
         }
     }
@@ -760,6 +770,7 @@ impl App {
             log_view: None,
             prompt: None,
             restart: None,
+            search: None,
             help: false,
             auto,
             auto_ask: false,
@@ -1036,6 +1047,10 @@ impl App {
             Screen::Overlaps => InputMode::Overlaps,
             Screen::Storage | Screen::Cleanup => InputMode::Cleanup,
             Screen::History => InputMode::History,
+            Screen::Search if self.search.as_ref().is_some_and(|v| v.typing) => {
+                InputMode::SearchField
+            }
+            Screen::Search => InputMode::Search,
         }
     }
     pub fn total_updates(&self) -> usize {
@@ -1158,6 +1173,7 @@ impl App {
             }
             (Screen::Dashboard, DashPane::Attention) => self.attention_scroll += 1,
             (Screen::Packages, _) => self.pkg_move(1),
+            (Screen::Search, _) => self.search_move(1),
             (Screen::Overlaps, _) => {
                 let max = self.overlap_count().saturating_sub(1);
                 self.overlap_cursor = (self.overlap_cursor + 1).min(max);
@@ -1202,6 +1218,7 @@ impl App {
                 self.attention_scroll = self.attention_scroll.saturating_sub(1);
             }
             (Screen::Packages, _) => self.pkg_move(-1),
+            (Screen::Search, _) => self.search_move(-1),
             (Screen::Overlaps, _) => {
                 self.overlap_cursor = self.overlap_cursor.saturating_sub(1);
                 self.migrate_direction = None;
@@ -1262,6 +1279,7 @@ impl App {
                 }
             }
             Screen::Storage => self.storage_detail = false,
+            Screen::Search => self.search_source(-1),
             Screen::Packages => self.preview_scroll = None,
             Screen::Cleanup => self.cleanup_why = false,
             Screen::Overlaps if self.overlap_migrate => self.close_overlaps(),
@@ -1279,6 +1297,7 @@ impl App {
                 }
             }
             Screen::Storage if !self.storage_detail => self.toggle_why(),
+            Screen::Search => self.search_source(1),
             Screen::Packages if self.selected_package().is_some() => {
                 self.preview_scroll.get_or_insert(0);
             }
@@ -2009,9 +2028,9 @@ impl App {
     pub fn dashboard_mut(&mut self) -> Option<&mut Dashboard> {
         self.exec.as_mut()?.dashboard.as_mut()
     }
-    pub fn start_update(&mut self, rows: u16, cols: u16, plan: &ActionPlan) {
+    pub fn start_update(&mut self, rows: u16, cols: u16, plan: &ActionPlan, kind: ExecKind) {
         let dashboard = Dashboard::new(plan, self.scan(), cols, self.privilege_tool());
-        self.start_exec(rows, cols, ExecKind::Update);
+        self.start_exec(rows, cols, kind);
         if let Some(view) = &mut self.exec {
             view.dashboard = Some(dashboard);
         }
@@ -2327,6 +2346,27 @@ impl App {
     pub fn pkg_filter(&self) -> &str {
         &self.pkg_filter
     }
+    pub fn open_search(&mut self, sources: impl FnOnce() -> ScanResult) {
+        let view = self
+            .search
+            .get_or_insert_with(|| super::search::SearchView::new(sources()));
+        view.start_typing();
+        self.screen = Screen::Search;
+    }
+    pub fn search_move(&mut self, delta: i32) {
+        if let Some(view) = &mut self.search {
+            view.move_by(delta);
+        }
+    }
+    fn search_source(&mut self, delta: i32) {
+        if let Some(view) = &mut self.search {
+            view.next_source(delta);
+        }
+    }
+    pub fn close_search(&mut self) {
+        self.screen = Screen::Dashboard;
+    }
+
     pub fn is_filter_active(&self) -> bool {
         self.filter_active
     }
@@ -2977,7 +3017,7 @@ mod tests {
     #[test]
     fn only_the_prime_gets_a_field_and_a_pager_always_gets_the_terminal() {
         let mut a = app();
-        a.start_update(21, 76, &a.update_plan());
+        a.start_update(21, 76, &a.update_plan(), ExecKind::Update);
         let d = a.dashboard_mut().unwrap();
         let prompt = "[sudo] password for user:";
         assert_eq!(d.field(prompt, false), None);
@@ -3007,7 +3047,7 @@ mod tests {
     #[test]
     fn an_answered_question_gives_the_picture_back() {
         let mut a = app();
-        a.start_update(21, 76, &a.update_plan());
+        a.start_update(21, 76, &a.update_plan(), ExecKind::Update);
         let quiet = || std::time::Instant::now() + full_auto::QUIET;
         let live = |focus| InputMode::Live(focus);
         a.exec_feed(b":: Replace one with two? [Y/n] ");
@@ -3048,7 +3088,7 @@ mod tests {
     fn a_clear_question_takes_keys_at_once_and_full_auto_still_waits() {
         let soon = |a: &App| a.exec().unwrap().quiet_since + CLEAR_QUIET;
         let mut a = app();
-        a.start_update(21, 76, &a.update_plan());
+        a.start_update(21, 76, &a.update_plan(), ExecKind::Update);
         a.exec_feed(b"\r\n[sudo] password for me: ");
         a.check_prompt(soon(&a));
         assert_eq!(
@@ -3083,7 +3123,7 @@ mod tests {
     #[test]
     fn only_a_complete_live_pacman_plan_accepts_an_inline_answer() {
         let mut a = app();
-        a.start_update(21, 76, &a.update_plan());
+        a.start_update(21, 76, &a.update_plan(), ExecKind::Update);
         let d = a.dashboard_mut().unwrap();
         d.status("0 running\n1 background\n", vec![(1, "compiling".into())]);
         assert!(d.lanes[0].start.is_some() && d.lanes[1].start.is_some());

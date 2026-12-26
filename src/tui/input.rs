@@ -81,6 +81,12 @@ pub enum Action {
     PrevPage,
     /// Package list → focus the fuzzy-filter input.
     StartFilter,
+    /// Dashboard → search every source; on that screen, a new search.
+    OpenSearch,
+    /// Search → mark the package under the cursor to install.
+    Mark,
+    /// Search → show the commands that install, then run them.
+    Install,
     /// Package list → next sort mode (updates → reason → name → size).
     CycleSort,
     /// Package list → expand why. Other detail panes toggle.
@@ -173,6 +179,7 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Esc => Action::Back,
         KeyCode::Char('a') => Action::OpenAuto,
         KeyCode::Char('p') => Action::OpenPrompt,
+        KeyCode::Char('/') => Action::OpenSearch,
         KeyCode::Char('u') | KeyCode::Char('U') => Action::Execute,
         KeyCode::Enter | KeyCode::Char('i') | KeyCode::Char('I') => Action::OpenPackages,
         KeyCode::Char('o') | KeyCode::Char('O') => Action::OpenOverlaps,
@@ -245,6 +252,26 @@ pub fn map_history_key(key: KeyEvent) -> Action {
         KeyCode::Right | KeyCode::Char('l') | KeyCode::Enter => Action::FocusRight,
         KeyCode::Esc => Action::Back,
         KeyCode::Char('L') => Action::OpenLog,
+        _ => Action::Ignore,
+    }
+}
+
+/// Search results: up and down a package, left and right a source.
+pub fn map_search_key(key: KeyEvent) -> Action {
+    if is_quit(&key) {
+        return Action::Quit;
+    }
+    match key.code {
+        KeyCode::Down | KeyCode::Char('j') => Action::Next,
+        KeyCode::Up | KeyCode::Char('k') => Action::Prev,
+        KeyCode::PageDown => Action::NextPage,
+        KeyCode::PageUp => Action::PrevPage,
+        KeyCode::Left | KeyCode::Char('h') => Action::FocusLeft,
+        KeyCode::Right | KeyCode::Char('l') => Action::FocusRight,
+        KeyCode::Char(' ') => Action::Mark,
+        KeyCode::Char('i') => Action::Install,
+        KeyCode::Char('/') => Action::OpenSearch,
+        KeyCode::Esc => Action::Back,
         _ => Action::Ignore,
     }
 }

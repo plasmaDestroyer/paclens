@@ -4,7 +4,7 @@ mod auto;
 mod cleanup;
 pub(crate) mod filter;
 pub(crate) mod history;
-mod install;
+pub(crate) mod install;
 mod migrate;
 mod output;
 mod overlaps;

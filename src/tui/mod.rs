@@ -11,6 +11,7 @@ mod dashboard;
 mod draw;
 mod exec;
 pub(crate) mod input;
+mod search;
 mod theme;
 
 use std::io::{IsTerminal, Write};
@@ -318,6 +319,10 @@ fn run_loop(
             }
         }
 
+        if let Some(view) = &mut app.search {
+            view.land();
+        }
+
         // Land streamed execution output, if a session is running.
         if let Some(session) = &exec_session {
             loop {
@@ -351,7 +356,7 @@ fn run_loop(
                     Ok(exec::ExecEvent::Unanswered) => app.leave_prompt(),
                     Ok(exec::ExecEvent::Bytes(bytes)) => app.exec_feed(&bytes),
                     Ok(exec::ExecEvent::Done(report)) => {
-                        if app.exec_kind() != app::ExecKind::Update {
+                        if app.exec().is_some_and(|v| v.dashboard.is_none()) {
                             app.exec_feed(b"\r\n\x1b[2mdone\x1b[0m\r\n");
                         }
                         // Capture the tool's error before appending our own notices.
@@ -371,7 +376,7 @@ fn run_loop(
                             .and_then(|v| v.done.as_ref())
                             .is_some_and(|r| r.executed() == 0);
                         if app.exec_hidden()
-                            || (nothing_ran && app.exec_kind() != app::ExecKind::Update)
+                            || (nothing_ran && app.exec().is_some_and(|v| v.dashboard.is_none()))
                         {
                             finish_exec(app, &mut job, config);
                         }
@@ -610,7 +615,10 @@ fn run_loop(
                     }
                 }
             }
+            // The commands were on screen: back to the results.
+            Action::Back if app.screen() == app::Screen::Search && armed.is_some() => {}
             Action::Back => match app.screen() {
+                app::Screen::Search => app.close_search(),
                 app::Screen::Dashboard => app.focus_sources(),
                 app::Screen::Overlaps => app.close_overlaps(),
                 app::Screen::Storage => app.back_storage(),
@@ -622,14 +630,101 @@ fn run_loop(
                 if app.log_view().is_some() {
                     app.log_scroll(20);
                 } else {
-                    app.pkg_move(20);
+                    match app.screen() {
+                        app::Screen::Search => app.search_move(20),
+                        _ => app.pkg_move(20),
+                    }
                 }
             }
             Action::PrevPage => {
                 if app.log_view().is_some() {
                     app.log_scroll(-20);
                 } else {
-                    app.pkg_move(-20);
+                    match app.screen() {
+                        app::Screen::Search => app.search_move(-20),
+                        _ => app.pkg_move(-20),
+                    }
+                }
+            }
+            Action::OpenSearch => {
+                app.open_search(|| {
+                    let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
+                    crate::cli::install::sources(&runner, config)
+                });
+            }
+            Action::FilterChar(_)
+            | Action::FilterBackspace
+            | Action::FilterAccept
+            | Action::FilterCancel
+                if mode == InputMode::SearchField =>
+            {
+                let timeout = config.scan.provider_timeout_secs;
+                if let Some(view) = &mut app.search
+                    && view.edit(action, move || SystemCommandRunner::new(timeout))
+                {
+                    app.close_search();
+                }
+            }
+            Action::Mark => {
+                if let Some(why) = app.search.as_mut().and_then(|v| v.mark()) {
+                    app.set_flash(why);
+                }
+            }
+            Action::Install if app.exec_hidden() => {
+                app.set_flash("an update is running — u on the dashboard to show it");
+            }
+            // The first press shows the commands, the second runs them. They
+            // are made anew each time: only what was shown whole runs.
+            Action::Install => {
+                let Some(view) = &app.search else { continue };
+                let picks = view.picks();
+                let tool = app.privilege_tool();
+                let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
+                let made = match picks.is_empty() {
+                    true => Err(anyhow::anyhow!("nothing here to install")),
+                    false => crate::cli::install::prepare(
+                        &runner,
+                        &view.scan,
+                        &picks,
+                        false,
+                        &app.opts.update,
+                        tool,
+                    ),
+                };
+                let made = match made {
+                    Ok(made) => made,
+                    Err(why) => {
+                        app.set_flash(format!("{why:#}"));
+                        continue;
+                    }
+                };
+                app.set_db_lock(scanner::probe_db_lock());
+                if made.plan.requires_sudo() && tool.is_none() {
+                    app.set_flash("no privilege tool found (sudo/doas/pkexec)");
+                } else if let Some(why) = app
+                    .db_lock()
+                    .blocks(&made.plan)
+                    .then(|| app.db_lock().explain(tool))
+                    .flatten()
+                {
+                    app.set_flash(why);
+                } else if !reviewed("i", &made.plan) {
+                    app.review_key = "i";
+                    app.armed = Some(made.plan);
+                    if let Some(view) = &mut app.search {
+                        view.pending = made.pending;
+                    }
+                } else {
+                    let (rows, cols) = draw::exec_pty_size(area.width, area.height);
+                    before = made.upgrade.then(scanner::Before::now);
+                    app.start_update(rows, cols, &made.plan, app::ExecKind::Install);
+                    exec_session = Some(exec::start(
+                        made.plan,
+                        tool.map(String::from),
+                        (rows, cols),
+                        None,
+                        app.opts.update.for_removal(),
+                    ));
                 }
             }
             Action::StartFilter => app.start_filter(),
@@ -771,7 +866,7 @@ fn run_loop(
                     // A second password prompt would strand a hands-free run.
                     update.sudo_loop |= app.auto();
                     before = Some(scanner::Before::now());
-                    app.start_update(rows, cols, &plan);
+                    app.start_update(rows, cols, &plan, app::ExecKind::Update);
                     exec_session = Some(exec::start(
                         plan,
                         tool.map(String::from),
@@ -1013,6 +1108,13 @@ fn finish_exec(app: &mut App, job: &mut Option<ScanJob>, config: &Config) {
         }
         app::ExecKind::Migrate => app.finish_migration(&report),
         app::ExecKind::Removal => app.finish_removal(&report),
+        app::ExecKind::Install => {
+            app.finish_one(&report);
+            let timeout = config.scan.provider_timeout_secs;
+            if let Some(view) = &mut app.search {
+                view.installed(&report, move || SystemCommandRunner::new(timeout));
+            }
+        }
         app::ExecKind::Rebuild
         | app::ExecKind::Remove
         | app::ExecKind::Clean
@@ -1040,6 +1142,7 @@ fn opens_themes(mode: InputMode, code: event::KeyCode) -> bool {
         && !matches!(
             mode,
             InputMode::PackageFilter
+                | InputMode::SearchField
                 | InputMode::Exec
                 | InputMode::Live(Focus::Password | Focus::Proceed | Focus::Ask | Focus::Terminal)
         )
@@ -1067,6 +1170,7 @@ fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<O
                 | InputMode::Overlaps
                 | InputMode::Cleanup
                 | InputMode::History
+                | InputMode::Search
                     if map_global_key(key).is_some() =>
                 {
                     map_global_key(key).unwrap_or(Action::Ignore)
@@ -1077,7 +1181,8 @@ fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<O
                 InputMode::Overlaps => map_overlaps_key(key),
                 InputMode::Cleanup => map_cleanup_key(key),
                 InputMode::History => map_history_key(key),
-                InputMode::PackageFilter => map_filter_key(key),
+                InputMode::PackageFilter | InputMode::SearchField => map_filter_key(key),
+                InputMode::Search => input::map_search_key(key),
                 InputMode::LogView => map_log_key(key),
                 InputMode::Prompt => input::map_prompt_key(key),
                 InputMode::Restart => input::map_restart_key(key),

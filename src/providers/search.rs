@@ -6,7 +6,7 @@
 //! loses its control characters, and a name that could not be a package's is
 //! dropped, because it becomes an argument of the tool that installs it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -434,6 +434,55 @@ fn drop_other_registries(hits: &mut Vec<Hit>, config: &str) -> Result<(), String
         own.is_none_or(|own| Some(own) == config.get("registry"))
     });
     Ok(())
+}
+
+/// What pacman's database knows of the repository packages among `hits`, by
+/// [`Hit::id`]. Local and one call; nothing when pacman cannot say.
+pub fn facts(runner: &dyn CommandRunner, hits: &[Hit]) -> HashMap<String, Vec<(String, String)>> {
+    let pacman: Vec<&Hit> = hits
+        .iter()
+        .filter(|h| h.source == SourceId::pacman())
+        .collect();
+    let names: Vec<String> = pacman
+        .iter()
+        .map(|h| format!("{}/{}", h.repo, h.name))
+        .collect();
+    if names.is_empty() {
+        return HashMap::new();
+    }
+    let mut args = vec!["-Si", "--"];
+    args.extend(names.iter().map(String::as_str));
+    let Ok(out) = checked(runner, "pacman", &args, 0) else {
+        return HashMap::new();
+    };
+    // Answered in the order asked.
+    let blocks = out.stdout.split("\n\n").filter(|b| !b.trim().is_empty());
+    pacman
+        .iter()
+        .zip(blocks)
+        .map(|(h, block)| (h.id(), parse_si(block)))
+        .collect()
+}
+
+fn parse_si(block: &str) -> Vec<(String, String)> {
+    let field = |key: &str| {
+        let mut lines = block.lines();
+        lines.find_map(|l| Some(l.strip_prefix(key)?.trim_start().strip_prefix(':')?.trim()))
+    };
+    // `Wed Nov 25 22:01:04 2026`: the day is enough.
+    let day = |date: &str| match date.split_whitespace().collect::<Vec<_>>()[..] {
+        [_, month, day, _, year] => format!("{day} {month} {year}"),
+        _ => date.to_string(),
+    };
+    [
+        ("Download", field("Download Size").map(String::from)),
+        ("Installed", field("Installed Size").map(String::from)),
+        ("Built", field("Build Date").map(day)),
+        ("Page", field("URL").map(String::from)),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| Some((label.to_string(), plain(&value?))))
+    .collect()
 }
 
 fn mark<'a>(hits: &mut [Hit], installed: impl Iterator<Item = &'a str>) {

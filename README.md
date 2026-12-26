@@ -127,6 +127,7 @@ detection and the update step go away.
 | `←/→` `h/l` | packages, overlaps, cleanup, storage, history | list / details |
 | `space` | dashboard | toggle a source in/out of the update plan |
 | `u` | dashboard | review commands, press again to run, or return to a hidden update |
+| `/` | dashboard | search every source: `space` marks, `i` shows the commands, `i` again installs |
 | `F4` | update | toggle the real terminal |
 | `esc` | update | return from the terminal, then hide the run |
 | `j/k` / `y/n` | installation question | scroll packages / submit yes or no |

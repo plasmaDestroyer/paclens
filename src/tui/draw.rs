@@ -149,7 +149,7 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
         draw_restart(frame, area, app, view);
         return None;
     }
-    if app.screen() != Screen::Dashboard
+    if !matches!(app.screen(), Screen::Dashboard | Screen::Search)
         && !app.is_help_open()
         && !app.auto_open()
         && let Some(plan) = app.armed.as_ref()
@@ -164,6 +164,11 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
         Screen::Storage => draw_storage(frame, area, app),
         Screen::Cleanup => draw_cleanup(frame, area, app),
         Screen::History => draw_history(frame, area, app),
+        Screen::Search => {
+            if let Some(view) = &app.search {
+                displayed = super::search::draw(frame, area, app, view);
+            }
+        }
     }
     if app.is_help_open() {
         draw_help(frame, area, app);
@@ -198,12 +203,12 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "dashboard",
         &[
             ("u", "commands, again to run"),
+            ("/", "search and install"),
             ("F4 / esc", "terminal / back or hide"),
             ("space", "toggle a source"),
             ("arrows", "move / switch panes"),
             ("a", "auto settings"),
             ("p", "failed run as AI prompt"),
-            ("h/l", "switch pane"),
             ("r", "refresh"),
             ("o", "overlaps"),
             ("c", "cleanup"),
@@ -218,8 +223,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("enter", "expand why, R twice removes"),
             ("space", "hold AUR package (paru)"),
             ("b", "rebuild AUR package"),
-            ("/", "filter"),
-            ("s", "sort"),
+            ("/ s", "filter, sort"),
             ("[ ]", "move the divider"),
             ("pgup/pgdn", "page"),
         ],
@@ -232,11 +236,17 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("R", "remove verified source x2"),
         ],
     ),
-    ("storage", &[("enter", "show or hide details")]),
     (
-        "cleanup",
+        "search",
         &[
-            ("enter", "inspect orphan"),
+            ("space", "mark a package"),
+            ("i", "commands, again installs"),
+        ],
+    ),
+    (
+        "storage, cleanup",
+        &[
+            ("enter", "show or hide details"),
             ("R", "twice to remove (why open)"),
             ("p / a", "clean pacman / AUR cache"),
             ("n", "next finding"),
@@ -498,10 +508,12 @@ fn draw_update(
     let t = &app.theme;
     let g = t.glyphs;
     let [sources, phases, work, footer] = dash_panes(area, app, true);
-    let news = if view.done.is_some() {
-        "Update report"
-    } else {
-        "Updating"
+    let install = app.exec_kind() == crate::tui::app::ExecKind::Install;
+    let what = if install { "Install" } else { "Update" };
+    let news = match (view.done.is_some(), install) {
+        (true, _) => format!("{what} report"),
+        (false, true) => "Installing".into(),
+        (false, false) => "Updating".into(),
     };
     let mut news = Line::from(Span::styled(news, t.focus));
     if let Some((exited, total)) = view.progress.filter(|_| view.done.is_none()) {
@@ -518,7 +530,10 @@ fn draw_update(
         let pane = focus_pane(t, " Sources ", false).padding(Padding::ZERO);
         let table = pane.inner(sources);
         frame.render_widget(pane, sources);
-        link = render_table(frame, table, app, Some(d));
+        link = match install {
+            true => super::search::draw_steps(frame, table, t, d),
+            false => render_table(frame, table, app, Some(d)),
+        };
         render_phases(frame, phases, t, d);
     }
     let title = if question {
@@ -558,7 +573,14 @@ fn draw_update(
         } else if failed > 0 && report.fatal(|id| app.ignores_failure(id)) == 0 {
             ("Finished with ignored failures", t.accent)
         } else if failed > 0 {
-            ("Update failed", t.error)
+            (
+                if install {
+                    "Install failed"
+                } else {
+                    "Update failed"
+                },
+                t.error,
+            )
         } else {
             ("Finished", t.success)
         };
@@ -630,7 +652,10 @@ fn draw_update(
         if d.retry {
             lines.push(Line::styled("Sorry, try again.", t.error));
         } else {
-            lines.push(Line::styled("The update needs your password.", t.primary));
+            lines.push(Line::styled(
+                format!("The {} needs your password.", what.to_lowercase()),
+                t.primary,
+            ));
         }
     } else if pacman && d.focus != Focus::Ask {
         lines = pacman_lines(app, d, content);
@@ -639,6 +664,8 @@ fn draw_update(
             let started = d.lanes.iter().any(|l| l.start.is_some());
             let text = if started {
                 "Waiting for steps"
+            } else if install {
+                "Starting install"
             } else {
                 "Starting update"
             };
@@ -1485,7 +1512,13 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
     };
     let mut line = match app.exec().and_then(|v| v.progress) {
         Some((exited, total)) if app.exec_hidden() => Line::from(vec![
-            Span::styled("Updating", theme.focus),
+            Span::styled(
+                match app.exec_kind() {
+                    crate::tui::app::ExecKind::Install => "Installing",
+                    _ => "Updating",
+                },
+                theme.focus,
+            ),
             Span::styled(format!("   {exited}/{total} steps"), theme.dim),
         ]),
         _ => summary_line(app),
@@ -1574,7 +1607,7 @@ fn draw_dashboard(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::mod
 
 /// Rows above the panes. A tall window has room for the big title and air
 /// around it, so a terminal that clips its first row clips nothing.
-fn title_rows(area: Rect, theme: &Theme) -> u16 {
+pub(super) fn title_rows(area: Rect, theme: &Theme) -> u16 {
     if theme.colored() && area.width >= 78 && area.height >= 30 {
         4
     } else {
@@ -1585,7 +1618,7 @@ fn title_rows(area: Rect, theme: &Theme) -> u16 {
 const WORDMARK: [&str; 2] = ["█▀█ ▄▀█ █▀▀ █   █▀▀ █▄ █ █▀", "█▀▀ █▀█ █▄▄ █▄▄ ██▄ █ ▀█ ▄█"];
 
 /// The name, and the one line worth reading beside it.
-fn draw_title(frame: &mut Frame, area: Rect, theme: &Theme, news: Line<'static>) {
+pub(super) fn draw_title(frame: &mut Frame, area: Rect, theme: &Theme, news: Line<'static>) {
     let big = title_rows(area, theme) > 1;
     let mut lines = vec![Line::styled(" paclens   ", theme.title)];
     if big {
@@ -1721,7 +1754,7 @@ fn draw_review(
 
 /// Reserve five rows for review headings, breathing room and keys. Never let an
 /// overflow, including wrapped shell commands, become a partial preview.
-fn command_lines(
+pub(super) fn command_lines(
     area: Rect,
     app: &App,
     plan: &crate::model::ActionPlan,
@@ -1760,7 +1793,7 @@ fn command_lines(
         push(
             "",
             app.theme.focus,
-            &format!("{key} again runs these commands, any other key cancels"),
+            &format!("{key} again runs these, any other key cancels"),
         );
     }
     if key == "u"
@@ -1813,7 +1846,7 @@ fn command_lines(
 }
 
 /// One styled key-hint line: the key bold, its label dim, dim bullets between.
-fn keys_line(theme: &Theme, pairs: &[(&str, &str)]) -> Line<'static> {
+pub(super) fn keys_line(theme: &Theme, pairs: &[(&str, &str)]) -> Line<'static> {
     let mut spans = Vec::new();
     for (i, (key, label)) in pairs.iter().enumerate() {
         if i > 0 {
@@ -1902,14 +1935,14 @@ fn fit_hints<'a>(
 /// tool is for. `q quit` is next safest to keep, since a user who cannot find
 /// the exit is stuck. `L log` goes first: it is the least urgent thing on the
 /// screen and the log is reachable again from anywhere.
-fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>); 9] {
+fn dashboard_hints(arrows: &str) -> [(u8, KeyHint<'_>); 9] {
     [
         (0, ("u", "update")),
-        (3, (updown, "move")),
-        (3, (leftright, "pane")),
-        (4, ("enter", "open")),
+        (3, ("/", "search")),
+        (4, (arrows, "move")),
+        (3, ("enter", "open")),
         (3, ("space", "toggle")),
-        (4, ("a", "auto")),
+        (5, ("a", "auto")),
         (6, ("T", "theme")),
         // `?` is the one that must survive: it shows every key the footer
         // had no room for.
@@ -1921,9 +1954,8 @@ fn dashboard_hints<'a>(updown: &'a str, leftright: &'a str) -> [(u8, KeyHint<'a>
 /// The dashboard key hints, wrapped to whatever the keys pane actually has.
 fn dashboard_key_rows(theme: &Theme, width: usize, max_rows: usize) -> Vec<Line<'static>> {
     let g = theme.glyphs;
-    let updown = format!("{}{}", g.up, g.down);
-    let leftright = format!("{}{}", g.left, g.right);
-    fit_hints(&dashboard_hints(&updown, &leftright), width, max_rows)
+    let arrows = [g.up, g.down, g.left, g.right].concat();
+    fit_hints(&dashboard_hints(&arrows), width, max_rows)
         .iter()
         .map(|row| keys_line(theme, row))
         .collect()
@@ -1935,7 +1967,13 @@ fn subpane(theme: &Theme, title: &'static str) -> Block<'static> {
 }
 
 /// Run the selected row through both borders into the pane that is about it.
-fn link_panes(frame: &mut Frame, theme: &Theme, left: Rect, right: Rect, row: Option<u16>) {
+pub(super) fn link_panes(
+    frame: &mut Frame,
+    theme: &Theme,
+    left: Rect,
+    right: Rect,
+    row: Option<u16>,
+) {
     let Some(y) = row.filter(|_| !left.is_empty() && !right.is_empty()) else {
         return;
     };
@@ -1955,7 +1993,7 @@ fn link_panes(frame: &mut Frame, theme: &Theme, left: Rect, right: Rect, row: Op
     }
 }
 
-fn focus_pane(theme: &Theme, title: impl Into<String>, focused: bool) -> Block<'static> {
+pub(super) fn focus_pane(theme: &Theme, title: impl Into<String>, focused: bool) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set)
@@ -2436,13 +2474,33 @@ fn summary_line(app: &App) -> Line<'static> {
     }
 }
 
+/// How a source's steps are doing, the most urgent first.
+pub(super) fn step_word(
+    theme: &Theme,
+    d: &super::dashboard::Dashboard,
+    id: &str,
+) -> (u8, &'static str, Style) {
+    use crate::executor::StepStatus;
+    d.lanes
+        .iter()
+        .filter(|l| l.source_id.as_str() == id)
+        .map(|l| match (&l.result, l.start) {
+            (Some(StepStatus::Failed { .. }), _) => (0, "failed", theme.error),
+            (None, Some(_)) => (1, "running", theme.focus),
+            (None, None) => (2, "waiting", theme.dim),
+            (Some(StepStatus::Skipped { .. }), _) => (3, "skipped", theme.accent),
+            (Some(StepStatus::Succeeded), _) => (4, "done", theme.success),
+        })
+        .min_by_key(|v| v.0)
+        .unwrap_or((5, "no step", theme.dim))
+}
+
 fn render_table(
     frame: &mut Frame,
     area: Rect,
     app: &App,
     live: Option<&super::dashboard::Dashboard>,
 ) -> Option<u16> {
-    use crate::executor::StepStatus;
     let current = live.map_or_else(
         || app.selected(),
         |d| {
@@ -2666,19 +2724,7 @@ fn render_table(
             };
             let status = if let Some(d) = live {
                 // One source may own several steps (e.g. both Flatpak scopes).
-                let (_, word, style) = d
-                    .lanes
-                    .iter()
-                    .filter(|l| l.source_id.as_str() == r.id)
-                    .map(|l| match (&l.result, l.start) {
-                        (Some(StepStatus::Failed { .. }), _) => (0, "failed", theme.error),
-                        (None, Some(_)) => (1, "running", theme.focus),
-                        (None, None) => (2, "waiting", theme.dim),
-                        (Some(StepStatus::Skipped { .. }), _) => (3, "skipped", theme.accent),
-                        (Some(StepStatus::Succeeded), _) => (4, "done", theme.success),
-                    })
-                    .min_by_key(|v| v.0)
-                    .unwrap_or((5, "no step", theme.dim));
+                let (_, word, style) = step_word(theme, d, &r.id);
                 Line::styled(word, style)
             } else {
                 status
@@ -2803,7 +2849,7 @@ fn render_table(
     (y < area.bottom()).then_some(y)
 }
 /// The last row of `area`, one column in: key hints line up with the titles.
-fn bottom_line(area: Rect) -> Rect {
+pub(super) fn bottom_line(area: Rect) -> Rect {
     Rect {
         x: area.x + 1,
         y: area.bottom().saturating_sub(1),
@@ -3997,7 +4043,7 @@ pub fn pkg_body_rows(app: &App, area: Rect) -> usize {
 
 /// Lay out long prose once. The pager counts and paints these same rows.
 /// Command previews already fit, so they never enter the wrapping path.
-fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
+pub(super) fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
     let mut rows = Vec::new();
     for line in lines {
@@ -5203,7 +5249,7 @@ mod tests {
     }
 
     fn ranked() -> [(u8, KeyHint<'static>); 9] {
-        dashboard_hints("^/v", "</>")
+        dashboard_hints("^v<>")
     }
 
     #[test]
@@ -5340,7 +5386,7 @@ mod tests {
             "remove verified source",
             "h/l       switch pane",
             "show or hide details",
-            "inspect orphan",
+            "/         search and install",
             "n         next finding",
             "switch pane",
             "o         overlaps",
@@ -5737,7 +5783,7 @@ mod tests {
         app.armed = Some(app.update_plan());
         let text = render(&app, 80, 24);
         for line in [
-            "u again runs these commands, any other key cancels",
+            "u again runs these, any other key cancels",
             "root  sudo -v (authenticate)",
             "user  flatpak update --user --noninteractive",
             "root  sudo flatpak update --system --noninteractive",
@@ -8570,7 +8616,7 @@ mod tests {
     fn dashboard_live_view_fits_small_screens_and_uses_ascii_without_color() {
         let mut app = pkg_app();
         app.back_packages();
-        app.start_update(21, 76, &app.update_plan());
+        app.start_update(21, 76, &app.update_plan(), ExecKind::Update);
         let d = app.dashboard_mut().unwrap();
         d.status("0 running\n", vec![]);
         d.feed(b":: Starting full system upgrade...\r\n:: Retrieving packages...\r\n Total (1/4)  4 MiB  1 MiB/s 00:12 [---] 25%\r\n");
@@ -8597,7 +8643,7 @@ mod tests {
         use super::super::dashboard::Lane;
         for theme in [Theme::dark(), Theme::none()] {
             let mut app = App::new(scan_with(vec![]), theme, AppOptions::test());
-            app.start_update(40, 126, &app.update_plan());
+            app.start_update(40, 126, &app.update_plan(), ExecKind::Update);
             let d = app.dashboard_mut().unwrap();
             let lane = |id: SourceId| Lane {
                 name: id.to_string(),
@@ -8643,7 +8689,7 @@ mod tests {
     #[test]
     fn a_meter_wider_than_the_terminal_still_moves() {
         let mut app = App::new(scan_with(vec![]), Theme::dark(), AppOptions::test());
-        app.start_update(24, 60, &app.update_plan());
+        app.start_update(24, 60, &app.update_plan(), ExecKind::Update);
         let d = app.dashboard_mut().unwrap();
         d.lanes.truncate(1);
         d.lanes[0].pacman = false;
@@ -8665,7 +8711,7 @@ mod tests {
     fn no_phase_stays_open_after_pacman() {
         let mut app = pkg_app();
         app.back_packages();
-        app.start_update(40, 126, &app.update_plan());
+        app.start_update(40, 126, &app.update_plan(), ExecKind::Update);
         let d = app.dashboard_mut().unwrap();
         d.status("0 running\n", vec![]);
         d.feed(b":: Running post-transaction hooks...\r\n(1/2) Arming ConditionNeedsUpdate...\r\n");
@@ -8699,7 +8745,7 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let mut app = pkg_app();
         app.back_packages();
-        app.start_update(21, 76, &app.update_plan());
+        app.start_update(21, 76, &app.update_plan(), ExecKind::Update);
         let quiet = || std::time::Instant::now() + crate::executor::full_auto::QUIET;
         let asked = |app: &App, who: &str, line: &str, enter: &str| {
             for (width, height) in [(65, 15), (80, 24), (130, 44)] {
@@ -8751,7 +8797,7 @@ mod tests {
     fn the_plan_scrolls_to_its_last_package() {
         let mut app = pkg_app();
         app.back_packages();
-        app.start_update(40, 126, &app.update_plan());
+        app.start_update(40, 126, &app.update_plan(), ExecKind::Update);
         let mut plan = String::from(
             ":: Starting full system upgrade...\r\nPackage (60)  Old Version  New Version\r\n",
         );

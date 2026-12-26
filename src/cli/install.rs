@@ -10,12 +10,12 @@ use super::filter::SourceFilter;
 use super::migrate::{accepts, read_answer};
 use super::output::{self, OutputFormat};
 use crate::cli::style::Styles;
-use crate::config::Config;
+use crate::config::{Config, schema::Update};
 use crate::executor::{self, UpdateLog};
 use crate::model::{ActionKind, ActionPlan, ActionStep, ScanResult, SourceId};
 use crate::planner::{self, InstallContext};
-use crate::providers::SystemCommandRunner;
 use crate::providers::search::{self, Choice, Found, Hit, Target};
+use crate::providers::{CommandRunner, SystemCommandRunner};
 use crate::scanner;
 use crate::update_view::live::ViewRunner;
 
@@ -84,22 +84,19 @@ pub fn run(
         }
     }
 
-    let alpm = |p: &Hit| [SourceId::pacman(), SourceId::aur()].contains(&p.source);
-    let pending = match picks.iter().any(alpm) {
-        true => crate::providers::pacman::pending(&runner)?,
-        false => 0,
-    };
-    let context = InstallContext {
-        helper: scan.aur_helper.helper(),
-        npm_prefix: scan.npm_prefix.clone().and_then(Result::ok),
-        upgrade: picks.iter().any(alpm) && (options.upgrade || pending > 0),
-    };
-    let mut plan = planner::plan_install(&picks, &context).map_err(anyhow::Error::msg)?;
     let tool = executor::sudo::detect(config);
-    if context.upgrade {
-        // Your own commands around an update belong around this one too.
-        plan = planner::with_hooks(plan, &config.update, tool);
-    }
+    let Prepared {
+        plan,
+        pending,
+        upgrade,
+    } = prepare(
+        &runner,
+        &scan,
+        &picks,
+        options.upgrade,
+        &config.update,
+        tool,
+    )?;
     let lock = scanner::probe_db_lock();
     let blocked = lock.blocks(&plan).then(|| lock.explain(tool)).flatten();
     if options.format == OutputFormat::Json {
@@ -164,7 +161,7 @@ pub fn run(
     };
     let before = scanner::Before::now();
     let report = executor::execute(&plan, &runner, &mut UpdateLog::open_default()?, tool);
-    let after = match context.upgrade {
+    let after = match upgrade {
         true => super::restart::after_update(config, &before, true, s),
         false => Ok(()),
     };
@@ -176,13 +173,53 @@ fn hook(step: &ActionStep) -> bool {
     matches!(step.kind, ActionKind::PreHook | ActionKind::PostHook)
 }
 
+/// The commands that install what was picked.
+pub(crate) struct Prepared {
+    pub plan: ActionPlan,
+    /// Updates pacman already knows of.
+    pub pending: usize,
+    /// The system is updated along with it.
+    pub upgrade: bool,
+}
+
+pub(crate) fn prepare(
+    runner: &dyn CommandRunner,
+    scan: &ScanResult,
+    picks: &[Hit],
+    upgrade: bool,
+    update: &Update,
+    tool: Option<&str>,
+) -> anyhow::Result<Prepared> {
+    let alpm = |p: &Hit| [SourceId::pacman(), SourceId::aur()].contains(&p.source);
+    let alpm = picks.iter().any(alpm);
+    let pending = match alpm {
+        true => crate::providers::pacman::pending(runner)?,
+        false => 0,
+    };
+    let context = InstallContext {
+        helper: scan.aur_helper.helper(),
+        npm_prefix: scan.npm_prefix.clone().and_then(Result::ok),
+        upgrade: alpm && (upgrade || pending > 0),
+    };
+    let mut plan = planner::plan_install(picks, &context).map_err(anyhow::Error::msg)?;
+    if context.upgrade {
+        // Your own commands around an update belong around this one too.
+        plan = planner::with_hooks(plan, update, tool);
+    }
+    Ok(Prepared {
+        plan,
+        pending,
+        upgrade: context.upgrade,
+    })
+}
+
 /// What asks for the password, once, before the first step.
 fn authenticate(plan: &ActionPlan, tool: Option<&str>) -> Option<Vec<String>> {
     executor::sudo::worth_priming(plan, tool).then(executor::sudo::prime_command)
 }
 
 /// The sources here, by whether they can install.
-fn sources(runner: &SystemCommandRunner, config: &Config) -> ScanResult {
+pub(crate) fn sources(runner: &SystemCommandRunner, config: &Config) -> ScanResult {
     let mut scan = scanner::detect_sources(runner, config);
     for source in &mut scan.sources {
         // "Available" is about updating, and cargo needs an add-on for that.
@@ -193,8 +230,8 @@ fn sources(runner: &SystemCommandRunner, config: &Config) -> ScanResult {
     scan
 }
 
-fn look(
-    runner: &SystemCommandRunner,
+pub(crate) fn look(
+    runner: &dyn CommandRunner,
     scan: &ScanResult,
     filter: &SourceFilter,
     words: &str,
@@ -316,7 +353,7 @@ fn pick(answer: &str, count: usize, sure: bool) -> Option<Option<usize>> {
 }
 
 /// Who is behind an AUR package: anyone can upload one.
-fn behind(hit: &Hit, now: i64) -> Option<String> {
+pub(crate) fn behind(hit: &Hit, now: i64) -> Option<String> {
     let facts = hit.aur.as_ref()?;
     let age = |then: i64| match (now - then) / 86_400 {
         ..=0 => "today".to_string(),
@@ -443,7 +480,7 @@ fn width() -> usize {
     }
 }
 
-fn cut(text: &str, room: usize) -> String {
+pub(crate) fn cut(text: &str, room: usize, dots: &str) -> String {
     if text.width() <= room {
         return text.to_string();
     }
@@ -456,11 +493,25 @@ fn cut(text: &str, room: usize) -> String {
         }
         out.push(c);
     }
-    out + "…"
+    out + dots
 }
 
 fn pad(text: &str, to: usize) -> String {
     format!("{text}{}", " ".repeat(to.saturating_sub(text.width())))
+}
+
+/// The repository or remote, where `hits` has the name twice.
+fn place(hit: &Hit, hits: &[Hit]) -> Option<String> {
+    let same = |o: &&Hit| o.source == hit.source && o.name == hit.name;
+    hit.place().filter(|_| hits.iter().filter(same).count() > 1)
+}
+
+/// The source, and which of its repositories where that matters.
+pub(crate) fn from(hit: &Hit, hits: &[Hit]) -> String {
+    match place(hit, hits) {
+        Some(place) => format!("{} {place}", hit.source),
+        None => hit.source.to_string(),
+    }
 }
 
 /// One line for each package: name, version, source, what stands out, and
@@ -470,19 +521,14 @@ fn rows(hits: &[Hit], numbered: bool, width: usize, s: &Styles) -> Vec<String> {
         let widths = hits.iter().map(|h| text(h).width());
         widths.max().unwrap_or(0).min(most)
     };
-    // One name in two repositories or remotes: say which row is which.
-    let twin = |h: &Hit| {
-        let same = |o: &&Hit| o.source == h.source && o.name == h.name;
-        hits.iter().filter(same).count() > 1
-    };
-    let place = |h: &Hit| h.place().filter(|_| twin(h));
     // A remote can have any name. A long one gets its own line: cut, two of
     // them could read the same.
-    let long =
-        |h: &Hit| place(h).filter(|p| h.source.to_string().width() + 1 + p.width() > width / 3);
-    let from = |h: &Hit| match place(h).filter(|_| long(h).is_none()) {
-        Some(place) => format!("{} {place}", h.source),
-        None => h.source.to_string(),
+    let long = |h: &Hit| {
+        place(h, hits).filter(|p| h.source.to_string().width() + 1 + p.width() > width / 3)
+    };
+    let from = |h: &Hit| match long(h) {
+        Some(_) => h.source.to_string(),
+        None => from(h, hits),
     };
     let source_w = hits.iter().map(|h| from(h).width()).max().unwrap_or(0);
     let number_w = if numbered { 4 } else { 0 };
@@ -499,8 +545,8 @@ fn rows(hits: &[Hit], numbered: bool, width: usize, s: &Styles) -> Vec<String> {
             };
             let mut line = format!(
                 "{number}{}  {}  {}",
-                s.title(&pad(&cut(&h.name, name_w), name_w)),
-                pad(&cut(&h.version, version_w), version_w),
+                s.title(&pad(&cut(&h.name, name_w, "…"), name_w)),
+                pad(&cut(&h.version, version_w, "…"), version_w),
                 s.dim(&pad(&from(h), source_w)),
             );
             let mut used = number_w + name_w + version_w + source_w + 4;
@@ -526,7 +572,7 @@ fn rows(hits: &[Hit], numbered: bool, width: usize, s: &Styles) -> Vec<String> {
             let room = width.saturating_sub(used + 2);
             if room > 10 && !h.description.is_empty() {
                 line.push_str("  ");
-                line.push_str(&s.dim(&cut(&h.description, room)));
+                line.push_str(&s.dim(&cut(&h.description, room, "…")));
             }
             let below = long(h).map(|p| format!("\n{:number_w$}  from {p}", ""));
             line.trim_end().to_string() + &below.unwrap_or_default()
