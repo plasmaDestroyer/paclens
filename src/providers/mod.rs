@@ -89,8 +89,8 @@ impl CommandRunner for SystemCommandRunner {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let mut command = std::process::Command::new(program);
-        // Ownership answers include a translated diagnostic on stderr.
-        if program == pacman::PACMAN_BIN && matches!(args.first(), Some(&"-Qo" | &"-Si")) {
+        // Read by its English words, which pacman translates.
+        if program == pacman::PACMAN_BIN && matches!(args.first(), Some(&"-Qo" | &"-Si" | &"-Qi")) {
             command.env("LC_ALL", "C");
         }
         let mut child = command

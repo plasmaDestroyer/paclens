@@ -358,8 +358,13 @@ fn ask(
                 let columns = "--columns=application,name,description,version,remotes";
                 let found = run("flatpak", &["search", flag, columns, words], 0)?;
                 let mut hits = parse_flatpak(id, &found, &remotes, scope);
-                let mine = run("flatpak", &["list", flag, "--columns=application"], 0)?;
-                mark(&mut hits, mine.lines());
+                // The same app from another remote is another package.
+                let columns = "--columns=application,origin";
+                let mine = run("flatpak", &["list", flag, columns], 0)?;
+                let mine: HashSet<_> = mine.lines().filter_map(|l| l.split_once('\t')).collect();
+                for hit in &mut hits {
+                    hit.installed = mine.contains(&(hit.name.as_str(), hit.repo.as_str()));
+                }
                 all.extend(hits);
             }
             Ok(all)
@@ -683,8 +688,12 @@ mod tests {
                 &row("flathub"),
                 0,
             )
-            .with("flatpak list --user --columns=application", "a.b.C\n", 0)
-            .with("flatpak list --system --columns=application", "", 0);
+            .with(
+                "flatpak list --user --columns=application,origin",
+                "a.b.C\ttesting\n",
+                0,
+            )
+            .with("flatpak list --system --columns=application,origin", "", 0);
         let scan = scan(&[(SourceId::flatpak(), SourceKind::Flatpak)]);
         let found = search(&runner, &scan, |_| true, "a.b.C");
         assert!(found.failed.is_empty(), "{:?}", found.failed);

@@ -26,6 +26,12 @@ fn configured(
 ) -> bool {
     let home = PathBuf::from(env("HOME").unwrap_or_default());
     let config = env("XDG_CONFIG_HOME").map_or(home.join(".config"), PathBuf::from);
+    let shared = env("XDG_CONFIG_DIRS").unwrap_or_else(|| "/etc/xdg".into());
+    let everywhere = |file: &str| -> Vec<PathBuf> {
+        let dirs = shared.split(':').filter(|d| !d.is_empty());
+        let dirs = dirs.chain(["/etc/xdg", "/etc"]).map(PathBuf::from);
+        dirs.chain([config.clone()]).map(|d| d.join(file)).collect()
+    };
     let set = |prefix: &str| {
         KEYS.iter().any(|key| {
             env(&format!(
@@ -39,19 +45,15 @@ fn configured(
         files.into_iter().filter_map(&read).any(|text| own(&text))
     };
 
-    let mut files = vec![config.join("uv/uv.toml"), "/etc/uv/uv.toml".into()];
+    let mut files = everywhere("uv/uv.toml");
     files.extend(env("UV_CONFIG_FILE").map(PathBuf::from));
     let uv = set("UV") || any(files, in_toml);
     if *kind == SourceKind::Uv {
         return uv;
     }
     // pipx runs pip, or uv.
-    let mut files = vec![
-        config.join("pip/pip.conf"),
-        home.join(".pip/pip.conf"),
-        "/etc/pip.conf".into(),
-        "/etc/xdg/pip/pip.conf".into(),
-    ];
+    let mut files = everywhere("pip/pip.conf");
+    files.extend([home.join(".pip/pip.conf"), "/etc/pip.conf".into()]);
     files.extend(env("PIP_CONFIG_FILE").map(PathBuf::from));
     uv || set("PIP") || any(files, in_ini)
 }
@@ -97,6 +99,11 @@ mod tests {
         assert!(own(Uv, &[("UV_EXTRA_INDEX_URL", "https://a")], &[]));
         let moved = [("XDG_CONFIG_HOME", "/c")];
         assert!(own(Uv, &moved, &[("/c/uv/uv.toml", "no-index = true")]));
+
+        let dirs = [("XDG_CONFIG_DIRS", "/a:/b")];
+        let there = [("/b/pip/pip.conf", "[global]\nindex-url = https://a")];
+        assert!(own(Pipx, &dirs, &there) && !own(Pipx, &[], &there));
+        assert!(own(Uv, &dirs, &[("/a/uv/uv.toml", "index-url = \"x\"")]));
 
         let pip = [("/h/.pip/pip.conf", "[global]\nindex-url = https://a")];
         assert!(own(Pipx, &[], &pip) && !own(Uv, &[], &pip));

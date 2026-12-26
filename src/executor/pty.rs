@@ -153,17 +153,22 @@ pub fn mute_eof(fd: std::os::fd::RawFd) -> bool {
 /// waits there, and full auto would answer it (#27). It stays in our process
 /// group, so ^C still reaches it.
 pub fn leave_terminal() -> io::Result<()> {
-    // SAFETY: plain system calls, safe between fork and exec. No terminal
-    // to open means none to leave.
+    // SAFETY: plain system calls, safe between fork and exec.
     unsafe {
         let fd = libc::open(c"/dev/tty".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
-        if fd >= 0 {
-            let left = libc::ioctl(fd, libc::TIOCNOTTY);
+        if fd < 0 {
             let err = io::Error::last_os_error();
-            libc::close(fd);
-            if left != 0 {
-                return Err(err);
-            }
+            // There is none to leave. Any other trouble leaves it unknown.
+            return match err.raw_os_error() {
+                Some(libc::ENXIO | libc::ENOENT) => Ok(()),
+                _ => Err(err),
+            };
+        }
+        let left = libc::ioctl(fd, libc::TIOCNOTTY);
+        let err = io::Error::last_os_error();
+        libc::close(fd);
+        if left != 0 {
+            return Err(err);
         }
     }
     Ok(())

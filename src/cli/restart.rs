@@ -5,6 +5,8 @@
 
 use std::io::Write;
 
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+
 use crate::analyzer::services::{
     UnitScope, is_quiet_helper, parse_system_list, system_list_command,
 };
@@ -13,6 +15,7 @@ use crate::cli::style::Styles;
 use crate::config::{Config, schema::RestartServices};
 use crate::executor::{self, StepRunner, UpdateLog, sudo};
 use crate::scanner::Before;
+use crate::update_view::live::RawGuard;
 use crate::{planner, scanner};
 
 /// What can be restarted now, the system's own first.
@@ -157,7 +160,7 @@ fn offer(config: &Config, modules_gone: bool, s: &Styles) -> anyhow::Result<()> 
         .collect();
     let width = width();
     let text = summary(&found, width, s);
-    let menu = menu(found.units.len(), &quiet, modules_gone, width, s);
+    let menu = menu(&found, &quiet, modules_gone, width, s);
     println!();
     for line in text.iter().chain(&menu) {
         println!("{line}");
@@ -175,7 +178,9 @@ fn offer(config: &Config, modules_gone: bool, s: &Styles) -> anyhow::Result<()> 
         println!();
     }
     match key {
-        'a' => restart(config, &found.units, found.unlisted, tool),
+        // "All" is the names on screen, never `checkservices`, which finds
+        // its own.
+        'a' => restart(config, &found.units, false, tool),
         'h' => restart(config, &quiet, false, tool),
         'c' => {
             let (picked, system) = ask(&found, s)?;
@@ -195,28 +200,35 @@ fn width() -> usize {
 /// One key press, no enter: `a`, `h`, `c`, or one that means later. What was
 /// typed while the update ran is thrown away, not taken for an answer.
 fn read_key(helpers: bool) -> anyhow::Result<char> {
-    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
     // SAFETY: tcflush only discards this terminal's unread input.
     unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
-    crossterm::terminal::enable_raw_mode()?;
-    let key = loop {
-        match read() {
-            Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
-                KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    break Ok('n');
-                }
-                KeyCode::Char('a' | 'A') => break Ok('a'),
-                KeyCode::Char('h' | 'H') if helpers => break Ok('h'),
-                KeyCode::Char('c' | 'C') => break Ok('c'),
-                KeyCode::Char('n' | 'N' | 'q') | KeyCode::Enter | KeyCode::Esc => break Ok('n'),
-                _ => {}
-            },
-            Ok(_) => {}
-            Err(err) => break Err(err.into()),
+    let _raw = RawGuard::new()?;
+    loop {
+        match next_key()? {
+            KeyCode::Char('a' | 'A') => return Ok('a'),
+            KeyCode::Char('h' | 'H') if helpers => return Ok('h'),
+            KeyCode::Char('c' | 'C') => return Ok('c'),
+            KeyCode::Char('n' | 'N' | 'q') | KeyCode::Enter | KeyCode::Esc => return Ok('n'),
+            _ => {}
         }
-    };
-    crossterm::terminal::disable_raw_mode()?;
-    key
+    }
+}
+
+/// The next key in raw mode. ^C and ^D are esc; a letter held with ctrl or
+/// alt is not that letter, so it is skipped.
+fn next_key() -> anyhow::Result<KeyCode> {
+    loop {
+        let Event::Key(key) = read()? else { continue };
+        let held = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        match key.code {
+            _ if key.kind != KeyEventKind::Press => {}
+            KeyCode::Char('c' | 'd') if key.modifiers == KeyModifiers::CONTROL => {
+                return Ok(KeyCode::Esc);
+            }
+            KeyCode::Char(_) if key.modifiers.intersects(held) => {}
+            code => return Ok(code),
+        }
+    }
 }
 
 /// A unit's name as a person would say it: `app-t3\\x2dtray@autostart.service`
@@ -280,17 +292,26 @@ fn summary(found: &Found, width: usize, s: &Styles) -> Vec<String> {
     out
 }
 
+/// What "all" is called: only what is listed.
+fn all(found: &Found) -> &'static str {
+    if found.unlisted {
+        "all of yours"
+    } else {
+        "all"
+    }
+}
+
 /// The keys, one a line, a blank one before them.
 fn menu(
-    count: usize,
+    found: &Found,
     quiet: &[StaleUnit],
     modules_gone: bool,
     width: usize,
     s: &Styles,
 ) -> Vec<String> {
-    let mut keys = vec![("a", "restart all".to_string())];
+    let mut keys = vec![("a", format!("restart {}", all(found)))];
     // Nothing to tell apart where they are all there is.
-    if !quiet.is_empty() && quiet.len() < count {
+    if !quiet.is_empty() && quiet.len() < found.units.len() {
         let names = fit(&quiet.iter().collect::<Vec<_>>(), width.saturating_sub(14));
         keys.push(("h", format!("only {names}")));
     }
@@ -393,13 +414,18 @@ fn ask(found: &Found, s: &Styles) -> anyhow::Result<(Vec<StaleUnit>, bool)> {
     if count == 0 {
         return Ok(Default::default());
     }
-    println!("\n  {}", s.dim("1 3-5    0 all    esc none"));
+    // One row that does the looking itself has no "all".
+    let hint = match units.is_empty() {
+        true => "esc none".to_string(),
+        false => format!("1 3-5    0 {}    esc none", all(found)),
+    };
+    println!("\n  {}", s.dim(&hint));
     loop {
         print!("  {} ", s.summary_updates("restart:"));
         std::io::stdout().flush()?;
-        let answer = read_numbers()?;
+        let answer = read_line()?;
         println!();
-        match picks(&answer, count) {
+        match picks(&answer, count, units.len()) {
             Ok(picked) => {
                 let chosen = |i: &usize| units.get(*i).cloned();
                 return Ok((
@@ -412,48 +438,30 @@ fn ask(found: &Found, s: &Styles) -> anyhow::Result<(Vec<StaleUnit>, bool)> {
     }
 }
 
-/// What is typed until enter; esc at any point is an empty answer. Only what
-/// an answer is made of appears.
-fn read_numbers() -> anyhow::Result<String> {
-    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+/// What is typed until enter; esc at any point is an empty answer.
+fn read_line() -> anyhow::Result<String> {
     let mut answer = String::new();
-    let mut key = || -> anyhow::Result<bool> {
-        let Event::Key(key) = read()? else {
-            return Ok(false);
-        };
-        if key.kind != KeyEventKind::Press {
-            return Ok(false);
-        }
-        match key.code {
-            KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                answer.clear();
-                return Ok(true);
-            }
-            KeyCode::Esc => {
-                answer.clear();
-                return Ok(true);
-            }
-            KeyCode::Enter => return Ok(true),
-            KeyCode::Backspace if answer.pop().is_some() => print!("\u{8} \u{8}"),
-            KeyCode::Char(c) if c.is_ascii_digit() || " ,-".contains(c) => {
+    let mut out = std::io::stdout();
+    let _raw = RawGuard::new()?;
+    loop {
+        match next_key()? {
+            KeyCode::Esc => return Ok(String::new()),
+            KeyCode::Enter => return Ok(answer),
+            KeyCode::Backspace if answer.pop().is_some() => write!(out, "\u{8} \u{8}")?,
+            // All of it appears and counts: `x0` is a mistake, not `0`.
+            KeyCode::Char(c) if c.is_ascii_graphic() || c == ' ' => {
                 answer.push(c);
-                print!("{c}");
+                write!(out, "{c}")?;
+            }
+            // One column to erase, whatever was typed.
+            KeyCode::Char(_) => {
+                answer.push('?');
+                write!(out, "?")?;
             }
             _ => {}
         }
-        std::io::stdout().flush()?;
-        Ok(false)
-    };
-    crossterm::terminal::enable_raw_mode()?;
-    let done = loop {
-        match key() {
-            Ok(false) => {}
-            Ok(true) => break Ok(()),
-            Err(err) => break Err(err),
-        }
-    };
-    crossterm::terminal::disable_raw_mode()?;
-    done.map(|()| answer)
+        out.flush()?;
+    }
 }
 
 fn number(n: usize, s: &Styles) -> String {
@@ -492,11 +500,12 @@ fn numbered(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
     out
 }
 
-/// Zero-based picks from an answer over `count` numbered rows; `0` is all.
-fn picks(answer: &str, count: usize) -> Result<Vec<usize>, String> {
+/// Zero-based picks from an answer over `count` numbered rows; `0` is the
+/// first `all`.
+fn picks(answer: &str, count: usize, all: usize) -> Result<Vec<usize>, String> {
     let answer = answer.trim();
     if answer == "0" {
-        return Ok((0..count).collect());
+        return Ok((0..all).collect());
     }
     let mut out = Vec::new();
     for word in answer.split([' ', ',']).filter(|w| !w.is_empty()) {
@@ -519,13 +528,18 @@ mod tests {
 
     #[test]
     fn picks_are_numbers_ranges_all_or_none() {
-        assert_eq!(picks("\n", 5), Ok(vec![]));
-        assert_eq!(picks("3 1,1\n", 5), Ok(vec![0, 2]));
-        assert_eq!(picks("2-4", 5), Ok(vec![1, 2, 3]));
-        assert_eq!(picks("0", 2), Ok(vec![0, 1]));
+        assert_eq!(picks("\n", 5, 5), Ok(vec![]));
+        assert_eq!(picks("3 1,1\n", 5, 5), Ok(vec![0, 2]));
+        assert_eq!(picks("2-4", 5, 5), Ok(vec![1, 2, 3]));
+        assert_eq!(picks("0", 2, 2), Ok(vec![0, 1]));
+        // The third row is `checkservices`: only its own number takes it.
+        assert_eq!(picks("0", 3, 2), Ok(vec![0, 1]));
+        assert_eq!(picks("3", 3, 2), Ok(vec![2]));
         for bad in [
             "0 1",
             "0-2",
+            "x0",
+            "0x",
             "6",
             "4-2",
             "y",
@@ -533,7 +547,7 @@ mod tests {
             "-3",
             "2-9999999999999999999999",
         ] {
-            assert!(picks(bad, 5).is_err(), "{bad}");
+            assert!(picks(bad, 5, 5).is_err(), "{bad}");
         }
     }
 
@@ -571,7 +585,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            menu(10, std::slice::from_ref(&quiet), false, 80, &plain()),
+            menu(&found, std::slice::from_ref(&quiet), false, 80, &plain()),
             [
                 "",
                 "  a      restart all",
@@ -580,10 +594,14 @@ mod tests {
                 "  enter  later",
             ]
         );
-        assert_eq!(menu(1, &[quiet], false, 80, &plain()).len(), 4, "a is h");
-        let keys = menu(9, &[], true, 80, &plain());
+        let keys = menu(&found, &[], true, 80, &plain());
         assert_eq!(keys.len(), 4, "no helper, no h");
         assert!(keys[3].contains("the reboot restarts them"));
+        let one = Found {
+            units: vec![quiet.clone()],
+            ..found
+        };
+        assert_eq!(menu(&one, &[quiet], false, 80, &plain()).len(), 4, "a is h");
     }
 
     #[test]
@@ -596,6 +614,8 @@ mod tests {
         };
         let text = summary(&found, 80, &plain());
         assert_eq!(text[2], "  system  checkservices lists them");
+        let keys = menu(&found, &[], false, 80, &plain());
+        assert_eq!(keys[1], "  a      restart all of yours");
     }
 
     #[test]
@@ -621,7 +641,7 @@ mod tests {
             shown,
             ["", "  system", "   1 sys", "", "  yours", "   2 mine"]
         );
-        let picked = picks("1", units.len()).unwrap();
+        let picked = picks("1", 2, 2).unwrap();
         assert_eq!(units[picked[0]].unit, "sys.service");
     }
 

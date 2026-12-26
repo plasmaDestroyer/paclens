@@ -3098,7 +3098,8 @@ YYYY-MM-DD | no --noconfirm for pacman
            | quiet helpers, `c` opens the list, enter or esc is later. In the
            | list `0` is all, esc or an empty line none. Still nothing is
            | picked beforehand, and what would end the session is still left
-           | out, so all cannot take it. `update` no longer says what it
+           | out, so all cannot take it. Where only `checkservices` can list
+           | the system's own, all is the user's: it runs by its number alone. `update` no longer says what it
            | leaves out (npm it cannot write to, named Flatpak installations)
            | unless npm was asked for by name; `status` does.
 

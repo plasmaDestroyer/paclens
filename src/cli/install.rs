@@ -146,7 +146,6 @@ pub fn run(
     // pacman, the helper and flatpak ask for themselves. The rest would
     // start at once, and run code from the internet to do it. Your own hooks
     // would run before pacman gets to ask.
-    let hook = |step: &ActionStep| matches!(step.kind, ActionKind::PreHook | ActionKind::PostHook);
     if plan.steps.iter().any(|s| !s.interactive || hook(s)) {
         print!("Run it? [y/N] ");
         std::io::stdout().flush()?;
@@ -170,6 +169,11 @@ pub fn run(
         false => Ok(()),
     };
     super::update::outcome(&report, &config.update.for_removal()).and(after)
+}
+
+/// Your own commands: they start without asking.
+fn hook(step: &ActionStep) -> bool {
+    matches!(step.kind, ActionKind::PreHook | ActionKind::PostHook)
 }
 
 /// What asks for the password, once, before the first step.
@@ -390,7 +394,7 @@ fn plan_json(
         label: &step.label,
         command: executor::effective_command(step, tool),
         root: step.privileged,
-        tool_asks: step.interactive,
+        tool_asks: step.interactive && !hook(step),
         cannot_run: executor::skip_reason(step, tool),
     });
     output::json(
@@ -471,8 +475,9 @@ fn rows(hits: &[Hit], numbered: bool, width: usize, s: &Styles) -> Vec<String> {
         let same = |o: &&Hit| o.source == h.source && o.name == h.name;
         hits.iter().filter(same).count() > 1
     };
+    // A remote can have any name: at most a third of the line.
     let from = |h: &Hit| match h.place().filter(|_| twin(h)) {
-        Some(place) => format!("{} {place}", h.source),
+        Some(place) => cut(&format!("{} {place}", h.source), width / 3),
         None => h.source.to_string(),
     };
     let source_w = hits.iter().map(|h| from(h).width()).max().unwrap_or(0);

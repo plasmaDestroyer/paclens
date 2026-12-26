@@ -141,10 +141,10 @@ const TYPED_AHEAD: Duration = Duration::from_secs(2);
 
 /// Raw mode for as long as it lives — restored on every return path and on
 /// unwinding.
-struct RawGuard;
+pub(crate) struct RawGuard;
 
 impl RawGuard {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
         Ok(Self)
     }
