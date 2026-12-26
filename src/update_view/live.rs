@@ -64,8 +64,8 @@ pub struct ViewOptions {
     pub installed: HashMap<String, String>,
     /// pacman.log.
     pub log: PathBuf,
-    /// How long it was before the run, for [`crate::executor::LOG_FROM`].
-    pub log_from: u64,
+    /// Where it ended before the run, for [`crate::executor::LOG_FROM`].
+    pub log_from: String,
     pub transcript_dir: Option<PathBuf>,
     /// `sudo -v` was done on our terminal before the run (`update`): a
     /// `sudo` step shares our session so it finds that timestamp, and the
@@ -103,7 +103,7 @@ impl StepRunner for ViewRunner {
             full_auto::pass_on_interrupt();
             result
         } else {
-            let from = (crate::executor::LOG_FROM, self.opts.log_from.to_string());
+            let from = (crate::executor::LOG_FROM, self.opts.log_from.clone());
             crate::executor::run_attached(argv, Some(from))
         };
         if let Some(file) = &self.opts.auto {
@@ -889,7 +889,7 @@ mod tests {
             live: false,
             keys: false,
             installed: HashMap::new(),
-            log_from: 7,
+            log_from: "7".into(),
             log,
             transcript_dir: Some(dir.clone()),
             primed: false,

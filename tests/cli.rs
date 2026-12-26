@@ -1133,6 +1133,9 @@ fn drive(
         writer.write_all(hidden.as_bytes())?;
         std::thread::sleep(Duration::from_millis(400));
         pair.master.resize(size(30, 110))?;
+        // crossterm leaves a key that arrives along with a resize unread
+        // until the next one.
+        std::thread::sleep(Duration::from_millis(400));
     }
     Ok((raw, child.wait()?))
 }
@@ -1471,17 +1474,27 @@ fn a_config_path_that_cannot_be_passed_on_is_refused() -> anyhow::Result<()> {
 #[test]
 fn automatic_restarts_need_packages_from_this_run() -> anyhow::Result<()> {
     let home = sandbox("restart-auto");
-    let from = std::fs::metadata("/var/log/pacman.log").map_or(0, |m| m.len());
-    for from in [None, Some(from)] {
+    let mark = std::fs::metadata("/var/log/pacman.log").map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", m.ino(), m.len())
+    });
+    for (from, why) in [
+        (None, "cannot tell"),
+        (Some("1:1".to_string()), "cannot tell"),
+        (mark.ok(), "no packages changed"),
+    ] {
+        if from.is_none() && why != "cannot tell" {
+            continue; // no pacman here
+        }
         let out = Command::new(BIN)
             .args(["restart", "--auto"])
             .env_clear()
-            .envs(from.map(|from| ("PACLENS_LOG_FROM", from.to_string())))
+            .envs(from.map(|from| ("PACLENS_LOG_FROM", from)))
             .env("HOME", &home)
             .env("PATH", home.join("bin"))
             .output()?;
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("no packages changed"), "{out:?}");
+        assert!(text.contains(why), "{out:?}");
     }
     std::fs::remove_dir_all(home)?;
     Ok(())

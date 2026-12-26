@@ -185,7 +185,7 @@ fn run_session(
     let from = format!(
         "export {}={}\n",
         executor::LOG_FROM,
-        crate::scanner::pacman_log_len()
+        crate::scanner::pacman_log_mark()
     );
     let script = from
         + &notes
@@ -787,7 +787,7 @@ mod tests {
             Default::default(),
         );
         let (text, _) = drain(&session, None);
-        let from = format!("from={}.", crate::scanner::pacman_log_len());
+        let from = format!("from={}.", crate::scanner::pacman_log_mark());
         assert!(text.contains(&from), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }

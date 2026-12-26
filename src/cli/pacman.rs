@@ -64,7 +64,7 @@ pub(crate) fn view_options(styles: &Styles, primed: bool) -> ViewOptions {
         keys: true,
         installed: installed(),
         log: PathBuf::from(PACMAN_LOG),
-        log_from: crate::scanner::pacman_log_len(),
+        log_from: crate::scanner::pacman_log_mark(),
         transcript_dir: cache_dir().ok(),
         primed,
         auto: None,

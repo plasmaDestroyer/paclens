@@ -319,7 +319,11 @@ pub fn grouped<'a>(events: &[&'a PackageEvent]) -> Vec<(EventKind, Vec<&'a Packa
 /// leaves the system between two versions, where nothing should be restarted.
 /// `None` when the log holds none.
 pub fn last_transaction_finished(log: &str) -> Option<bool> {
-    let last = |line: &str| Some(line.split_once("[ALPM] transaction ")?.1 == "completed");
+    // From the start of the line: a scriptlet can print the same words.
+    let last = |line: &str| {
+        let end = split_line(line)?.1.strip_prefix("[ALPM] transaction ")?;
+        Some(end == "completed")
+    };
     log.lines().rev().find_map(last)
 }
 
@@ -368,7 +372,12 @@ mod tests {
 
     #[test]
     fn an_unfinished_transaction_is_told_from_a_finished_one() {
-        let log = |end: &str| format!("[t] [ALPM] transaction started\n[t] [ALPM] {end}\n[t] x\n");
+        let t = "[2026-09-05T09:14:00+0530]";
+        let log = |end: &str| {
+            format!(
+                "{t} [ALPM] transaction started\n{t} [ALPM] {end}\n{t} [ALPM-SCRIPTLET] x: [ALPM] transaction completed\n"
+            )
+        };
         assert_eq!(
             last_transaction_finished(&log("transaction completed")),
             Some(true)

@@ -299,11 +299,12 @@ pub fn auto(config: &Config, s: &Styles) -> anyhow::Result<()> {
     let leave = |why: &str| println!("{}", s.dim(&format!("services skipped: {why}")));
     // Only what the run it belongs to added to the log: an earlier run's
     // packages are no reason to restart anything now.
-    let from = std::env::var(executor::LOG_FROM).ok();
-    let log = from
-        .and_then(|from| from.parse().ok())
-        .map(scanner::pacman_log_after);
-    if !log.is_some_and(|log| last_transaction_finished(&log) == Some(true)) {
+    let from = std::env::var(executor::LOG_FROM).unwrap_or_default();
+    let Some(log) = scanner::pacman_log_after(&from) else {
+        leave("cannot tell from pacman's log what this run changed");
+        return Ok(());
+    };
+    if last_transaction_finished(&log) != Some(true) {
         leave("no packages changed, or pacman did not finish");
         return Ok(());
     }

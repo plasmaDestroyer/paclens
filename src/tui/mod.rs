@@ -422,10 +422,18 @@ fn run_loop(
             continue;
         }
         let mode = app.input_mode();
-        let action = match read_action(mode, app.exec_is_done(), app.hold_console())? {
+        let action = read_action(mode, app.exec_is_done(), app.hold_console())?;
+        let on_screen =
+            !draw::too_small(area) && terminal.size().is_ok_and(|now| now == area.as_size());
+        let action = match action {
             None => continue,
-            // Nothing on screen to scroll, a pager's page included.
-            Some(Action::Wheel(..)) if draw::too_small(area) => continue,
+            // Not on screen as drawn: no scrolling, and only ^C goes to the tool.
+            Some(action)
+                if !on_screen
+                    && (matches!(action, Action::Wheel(..)) || input::answers(&action)) =>
+            {
+                continue;
+            }
             // Scrolling is not a key press: what a key showed stays.
             Some(Action::Wheel(delta, x, y)) => {
                 match mode {
@@ -458,8 +466,6 @@ fn run_loop(
                 }
                 continue;
             }
-            // The question is not on screen: only ^C goes to the tool.
-            Some(action) if draw::too_small(area) && input::answers(&action) => continue,
             Some(action) => action,
         };
         // A key press dismisses any flash; handlers set fresh ones below.

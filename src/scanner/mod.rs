@@ -370,16 +370,35 @@ pub fn pacman_log() -> String {
     read_tail(Path::new(PACMAN_LOG), TAIL_BYTES).unwrap_or_default()
 }
 
-pub fn pacman_log_len() -> u64 {
-    std::fs::metadata(crate::cli::history::PACMAN_LOG).map_or(0, |m| m.len())
+/// Where pacman's log ends now, for [`pacman_log_after`].
+pub fn pacman_log_mark() -> String {
+    log_mark(Path::new(crate::cli::history::PACMAN_LOG))
 }
 
-/// What pacman logged after the first `from` bytes; nothing if the log is
-/// shorter by now.
-pub fn pacman_log_after(from: u64) -> String {
-    use crate::cli::history::{PACMAN_LOG, read_tail};
-    let new = pacman_log_len().saturating_sub(from);
-    read_tail(Path::new(PACMAN_LOG), new).unwrap_or_default()
+fn log_mark(path: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map_or_else(|_| String::new(), |m| format!("{}:{}", m.ino(), m.len()))
+}
+
+/// What pacman logged since `mark`. `None` when the log was replaced or cut
+/// since: nothing says then what is new.
+pub fn pacman_log_after(mark: &str) -> Option<String> {
+    log_after(Path::new(crate::cli::history::PACMAN_LOG), mark)
+}
+
+fn log_after(path: &Path, mark: &str) -> Option<String> {
+    use std::{io::Read, io::Seek, os::unix::fs::MetadataExt};
+    let (inode, from) = mark.split_once(':')?;
+    let from = from.parse().ok()?;
+    let mut log = std::fs::File::open(path).ok()?;
+    let now = log.metadata().ok()?;
+    if now.ino().to_string() != inode || now.len() < from {
+        return None;
+    }
+    log.seek(std::io::SeekFrom::Start(from)).ok()?;
+    let mut new = Vec::new();
+    log.read_to_end(&mut new).ok()?;
+    Some(String::from_utf8_lossy(&new).into_owned())
 }
 
 /// What a run is compared with once it is over: did it change packages, and
@@ -1821,6 +1840,25 @@ mod tests {
     fn absent_config_roots_are_unknown() {
         assert!(!super::find_pacfiles(&[]).1);
         assert!(!super::find_pacfiles(&["/proc/self/missing-paclens-config".into()]).1);
+    }
+
+    #[test]
+    fn only_what_was_logged_after_the_mark_counts() {
+        let dir = std::env::temp_dir().join(format!("paclens-mark-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("pacman.log");
+        std::fs::write(&log, "old\n").unwrap();
+        let mark = log_mark(&log);
+        assert_eq!(log_after(&log, &mark).as_deref(), Some(""));
+        std::fs::write(&log, "old\nnew\n").unwrap();
+        assert_eq!(log_after(&log, &mark).as_deref(), Some("new\n"));
+        std::fs::write(&log, "").unwrap();
+        assert_eq!(log_after(&log, &mark), None, "cut");
+        std::fs::rename(&log, dir.join("pacman.log.1")).unwrap();
+        std::fs::write(&log, "another, and longer\n").unwrap();
+        assert_eq!(log_after(&log, &mark), None, "replaced");
+        assert_eq!(log_after(&log, ""), None, "no mark");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

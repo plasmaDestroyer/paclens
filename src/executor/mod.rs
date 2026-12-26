@@ -46,7 +46,7 @@ pub trait StepRunner {
     }
 }
 
-/// For `paclens restart --auto`: how long pacman's log was when the run began,
+/// For `paclens restart --auto`: where pacman's log ended when the run began,
 /// so it can tell what this run did from what came before.
 pub const LOG_FROM: &str = "PACLENS_LOG_FROM";
 

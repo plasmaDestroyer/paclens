@@ -242,28 +242,25 @@ fn parse_stat(stat: &str) -> Option<Proc> {
     })
 }
 
-/// Is this process's input a terminal, or does it hold `/dev/tty` open? One we
-/// may not look at counts as yes, except `sudo -n`, which never asks: the loop
-/// that keeps sudo unlocked.
-fn reads_terminal(pid: u32) -> bool {
-    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+/// Does this process hold a terminal open, on any descriptor? A program can
+/// ask on its output as well. One of a terminal's that we may not look at
+/// counts as yes, except `sudo -n`, which never asks: the loop that keeps
+/// sudo unlocked.
+fn reads_terminal(process: &Proc) -> bool {
+    let proc = std::path::PathBuf::from(format!("/proc/{}", process.pid));
     if std::fs::read(proc.join("cmdline")).is_ok_and(|c| c.starts_with(b"sudo\0-n\0")) {
         return false;
     }
     let fds = match std::fs::read_dir(proc.join("fd")) {
         Ok(fds) => fds,
-        Err(err) => return err.kind() == io::ErrorKind::PermissionDenied,
+        Err(err) => return process.tty != 0 && err.kind() == io::ErrorKind::PermissionDenied,
     };
-    fds.flatten().any(|fd| {
-        let Ok(file) = std::fs::read_link(fd.path()) else {
-            return false;
-        };
-        let terminal = file.starts_with("/dev/pts") || file.to_string_lossy().contains("/tty");
-        file.as_os_str() == "/dev/tty" || (terminal && fd.file_name() == "0")
-    })
+    fds.flatten()
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .any(|file| file.starts_with("/dev/pts") || file.to_string_lossy().starts_with("/dev/tty"))
 }
 
-fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(u32) -> bool) -> bool {
+fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(&Proc) -> bool) -> bool {
     let children = |pid| procs.iter().filter(move |p| p.parent == pid);
     // A process and everything below it.
     let tree = |top: u32| {
@@ -297,11 +294,10 @@ fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(u32) -> bool) -> 
     // reading the terminal.
     let mut below = asker;
     while below.pid != root {
-        let reader = |p: &Proc| p.tty != 0 && reads(p.pid);
         let mut beside = children(below.parent).filter(|p| p.pid != below.pid);
         if beside.any(|b| {
             let pids = tree(b.pid);
-            procs.iter().any(|p| pids.contains(&p.pid) && reader(p))
+            procs.iter().any(|p| pids.contains(&p.pid) && reads(p))
         }) {
             return false;
         }
@@ -463,7 +459,7 @@ mod tests {
             ..p(12, 11, "pacman")
         };
         let run = [p(10, 1, "sh"), p(11, 10, "sudo"), pacman.clone()];
-        let quiet = |_| false;
+        let quiet = |_: &Proc| false;
         assert!(alone(&run, 10, "pacman", quiet));
         assert!(!alone(&run, 10, "paru", quiet));
         assert!(!alone(&run, 12345, "pacman", quiet), "not ours");
@@ -478,18 +474,22 @@ mod tests {
         // Something beside it that reads the terminal may be the one asking.
         let beside = with(p(13, 10, "hook"));
         assert!(alone(&beside, 10, "pacman", quiet), "it reads /dev/null");
-        assert!(!alone(&beside, 10, "pacman", |pid| pid == 13));
+        assert!(!alone(&beside, 10, "pacman", |p| p.pid == 13));
         let detached = with(Proc {
             tty: 0,
             ..p(13, 10, "flatpak")
         });
-        assert!(alone(&detached, 10, "pacman", |pid| pid == 13));
+        assert!(alone(&detached, 10, "pacman", quiet));
+        assert!(
+            !alone(&detached, 10, "pacman", |p| p.pid == 13),
+            "a terminal it left can still be open"
+        );
 
         // Nor what it started, however quiet it is itself.
         let wrapped = with(p(13, 10, "hook"));
         let wrapped = [&wrapped[..], &[p(14, 13, "sh")]].concat();
         assert!(alone(&wrapped, 10, "pacman", quiet));
-        assert!(!alone(&wrapped, 10, "pacman", |pid| pid == 14));
+        assert!(!alone(&wrapped, 10, "pacman", |p| p.pid == 14));
 
         // Stopped, or in the background of its terminal: not reading.
         let behind = Proc {
@@ -525,8 +525,15 @@ mod tests {
     #[test]
     fn a_process_that_holds_the_terminal_open_counts_as_a_reader() -> anyhow::Result<()> {
         for (script, reads) in [
-            ("exec </dev/null; echo up; exec sleep 5", false),
             ("exec </dev/null 7</dev/tty; echo up; exec sleep 5", true),
+            (
+                "exec </dev/null 7>&1 >/dev/null 2>&1; echo up >&7; exec sleep 5",
+                true,
+            ),
+            (
+                "echo up; exec </dev/null >/dev/null 2>&1; exec sleep 5",
+                false,
+            ),
             ("echo up; exec sleep 5", true),
         ] {
             let argv: Vec<String> = ["sh", "-c", script].iter().map(|s| s.to_string()).collect();
@@ -534,7 +541,15 @@ mod tests {
             let mut up = [0; 2];
             pty.reader.read_exact(&mut up)?;
             let pid = pty.child.process_id().ok_or_else(|| anyhow!("no pid"))?;
-            assert_eq!(reads_terminal(pid), reads, "{script}");
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+            let process = parse_stat(&stat).ok_or_else(|| anyhow!("gone"))?;
+            // The last redirection comes after `up`.
+            for _ in 0..100 {
+                if reads_terminal(&process) != reads {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            assert_eq!(reads_terminal(&process), reads, "{script}");
             pty.child.kill()?;
             pty.child.wait()?;
         }
