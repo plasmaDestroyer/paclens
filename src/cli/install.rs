@@ -127,9 +127,9 @@ pub fn run(
     {
         println!("{}", s.dim(&facts));
     }
-    let locked = executor::sudo::locked_commands(&plan, tool);
+    let locked = executor::sudo::lock_before(&plan, tool);
     for step in &plan.steps {
-        if locked.first() == Some(&step.command) {
+        if locked.as_ref() == Some(&step.command) {
             println!("$ sudo -k");
         }
         let skipped = executor::skip_reason(step, tool);
@@ -369,6 +369,8 @@ fn plan_json(
     #[derive(serde::Serialize)]
     struct Step<'a> {
         label: &'a str,
+        /// `sudo -k` runs before this one.
+        locks_sudo: bool,
         command: Vec<String>,
         root: bool,
         /// The tool asks before it changes anything; paclens does otherwise.
@@ -384,8 +386,10 @@ fn plan_json(
         blocked: Option<&'a str>,
     }
     let ids = |hits: &[Hit]| hits.iter().map(Hit::id).collect();
+    let locked = executor::sudo::lock_before(plan, tool);
     let steps = plan.steps.iter().map(|step| Step {
         label: &step.label,
+        locks_sudo: locked.as_ref() == Some(&step.command),
         command: executor::effective_command(step, tool),
         root: step.privileged,
         tool_asks: step.interactive,

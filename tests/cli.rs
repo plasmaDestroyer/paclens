@@ -2094,6 +2094,13 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
         ran(),
         "pacman -S extra/demo [y]\nlocked\ncargo install demo\n"
     );
+    let out = run_isolated(
+        &home,
+        &[&both[..], &["--dry-run", "--format", "json"]].concat(),
+    );
+    let steps = &json_stdout(&out)["steps"];
+    assert_eq!(steps[0]["locks_sudo"], false, "{steps}");
+    assert_eq!(steps[1]["locks_sudo"], true, "{steps}");
     // No password, no install.
     std::fs::remove_file(home.join("ran")).ok();
     std::fs::write(home.join("denied"), "")?;
