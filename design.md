@@ -3093,6 +3093,15 @@ YYYY-MM-DD | no --noconfirm for pacman
            | npm scopes from another registry are left out. Only a 404 is
            | "not there"; any other failure is named. Hooks run after a yes.
 
+2026-12-27 | The question about services: all, helpers, choose (user request)
+           | After an update `a` restarts every service offered, `h` the
+           | quiet helpers, `c` opens the list, enter or esc is later. In the
+           | list `0` is all, esc or an empty line none. Still nothing is
+           | picked beforehand, and what would end the session is still left
+           | out, so all cannot take it. `update` no longer says what it
+           | leaves out (npm it cannot write to, named Flatpak installations)
+           | unless npm was asked for by name; `status` does.
+
 2026-12-27 | The desktop app has its own repository (user decision, #83)
            | paclens stays one plain cargo package with nothing graphical in
            | it. `paclens-gui` depends on it for the scan, the analysis and

@@ -415,7 +415,7 @@ fn the_filter_reaches_the_plan_the_status_table_and_check() {
     let text = |out: std::process::Output| String::from_utf8_lossy(&out.stdout).into_owned();
 
     let preview = run_faked(&home, &["update", "--dry-run"]);
-    assert!(String::from_utf8_lossy(&preview.stderr).contains("user and default system only"));
+    assert!(preview.stderr.is_empty(), "nothing but the plan");
     let all = text(preview);
     assert!(
         all.contains("pacman -Syu") && all.contains("flatpak update"),

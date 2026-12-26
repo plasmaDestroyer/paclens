@@ -157,8 +157,8 @@ detection and the update step go away.
 | `pgup` / `pgdn` | terminal | scroll its output; with shift while it runs |
 | `q` | everywhere | quit |
 
-After an update, `paclens update` asks about stale services: `y` restarts small
-system helpers, `p` picks from the list, `enter` skips. Full auto restarts only
+After an update, `paclens update` asks about stale services: `a` restarts all,
+`h` only small system helpers, `c` opens the list, `enter` skips. Full auto restarts only
 the helpers, and none while a new kernel waits for a reboot. Set
 `restart_services` under `[update]` to `ask`, `auto` or `never`.
 

@@ -155,26 +155,29 @@ fn offer(config: &Config, modules_gone: bool, s: &Styles) -> anyhow::Result<()> 
         .filter(|u| is_quiet_helper(u))
         .cloned()
         .collect();
-    let width = crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w));
+    let width = width();
+    let text = summary(&found, width, s);
+    let menu = menu(found.units.len(), &quiet, modules_gone, width, s);
     println!();
-    for line in summary(&found.units, width, s) {
-        println!("{line}");
-    }
-    println!();
-    let menu = menu(&quiet, modules_gone, width, s);
-    for line in &menu {
+    for line in text.iter().chain(&menu) {
         println!("{line}");
     }
     let key = read_key(!quiet.is_empty())?;
-    // The choice is made: its result takes the menu's place.
+    // The choice is made: its result takes the menu's place, and the list
+    // that of the names above it too.
+    let gone = menu.len() + if key == 'c' { text.len() } else { 0 };
     crossterm::execute!(
         std::io::stdout(),
-        crossterm::cursor::MoveUp(menu.len() as u16),
+        crossterm::cursor::MoveUp(gone as u16),
         crossterm::terminal::Clear(crossterm::terminal::ClearType::FromCursorDown)
     )?;
+    if key != 'c' {
+        println!();
+    }
     match key {
-        'y' => restart(config, &quiet, false, tool),
-        'p' => {
+        'a' => restart(config, &found.units, found.unlisted, tool),
+        'h' => restart(config, &quiet, false, tool),
+        'c' => {
             let (picked, system) = ask(&found, s)?;
             restart(config, &picked, system, tool)
         }
@@ -185,9 +188,13 @@ fn offer(config: &Config, modules_gone: bool, s: &Styles) -> anyhow::Result<()> 
     }
 }
 
-/// One key press, no enter: `y`, `p`, or anything that means later. What was
+fn width() -> usize {
+    crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w))
+}
+
+/// One key press, no enter: `a`, `h`, `c`, or one that means later. What was
 /// typed while the update ran is thrown away, not taken for an answer.
-fn read_key(yes: bool) -> anyhow::Result<char> {
+fn read_key(helpers: bool) -> anyhow::Result<char> {
     use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
     // SAFETY: tcflush only discards this terminal's unread input.
     unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
@@ -198,8 +205,9 @@ fn read_key(yes: bool) -> anyhow::Result<char> {
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     break Ok('n');
                 }
-                KeyCode::Char('y' | 'Y') if yes => break Ok('y'),
-                KeyCode::Char('p' | 'P') => break Ok('p'),
+                KeyCode::Char('a' | 'A') => break Ok('a'),
+                KeyCode::Char('h' | 'H') if helpers => break Ok('h'),
+                KeyCode::Char('c' | 'C') => break Ok('c'),
                 KeyCode::Char('n' | 'N' | 'q') | KeyCode::Enter | KeyCode::Esc => break Ok('n'),
                 _ => {}
             },
@@ -250,46 +258,54 @@ fn groups(units: &[StaleUnit]) -> [(&'static str, Vec<&StaleUnit>); 2] {
     [("system", system), ("yours", yours)]
 }
 
+fn heading(n: usize, s: &Styles) -> String {
+    let n = format!("{n} stale service{}", if n == 1 { "" } else { "s" });
+    format!("{} {}", s.warn("!"), s.title(&n))
+}
+
 /// How many still run old files, and whose they are.
-fn summary(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
-    let n = units.len();
-    let mut out = vec![format!(
-        "{} {}",
-        s.warn("!"),
-        s.title(&format!(
-            "{n} stale service{}",
-            if n == 1 { "" } else { "s" }
-        ))
-    )];
-    let (branch, last, _, _) = s.tree_glyphs();
-    let shown: Vec<_> = groups(units)
-        .into_iter()
-        .filter(|(_, u)| !u.is_empty())
-        .collect();
-    for (i, (whose, units)) in shown.iter().enumerate() {
-        let glyph = if i + 1 == shown.len() { last } else { branch };
-        let names = fit(units, width.saturating_sub(14));
-        out.push(format!("  {}{whose:<7} {}", s.dim(glyph), s.dim(&names)));
+fn summary(found: &Found, width: usize, s: &Styles) -> Vec<String> {
+    let mut out = vec![heading(found.units.len(), s)];
+    for (whose, units) in groups(&found.units) {
+        if !units.is_empty() {
+            out.push(format!(
+                "  {whose:<6}  {}",
+                s.dim(&fit(&units, width.saturating_sub(10)))
+            ));
+        }
+    }
+    if found.unlisted {
+        out.push(format!("  system  {}", s.dim("checkservices lists them")));
     }
     out
 }
 
-/// The keys, one a line.
-fn menu(quiet: &[StaleUnit], modules_gone: bool, width: usize, s: &Styles) -> Vec<String> {
-    let mut keys = Vec::new();
-    if !quiet.is_empty() {
-        let names = fit(&quiet.iter().collect::<Vec<_>>(), width.saturating_sub(18));
-        keys.push(("y", format!("restart {names}")));
+/// The keys, one a line, a blank one before them.
+fn menu(
+    count: usize,
+    quiet: &[StaleUnit],
+    modules_gone: bool,
+    width: usize,
+    s: &Styles,
+) -> Vec<String> {
+    let mut keys = vec![("a", "restart all".to_string())];
+    // Nothing to tell apart where they are all there is.
+    if !quiet.is_empty() && quiet.len() < count {
+        let names = fit(&quiet.iter().collect::<Vec<_>>(), width.saturating_sub(14));
+        keys.push(("h", format!("only {names}")));
     }
-    keys.push(("p", "pick from the list".into()));
+    keys.push(("c", "choose".into()));
     let later = if modules_gone {
         "later, the reboot restarts them"
     } else {
         "later"
     };
     keys.push(("enter", later.into()));
-    keys.iter()
-        .map(|(key, what)| format!("  {}  {what}", s.summary_updates(&format!("{key:>5}"))))
+    let line = |(key, what): (&str, String)| {
+        format!("  {}  {what}", s.summary_updates(&format!("{key:<5}")))
+    };
+    std::iter::once(String::new())
+        .chain(keys.into_iter().map(line))
         .collect()
 }
 
@@ -341,7 +357,7 @@ fn named(units: &[StaleUnit], names: &[String]) -> anyhow::Result<Vec<StaleUnit>
             let full = format!("{name}.service");
             let mut found = units
                 .iter()
-                .filter(|u| u.unit == *name || u.unit == full);
+                .filter(|u| u.unit == *name || u.unit == full || short(u) == *name);
             let unit = found.next();
             anyhow::ensure!(
                 found.next().is_none(),
@@ -361,27 +377,29 @@ fn ask(found: &Found, s: &Styles) -> anyhow::Result<(Vec<StaleUnit>, bool)> {
     let count = units.len() + usize::from(found.unlisted);
     if units.is_empty() {
         println!("no stale services of yours");
+    } else {
+        println!("{}", heading(units.len(), s));
     }
-    let width = crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w));
-    for line in numbered(units, width, s) {
+    for line in numbered(units, width(), s) {
         println!("{line}");
     }
     if found.unlisted {
-        println!("{}", s.title("system"));
-        let what = s.dim("(sudo checkservices)");
-        println!("  {count:>2} all of them {what}");
+        println!("\n  {}", s.title("system"));
+        println!("  {} checkservices lists them", number(count, s));
     }
     if !found.kept.is_empty() {
-        println!("{}", s.dim(&planner::kept_note(&found.kept)));
+        println!("\n  {}", s.dim(&planner::kept_note(&found.kept)));
     }
     if count == 0 {
         return Ok(Default::default());
     }
-    println!("\n{}", s.dim("1 3-5, all, enter = none"));
+    println!("\n  {}", s.dim("1 3-5    0 all    esc none"));
     loop {
-        print!("{} ", s.summary_updates("restart which?"));
+        print!("  {} ", s.summary_updates("restart:"));
         std::io::stdout().flush()?;
-        match picks(&super::migrate::read_answer()?, count) {
+        let answer = read_numbers()?;
+        println!();
+        match picks(&answer, count) {
             Ok(picked) => {
                 let chosen = |i: &usize| units.get(*i).cloned();
                 return Ok((
@@ -389,16 +407,64 @@ fn ask(found: &Found, s: &Styles) -> anyhow::Result<(Vec<StaleUnit>, bool)> {
                     picked.contains(&units.len()),
                 ));
             }
-            Err(why) => println!("{why}"),
+            Err(why) => println!("  {why}"),
         }
     }
 }
 
+/// What is typed until enter; esc at any point is an empty answer. Only what
+/// an answer is made of appears.
+fn read_numbers() -> anyhow::Result<String> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+    let mut answer = String::new();
+    let mut key = || -> anyhow::Result<bool> {
+        let Event::Key(key) = read()? else {
+            return Ok(false);
+        };
+        if key.kind != KeyEventKind::Press {
+            return Ok(false);
+        }
+        match key.code {
+            KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                answer.clear();
+                return Ok(true);
+            }
+            KeyCode::Esc => {
+                answer.clear();
+                return Ok(true);
+            }
+            KeyCode::Enter => return Ok(true),
+            KeyCode::Backspace if answer.pop().is_some() => print!("\u{8} \u{8}"),
+            KeyCode::Char(c) if c.is_ascii_digit() || " ,-".contains(c) => {
+                answer.push(c);
+                print!("{c}");
+            }
+            _ => {}
+        }
+        std::io::stdout().flush()?;
+        Ok(false)
+    };
+    crossterm::terminal::enable_raw_mode()?;
+    let done = loop {
+        match key() {
+            Ok(false) => {}
+            Ok(true) => break Ok(()),
+            Err(err) => break Err(err),
+        }
+    };
+    crossterm::terminal::disable_raw_mode()?;
+    done.map(|()| answer)
+}
+
+fn number(n: usize, s: &Styles) -> String {
+    s.summary_updates(&format!("{n:>2}"))
+}
+
 /// The numbered list, by whose they are, in as many columns as fit.
 fn numbered(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
-    let name = |u: &StaleUnit| u.unit.trim_end_matches(".service").to_string();
-    let widest = units.iter().map(|u| name(u).chars().count()).max();
-    let cell = widest.unwrap_or(0) + 7;
+    let widest = units.iter().map(|u| short(u).chars().count()).max();
+    // Two before the number, two digits, one after it.
+    let cell = widest.unwrap_or(0) + 5;
     let columns = (width / cell).max(1);
     let mut out = Vec::new();
     let mut first = 1;
@@ -406,13 +472,18 @@ fn numbered(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
         if group.is_empty() {
             continue;
         }
-        out.push(s.title(whose));
+        out.push(String::new());
+        out.push(format!("  {}", s.title(whose)));
         let rows = group.len().div_ceil(columns);
         for row in 0..rows {
             let mut line = String::new();
             for i in (row..group.len()).step_by(rows) {
-                let number = s.summary_updates(&format!("{:>4}", first + i));
-                line.push_str(&format!("{number} {:<w$}", name(group[i]), w = cell - 5));
+                let name = short(group[i]);
+                line.push_str(&format!(
+                    "  {} {name:<w$}",
+                    number(first + i, s),
+                    w = cell - 5
+                ));
             }
             out.push(line.trim_end().to_string());
         }
@@ -421,10 +492,10 @@ fn numbered(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
     out
 }
 
-/// Zero-based picks from an answer over `count` numbered rows.
+/// Zero-based picks from an answer over `count` numbered rows; `0` is all.
 fn picks(answer: &str, count: usize) -> Result<Vec<usize>, String> {
     let answer = answer.trim();
-    if answer.eq_ignore_ascii_case("all") {
+    if answer == "0" {
         return Ok((0..count).collect());
     }
     let mut out = Vec::new();
@@ -434,7 +505,7 @@ fn picks(answer: &str, count: usize) -> Result<Vec<usize>, String> {
             (Ok(from), Ok(to)) if 1 <= from && from <= to && to <= count => {
                 out.extend(from - 1..to);
             }
-            _ => return Err(format!("{word:?} is not a number from 1 to {count}")),
+            _ => return Err(format!("{word}: 1 to {count}, or 0 alone")),
         }
     }
     out.sort_unstable();
@@ -451,9 +522,10 @@ mod tests {
         assert_eq!(picks("\n", 5), Ok(vec![]));
         assert_eq!(picks("3 1,1\n", 5), Ok(vec![0, 2]));
         assert_eq!(picks("2-4", 5), Ok(vec![1, 2, 3]));
-        assert_eq!(picks("ALL", 2), Ok(vec![0, 1]));
+        assert_eq!(picks("0", 2), Ok(vec![0, 1]));
         for bad in [
-            "0",
+            "0 1",
+            "0-2",
             "6",
             "4-2",
             "y",
@@ -484,21 +556,46 @@ mod tests {
         let quiet = unit("upower.service", UnitScope::System);
         let mut units = vec![quiet.clone()];
         units.extend((0..9).map(|i| unit(&format!("mine-{i}.service"), UnitScope::User)));
-        let text = summary(&units, 40, &plain());
-        assert_eq!(text[0], "! 10 stale services");
-        assert!(text[1].ends_with("system  upower"), "{text:?}");
-        assert!(
-            text[2].ends_with("yours   mine-0, mine-1, mine-2, +6"),
-            "{text:?}"
+        let found = Found {
+            units,
+            kept: Vec::new(),
+            unlisted: false,
+            listed: true,
+        };
+        assert_eq!(
+            summary(&found, 40, &plain()),
+            [
+                "! 10 stale services",
+                "  system  upower",
+                "  yours   mine-0, mine-1, mine-2, +6",
+            ]
         );
-        assert!(text.iter().all(|l| l.chars().count() <= 40), "{text:?}");
+        assert_eq!(
+            menu(10, std::slice::from_ref(&quiet), false, 80, &plain()),
+            [
+                "",
+                "  a      restart all",
+                "  h      only upower",
+                "  c      choose",
+                "  enter  later",
+            ]
+        );
+        assert_eq!(menu(1, &[quiet], false, 80, &plain()).len(), 4, "a is h");
+        let keys = menu(9, &[], true, 80, &plain());
+        assert_eq!(keys.len(), 4, "no helper, no h");
+        assert!(keys[3].contains("the reboot restarts them"));
+    }
 
-        let keys = menu(&[quiet], false, 80, &plain());
-        assert_eq!(keys[0].trim(), "y  restart upower");
-        assert_eq!(keys[2].trim(), "enter  later");
-        let keys = menu(&[], true, 80, &plain());
-        assert_eq!(keys.len(), 2, "no helper, no y");
-        assert!(keys[1].contains("the reboot restarts them"));
+    #[test]
+    fn the_system_s_own_are_named_even_when_they_cannot_be_listed() {
+        let found = Found {
+            units: vec![unit("mine.service", UnitScope::User)],
+            kept: Vec::new(),
+            unlisted: true,
+            listed: false,
+        };
+        let text = summary(&found, 80, &plain());
+        assert_eq!(text[2], "  system  checkservices lists them");
     }
 
     #[test]
@@ -520,7 +617,10 @@ mod tests {
         ];
         system_first(&mut units);
         let shown = numbered(&units, 16, &plain());
-        assert_eq!(shown, ["system", "   1 sys", "yours", "   2 mine"]);
+        assert_eq!(
+            shown,
+            ["", "  system", "   1 sys", "", "  yours", "   2 mine"]
+        );
         let picked = picks("1", units.len()).unwrap();
         assert_eq!(units[picked[0]].unit, "sys.service");
     }
@@ -536,8 +636,16 @@ mod tests {
         .map(|(n, scope)| unit(&format!("{n}.service"), scope))
         .into();
         assert_eq!(
-            numbered(&units, 16, &plain()),
-            ["system", "   1 a", "yours", "   2 b     4 d", "   3 c"]
+            numbered(&units, 12, &plain()),
+            [
+                "",
+                "  system",
+                "   1 a",
+                "",
+                "  yours",
+                "   2 b   4 d",
+                "   3 c"
+            ]
         );
     }
 

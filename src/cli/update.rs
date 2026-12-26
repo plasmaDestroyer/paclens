@@ -69,7 +69,10 @@ pub fn run(
     filter.check(&known)?;
     if filter.allows(&SourceId::npm()) {
         scanner::check_npm(&mut scan, &runner);
-        if let Some(note) = scan.npm_note() {
+        // Only to someone who asked for npm: it is why nothing runs.
+        if !filter.only.is_empty()
+            && let Some(note) = scan.npm_note()
+        {
             eprintln!("{note}");
         }
     }
@@ -82,21 +85,6 @@ pub fn run(
     let mut plan = planner::with_hooks(plan, &config.update, tool);
     if restarts {
         plan = planner::with_restarts(plan, tool, &config.file_args());
-    }
-
-    if plan
-        .steps
-        .iter()
-        .any(|step| step.source_id == SourceId::flatpak())
-        && picks.is_empty()
-        && !raw
-    {
-        eprintln!(
-            "{}",
-            styles.dim(
-                "Flatpak: user and default system only. Use the dashboard for named installations."
-            )
-        );
     }
 
     // Typing `update` is the decision: no plan and no [Y/n] of paclens's
