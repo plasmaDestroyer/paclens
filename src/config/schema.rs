@@ -12,6 +12,10 @@ use tracing::level_filters::LevelFilter;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// The file given with `--config`, absolute: commands paclens runs or
+    /// writes down for later have to read the same one.
+    #[serde(skip)]
+    pub file: Option<std::path::PathBuf>,
     pub general: General,
     pub sources: Sources,
     pub scan: Scan,
@@ -454,6 +458,15 @@ impl Overlap {
     /// Validated confidence floor, falling back to the default on an invalid value.
     pub fn min_confidence(&self) -> MinConfidence {
         MinConfidence::parse(&self.min_confidence).unwrap_or_default()
+    }
+}
+
+impl Config {
+    /// `--config PATH` again, for another paclens; nothing for the default.
+    pub fn file_args(&self) -> Vec<String> {
+        // Lossy: a path that cannot be passed on fails, not the default instead.
+        let path = self.file.as_ref().map(|p| p.to_string_lossy().into_owned());
+        path.map_or_else(Vec::new, |p| vec!["--config".into(), p])
     }
 }
 

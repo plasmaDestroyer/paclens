@@ -20,6 +20,8 @@ use crate::tui::theme::Theme;
 
 /// Startup knobs the `App` keeps for the whole session.
 pub struct AppOptions {
+    /// [`Config::file_args`], for the paclens a run starts.
+    pub config_args: Vec<String>,
     pub after_update: bool,
     pub hold_console: bool,
     /// `config.why.max_depth`.
@@ -44,6 +46,7 @@ pub struct AppOptions {
 impl AppOptions {
     pub fn from_config(config: &Config, privilege_tool: Option<&'static str>) -> Self {
         AppOptions {
+            config_args: config.file_args(),
             after_update: config.cleanup.after_update,
             hold_console: config.update.hold_console,
             update: config.update.clone(),
@@ -61,6 +64,7 @@ impl AppOptions {
     #[cfg(test)]
     pub fn test() -> Self {
         AppOptions {
+            config_args: Vec::new(),
             after_update: true,
             hold_console: false,
             update: Default::default(),
@@ -1734,7 +1738,7 @@ impl App {
         let tool = self.privilege_tool();
         let plan = planner::with_hooks(plan, &self.opts.update, tool);
         if self.opts.update.restarts_itself(self.auto) {
-            planner::with_restarts(plan, tool)
+            planner::with_restarts(plan, tool, &self.opts.config_args)
         } else {
             plan
         }
@@ -2661,6 +2665,8 @@ impl App {
         self.cleanup_why = false;
         self.flash = Some(if report.failed() > 0 {
             format!("{what} did not finish (L for the log)")
+        } else if report.skipped() > 0 {
+            format!("{what} did not run")
         } else {
             format!("{what} done")
         });
@@ -4387,6 +4393,12 @@ mod tests {
         app.finish_one(&report);
         let flash = app.flash().unwrap().to_string();
         assert!(flash.starts_with("removal did"), "{flash}");
+        // Cancelled at the password: nothing was removed.
+        report.steps[0].status = crate::executor::StepStatus::Skipped {
+            reason: "cancelled".into(),
+        };
+        app.finish_one(&report);
+        assert_eq!(app.flash(), Some("removal did not run"));
     }
 
     #[test]

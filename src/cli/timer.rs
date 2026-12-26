@@ -179,20 +179,29 @@ pub fn run(config: &Config, command: &TimerCommand) -> anyhow::Result<()> {
                         .iter()
                         .map(|s| crate::format::display_command(&s.command)),
                 );
-                args.push("--update".to_string());
-                args.extend(filter.to_args());
+                // The sources shown now and no others: one installed later
+                // needs its own yes.
+                let mut only: Vec<String> = Vec::new();
+                for step in &plan.steps {
+                    if !only.iter().any(|id| id == step.source_id.as_str()) {
+                        only.push(step.source_id.to_string());
+                    }
+                }
+                args.extend(["--update".to_string(), "--only".into(), only.join(",")]);
             }
+            args.extend(config.file_args().iter().map(|a| match a.as_str() {
+                "--config" => a.clone(),
+                path => quoted(path).replace('$', "$$"),
+            }));
             let exe = std::env::current_exe().context("could not find paclens itself")?;
             let exe = exe.to_str().context("the path to paclens is not UTF-8")?;
             let path = std::env::var("PATH").unwrap_or_default();
             anyhow::ensure!(
-                !path.contains('\n') && !exe.contains('\n'),
-                "PATH has a line break in it"
+                !path.contains('\n') && !exe.contains('\n') && !args.concat().contains('\n'),
+                "PATH, or the path of paclens or its config, has a line break in it"
             );
-            on(&runner, &dir, units(exe, &path, every, &args))?;
-            println!("on: checks for updates every {every}");
             if !commands.is_empty() {
-                println!("and runs these when they have something to update:");
+                println!("runs these when they have something to update:");
                 for command in commands {
                     println!("  {command}");
                 }
@@ -201,6 +210,8 @@ pub fn run(config: &Config, command: &TimerCommand) -> anyhow::Result<()> {
                     println!("Your pre_commands run first; one that needs a password stops it.");
                 }
             }
+            on(&runner, &dir, units(exe, &path, every, &args))?;
+            println!("on: checks for updates every {every}");
             if config.general.notifications == Notifications::Never {
                 println!(
                     "It will not notify you: set notifications = \"on_updates\" under [general]."

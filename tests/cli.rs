@@ -1551,6 +1551,76 @@ fn ctrl_c_in_the_helper_waits_for_it_and_stops_the_run() -> anyhow::Result<()> {
     Ok(())
 }
 
+const SUDO: &str = "[ \"$1\" = -n ] && shift\n[ \"$1\" = -v ] && exit 0\nexec \"$@\"";
+
+/// An answer typed at the view is the only one, even when its echo is late:
+/// full auto must not add a `y` for whoever reads next (#27).
+#[test]
+fn full_auto_does_not_answer_after_you_did() -> anyhow::Result<()> {
+    let home = sandbox("shell-full-auto-typed");
+    stubs(
+        &home,
+        &[
+            ("sudo", SUDO),
+            (
+                "pacman",
+                r#"[ "$1" = -Syu ] || exit 0
+stty -echo
+printf ':: Proceed with installation? [Y/n] '
+read -r one; read -r -t 2 two
+echo "first=[$one] next=[$two]""#,
+            ),
+        ],
+    )?;
+    std::os::unix::fs::symlink("/usr/bin/stty", home.join("bin/stty"))?;
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(config.join("config.toml"), "[update]\nauto_answer = true\n")?;
+    let (raw, _) = drive(
+        &home,
+        &["update", "--only", "pacman"],
+        &[("Proceed with installation?", "n\r"), ("next=", "")],
+    )?;
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.contains("first=[n] next=[]"), "{text}");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// The view reads the keys itself, so ^C there is passed on: nothing starts
+/// after it, and what runs beside it ends.
+#[test]
+fn ctrl_c_in_the_view_stops_the_whole_run() -> anyhow::Result<()> {
+    for args in [&["update"][..], &["update", "--parallel"]] {
+        let home = sandbox(&format!("view-int-{}", args.len()));
+        stubs(
+            &home,
+            &[
+                ("sudo", SUDO),
+                (
+                    "pacman",
+                    "[ \"$1\" = -Syu ] || exit 0\nprintf ':: Proceed with installation? [Y/n] '\nread -r a",
+                ),
+                (
+                    "pipx",
+                    "[ \"$1\" = upgrade-all ] || exit 0\n/usr/bin/sleep 2; echo > \"$HOME/updated\"",
+                ),
+            ],
+        )?;
+        let args = [args, &["--only", "pacman,pipx"]].concat();
+        let (raw, status) = drive(&home, &args, &[("Proceed with installation?", "\x03")])?;
+        assert!(!status.success());
+        std::thread::sleep(std::time::Duration::from_millis(2300));
+        assert!(
+            !home.join("updated").exists(),
+            "{args:?} went on: {}",
+            String::from_utf8_lossy(&raw)
+        );
+        std::fs::remove_dir_all(home)?;
+    }
+    Ok(())
+}
+
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -1728,6 +1798,18 @@ fn timer_on_shows_what_it_will_run_and_off_removes_it() -> anyhow::Result<()> {
         service.contains(&format!("PATH={}/bin", home.display())),
         "{service}"
     );
+    // Without a filter it still keeps to what it showed, and to this config.
+    let other = home.join("other 1.toml");
+    std::fs::write(&other, "")?;
+    let other = other.to_string_lossy().into_owned();
+    let out = run_faked(&home, &["timer", "on", "--update", "--config", &other]);
+    assert!(out.status.success(), "{out:?}");
+    let service = std::fs::read_to_string(units.join("paclens.service"))?;
+    let line = service.lines().find(|l| l.starts_with("ExecStart="));
+    let line = line.unwrap_or_default();
+    assert!(line.contains(" --update --only "), "{line}");
+    assert!(line.contains("pipx") && !line.contains("pacman"), "{line}");
+    assert!(line.ends_with(&format!(" --config \"{other}\"")), "{line}");
     // pacman alone has nothing that can run unattended.
     let out = run_faked(&home, &["timer", "on", "--update", "--only", "pacman"]);
     assert!(!out.status.success());

@@ -81,7 +81,7 @@ pub fn run(
     let plan = planner::only_packages(plan, &scan, &picks)?;
     let mut plan = planner::with_hooks(plan, &config.update, tool);
     if restarts {
-        plan = planner::with_restarts(plan, tool);
+        plan = planner::with_restarts(plan, tool, &config.file_args());
     }
 
     if plan

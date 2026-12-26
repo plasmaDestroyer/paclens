@@ -8,7 +8,10 @@ use std::io::Write;
 use crate::analyzer::services::{
     UnitScope, is_quiet_helper, parse_system_list, system_list_command,
 };
-use crate::analyzer::{StaleUnit, history::last_transaction_finished};
+use crate::analyzer::{
+    StaleUnit,
+    history::{finished_since, last_transaction_finished},
+};
 use crate::cli::style::Styles;
 use crate::config::{Config, schema::RestartServices};
 use crate::executor::{self, StepRunner, UpdateLog, sudo};
@@ -297,8 +300,11 @@ fn menu(quiet: &[StaleUnit], modules_gone: bool, width: usize, s: &Styles) -> Ve
 /// helpers go, the rest is named. A problem here is told, never guessed at.
 pub fn auto(config: &Config, s: &Styles) -> anyhow::Result<()> {
     let leave = |why: &str| println!("{}", s.dim(&format!("services skipped: {why}")));
-    if !last_transaction_finished(&scanner::pacman_log()) {
-        leave("pacman did not finish");
+    // Started by the run it belongs to: an earlier run's packages are no
+    // reason to restart anything now.
+    let log = scanner::pacman_log();
+    if !parent_started().is_some_and(|start| finished_since(&log, start)) {
+        leave("no packages changed, or pacman did not finish");
         return Ok(());
     }
     if scanner::read_running_kernel().is_some_and(|k| k.modules_gone()) {
@@ -327,13 +333,42 @@ pub fn auto(config: &Config, s: &Styles) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// When the process that started this one was started itself.
+fn parent_started() -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let stat = std::fs::read_to_string(format!(
+        "/proc/{}/stat",
+        std::os::unix::process::parent_id()
+    ));
+    let uptime = std::fs::read_to_string("/proc/uptime").ok()?;
+    let uptime: f64 = uptime.split(' ').next()?.parse().ok()?;
+    let ago = uptime - started_after_boot(&stat.ok()?)?;
+    // The log has whole seconds.
+    let ago = chrono::Duration::milliseconds((ago * 1000.0) as i64 + 1000);
+    Some((chrono::Local::now() - ago).fixed_offset())
+}
+
+/// Seconds from boot to the start of the process: field 22 of its `stat`.
+fn started_after_boot(stat: &str) -> Option<f64> {
+    let ticks: f64 = stat.rsplit_once(") ")?.1.split(' ').nth(19)?.parse().ok()?;
+    // SAFETY: sysconf takes no pointers.
+    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    (per_second > 0).then_some(ticks / per_second as f64)
+}
+
 fn named(units: &[StaleUnit], names: &[String]) -> anyhow::Result<Vec<StaleUnit>> {
     names
         .iter()
         .map(|name| {
             let full = format!("{name}.service");
-            let found = units.iter().find(|u| u.unit == *name || u.unit == full);
-            found.cloned().ok_or_else(|| {
+            let mut found = units
+                .iter()
+                .filter(|u| u.unit == *name || u.unit == full);
+            let unit = found.next();
+            anyhow::ensure!(
+                found.next().is_none(),
+                "{name:?} is both a system service and one of yours: `paclens restart` lists them, pick one by number"
+            );
+            unit.cloned().ok_or_else(|| {
                 anyhow::anyhow!(
                     "{name:?} is not a service paclens can restart here: `paclens restart` lists them"
                 )
@@ -538,5 +573,26 @@ mod tests {
         };
         assert_eq!(ask(&["pipewire"]).unwrap().len(), 1);
         assert!(ask(&["pipewire.service", "sddm"]).is_err());
+    }
+
+    #[test]
+    fn a_name_both_you_and_the_system_have_is_not_guessed() {
+        let units = [
+            unit("worker.service", UnitScope::System),
+            unit("worker.service", UnitScope::User),
+        ];
+        for name in ["worker", "worker.service"] {
+            let err = named(&units, &[name.into()]).unwrap_err();
+            assert!(err.to_string().contains("by number"), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_start_of_a_process_is_field_22() {
+        let ticks = 250 * unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        let stat = format!("7 (a) b) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {ticks} 5 6");
+        assert_eq!(started_after_boot(&stat), Some(250.0));
+        let ours = parent_started().unwrap();
+        assert!(ours < chrono::Local::now());
     }
 }

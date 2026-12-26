@@ -322,6 +322,17 @@ pub fn last_transaction_finished(log: &str) -> bool {
     log.lines().rev().find_map(last).unwrap_or(true)
 }
 
+/// Did a transaction run to its end since `start`, with none after it that
+/// did not? Without the log to say so, no.
+pub fn finished_since(log: &str, start: DateTime<FixedOffset>) -> bool {
+    let last = |line: &str| {
+        let (at, rest) = split_line(line)?;
+        let end = rest.strip_prefix("[ALPM] transaction ")?;
+        Some(end == "completed" && at >= start)
+    };
+    log.lines().rev().find_map(last).unwrap_or(false)
+}
+
 /// Every event for one package, newest first — the answer to "when did this
 /// arrive, and how often has it moved since".
 pub fn package_history<'a>(transactions: &'a [Transaction], name: &str) -> Vec<&'a PackageEvent> {
@@ -377,6 +388,24 @@ mod tests {
             assert!(!last_transaction_finished(&log(end)), "{end}");
         }
         assert!(last_transaction_finished(""));
+    }
+
+    #[test]
+    fn only_a_transaction_of_this_run_counts() {
+        let at = |time: &str| DateTime::parse_from_rfc3339(time).unwrap();
+        let log = |end: &str| {
+            format!(
+                "[2026-09-05T09:14:00+0530] [ALPM] transaction started\n\
+                 [2026-09-05T09:14:05+0530] [ALPM] transaction {end}\n\
+                 [2026-09-05T09:14:06+0530] [ALPM] running 'x.hook'...\n"
+            )
+        };
+        let before = at("2026-09-05T09:13:00+05:30");
+        assert!(finished_since(&log("completed"), before));
+        assert!(!finished_since(&log("failed"), before));
+        assert!(!finished_since("", before), "nothing says so");
+        let later = at("2026-09-05T10:00:00+05:30");
+        assert!(!finished_since(&log("completed"), later), "an old one");
     }
 
     #[test]

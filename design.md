@@ -3034,6 +3034,15 @@ YYYY-MM-DD | no --noconfirm for pacman
            | Keep typed input with the filter, password or child terminal.
            | Child colours survive. CLI and paclens pacman retain ANSI.
 
+
+2026-12-27 | What a run may do is fixed when it is shown (review of 57 commits)
+           | Full auto answers only a program that is running, in front of
+           | the terminal, and has no other reader beside it; a line you
+           | typed at is yours. ^C in pacman's view ends the whole run, as
+           | everywhere else. Automatic restarts need a transaction finished
+           | by this run, not by an earlier one. The timer writes down the
+           | sources it showed: one installed later needs its own yes.
+           | `--config` goes along to every paclens that paclens starts.
 ```
 
 ---

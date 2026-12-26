@@ -259,7 +259,12 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let config = loaded.config;
+    let mut config = loaded.config;
+    config.file = cli
+        .config
+        .as_deref()
+        .and_then(|p| std::path::absolute(p).ok());
+    let config = config;
     let err_styles = Styles::resolve(cli.no_color, config.general.color_theme(), stderr_tty);
     for key in &loaded.unknown_keys {
         eprintln!(

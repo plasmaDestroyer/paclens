@@ -69,7 +69,12 @@ pub fn with_hooks(
 /// --auto`, which checks for itself whether it should). Right after the last
 /// step on pacman's db, so sudo can be locked before anything else builds.
 /// Under the post-hook id: no failure of the update.
-pub fn with_restarts(mut plan: ActionPlan, tool: Option<&str>) -> ActionPlan {
+/// `config_args`: [`crate::config::Config::file_args`].
+pub fn with_restarts(
+    mut plan: ActionPlan,
+    tool: Option<&str>,
+    config_args: &[String],
+) -> ActionPlan {
     let updates = |s: &ActionStep| s.pacman_db && crate::executor::skip_reason(s, tool).is_none();
     let Some(last) = plan.steps.iter().rposition(updates) else {
         return plan;
@@ -79,11 +84,13 @@ pub fn with_restarts(mut plan: ActionPlan, tool: Option<&str>) -> ActionPlan {
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
         .unwrap_or_else(|| "paclens".into());
+    let mut command = vec![program, "restart".into(), "--auto".into()];
+    command.extend_from_slice(config_args);
     let restart = ActionStep {
         kind: ActionKind::Restart,
         source_id: SourceId("post-hook".into()),
         label: "restart services".into(),
-        command: vec![program, "restart".into(), "--auto".into()],
+        command,
         targets: Vec::new(),
         privileged: false,
         interactive: true,
@@ -193,12 +200,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                     roots.entry("system").or_default();
                 }
                 for p in scan.packages.iter().filter(|p| p.source_id == source.id) {
-                    if let Some(scope) = p.scope {
-                        let root = p
-                            .installation
-                            .as_deref()
-                            .filter(|name| !name.is_empty())
-                            .unwrap_or(scope.label());
+                    if let Some(root) = flatpak_root(p) {
                         roots.entry(root).or_default().insert(&p.name);
                     }
                 }
@@ -270,6 +272,12 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
     ActionPlan { steps }
 }
 
+/// The Flatpak installation a package lives in.
+fn flatpak_root(p: &crate::model::Package) -> Option<&str> {
+    let named = p.installation.as_deref().filter(|name| !name.is_empty());
+    Some(named.unwrap_or(p.scope?.label()))
+}
+
 /// Rebuild these AUR packages. Never under sudo: the helper builds as you and
 /// elevates for the install itself.
 pub fn plan_rebuild(helper: aur::AurHelper, names: &[String]) -> ActionPlan {
@@ -298,6 +306,7 @@ pub fn only_packages(
     for (id, names) in picks {
         let kind = scan.sources.iter().find(|s| &s.id == id).map(|s| &s.kind);
         for step in plan.steps.iter_mut().filter(|s| &s.source_id == id) {
+            let mut names = names.clone();
             match kind {
                 // One package ahead of the rest is a partial upgrade
                 // (design §3).
@@ -312,14 +321,24 @@ pub fn only_packages(
                 Some(SourceKind::Pipx) => {
                     step.command = vec!["pipx".into(), "upgrade".into()];
                 }
-                Some(
-                    SourceKind::Flatpak | SourceKind::Brew | SourceKind::Rustup | SourceKind::Npm,
-                ) => {}
+                // Each installation gets only the apps it has.
+                Some(SourceKind::Flatpak) => names.retain(|name| {
+                    scan.packages.iter().any(|p| {
+                        &p.source_id == id
+                            && &p.name == name
+                            && flatpak_root(p)
+                                .is_some_and(|root| step.command == flatpak::update_command(root))
+                    })
+                }),
+                Some(SourceKind::Brew | SourceKind::Rustup | SourceKind::Npm) => {}
                 _ => anyhow::bail!("{id} can only be updated as a whole"),
             }
             step.command.extend(names.iter().cloned());
-            step.targets.clone_from(names);
+            step.targets = names;
         }
+        // With no name left the command would update everything.
+        plan.steps
+            .retain(|s| &s.source_id != id || !s.targets.is_empty());
     }
     Ok(plan)
 }
@@ -740,19 +759,27 @@ mod tests {
         };
         let plan = |steps| ActionPlan { steps };
         let one = plan(vec![step("cargo", false)]);
-        assert_eq!(with_restarts(one.clone(), Some("sudo")), one);
+        assert_eq!(with_restarts(one.clone(), Some("sudo"), &[]), one);
         let pacman = plan(vec![step("pacman", true)]);
-        assert_eq!(with_restarts(pacman.clone(), None), pacman, "it is skipped");
+        assert_eq!(
+            with_restarts(pacman.clone(), None, &[]),
+            pacman,
+            "it is skipped"
+        );
         let all = plan(vec![
             step("pacman", true),
             step("aur", true),
             step("cargo", false),
         ]);
-        let all = with_restarts(all, Some("sudo"));
+        let other = ["--config".to_string(), "/etc/other.toml".into()];
+        let all = with_restarts(all, Some("sudo"), &other);
         let labels: Vec<_> = all.steps.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(labels, ["pacman", "aur", "restart services", "cargo"]);
         let restart = &all.steps[2];
-        assert_eq!(restart.command[1..], ["restart", "--auto"]);
+        assert_eq!(
+            restart.command[1..],
+            ["restart", "--auto", "--config", "/etc/other.toml"]
+        );
         assert!(restart.kind == ActionKind::Restart && !restart.privileged);
     }
 
@@ -848,6 +875,46 @@ mod tests {
                 "npm update -g --prefix /p a b",
                 "brew upgrade",
             ]
+        );
+    }
+
+    #[test]
+    fn a_flatpak_is_named_only_where_it_is_installed() {
+        let mut s = scan();
+        s.sources = vec![source(SourceId::flatpak(), SourceKind::Flatpak, true)];
+        s.packages = [
+            ("org.example.A", FlatpakScope::User),
+            ("org.example.B", FlatpakScope::System),
+            ("org.example.Both", FlatpakScope::User),
+            ("org.example.Both", FlatpakScope::System),
+        ]
+        .map(|(name, scope)| flatpak_pkg(name, scope))
+        .into();
+        let commands = |names: &[&str]| -> Vec<String> {
+            let names = names.iter().map(|n| n.to_string()).collect();
+            let picks = [(SourceId::flatpak(), names)].into();
+            let plan = only_packages(plan_full_upgrade(&s, |_| true), &s, &picks).unwrap();
+            plan.steps.iter().map(|s| s.command.join(" ")).collect()
+        };
+        let user = "flatpak update --user --noninteractive";
+        let system = "flatpak update --system --noninteractive";
+        assert_eq!(
+            commands(&["org.example.A", "org.example.B"]),
+            [
+                format!("{user} org.example.A"),
+                format!("{system} org.example.B")
+            ]
+        );
+        assert_eq!(
+            commands(&["org.example.Both"]),
+            [
+                format!("{user} org.example.Both"),
+                format!("{system} org.example.Both")
+            ]
+        );
+        assert_eq!(
+            commands(&["org.example.A"]),
+            [format!("{user} org.example.A")]
         );
     }
 
