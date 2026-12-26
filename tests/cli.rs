@@ -1970,7 +1970,13 @@ esac"#
     stubs(
         home,
         &[
-            ("sudo", SUDO),
+            (
+                "sudo",
+                r#"[ "$1" = -k ] && { echo locked >> "$HOME/ran"; exit 0; }
+[ "$1" = -n ] && shift
+[ "$1" = -v ] && { [ ! -e "$HOME/denied" ]; exit; }
+exec "$@""#,
+            ),
             ("pacman", &pacman),
             (
                 "cargo",
@@ -2071,6 +2077,29 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
         assert!(status.success());
         assert_eq!(ran(), after);
     }
+
+    // Whatever the order asked for, cargo's build scripts find sudo locked.
+    std::fs::remove_file(home.join("ran")).ok();
+    let both = ["install", "cargo:demo", "pacman:demo"];
+    let (raw, status) = drive(
+        &home,
+        &both,
+        &[
+            ("Run it? [y/N]", "y\r"),
+            ("Proceed with installation?", "y\r"),
+        ],
+    )?;
+    assert!(status.success(), "{}", String::from_utf8_lossy(&raw));
+    assert_eq!(
+        ran(),
+        "pacman -S extra/demo [y]\nlocked\ncargo install demo\n"
+    );
+    // No password, no install.
+    std::fs::remove_file(home.join("ran")).ok();
+    std::fs::write(home.join("denied"), "")?;
+    let (_, status) = drive(&home, &both, &[("Run it? [y/N]", "y\r")])?;
+    assert!(!status.success());
+    assert_eq!(ran(), "");
 
     // Nobody to ask: nothing runs. A preview says which are meant.
     std::fs::remove_file(home.join("ran")).ok();

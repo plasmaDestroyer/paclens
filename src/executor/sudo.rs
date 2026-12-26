@@ -57,6 +57,28 @@ pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option
         .then_some(last)
 }
 
+/// The commands of an install that sudo is locked before: they run third-party
+/// build scripts and need no root. Empty when nothing unlocked it.
+pub fn locked_commands(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Vec<Vec<String>> {
+    if !worth_priming(plan, tool) {
+        return Vec::new();
+    }
+    let open = |st: &&crate::model::ActionStep| {
+        st.kind == crate::model::ActionKind::Install
+            && !st.privileged
+            && st.source_id.as_str() != "aur"
+    };
+    let steps = plan.steps.iter().filter(open);
+    steps.map(|st| st.command.clone()).collect()
+}
+
+/// `sudo -k`: the next sudo in this terminal asks again.
+pub fn lock() -> anyhow::Result<()> {
+    let status = std::process::Command::new("sudo").arg("-k").status()?;
+    anyhow::ensure!(status.success(), "sudo could not be locked");
+    Ok(())
+}
+
 /// Keeps the sudo timestamp warm while a run executes, and stops the moment
 /// the run does.
 ///
@@ -200,6 +222,30 @@ mod tests {
             None,
             "a post-hook would ask again"
         );
+    }
+
+    #[test]
+    fn an_install_locks_sudo_before_what_needs_none() {
+        use crate::model::{ActionKind, ActionPlan, ActionStep, SourceId};
+        let step = |source: &str, privileged| ActionStep {
+            kind: ActionKind::Install,
+            source_id: SourceId(source.into()),
+            label: source.into(),
+            command: vec![source.into()],
+            targets: Vec::new(),
+            privileged,
+            interactive: true,
+            pacman_db: false,
+            after: None,
+        };
+        let steps = vec![step("pacman", true), step("aur", false), step("npm", false)];
+        let plan = ActionPlan { steps };
+        assert_eq!(locked_commands(&plan, Some("sudo")), [["npm"]]);
+        assert!(locked_commands(&plan, Some("doas")).is_empty());
+        let only = ActionPlan {
+            steps: vec![step("npm", false)],
+        };
+        assert!(locked_commands(&only, Some("sudo")).is_empty());
     }
 
     #[test]

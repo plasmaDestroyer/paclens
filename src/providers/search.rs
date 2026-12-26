@@ -139,7 +139,7 @@ pub fn search(
     for (id, answer) in answers {
         match answer {
             Ok(hits) => found.hits.extend(hits.into_iter().filter_map(clean)),
-            Err(why) => found.failed.push((id.clone(), why)),
+            Err(why) => found.failed.push((id.clone(), plain(&why))),
         }
     }
     let ranks: Vec<SourceId> = ORDER
@@ -151,6 +151,8 @@ pub fn search(
     found.hits.sort_by(|a, b| {
         let rank = |h: &Hit| {
             (
+                // Before a look-alike, whatever its source.
+                h.name != words,
                 closeness(h, words),
                 ranks.iter().position(|r| r == &h.source),
             )
@@ -196,6 +198,12 @@ fn fold(name: &str) -> String {
         .collect()
 }
 
+/// One line without control characters or invisible ones.
+fn plain(s: &str) -> String {
+    let s = s.replace(|c| !crate::analyzer::prompt::visible(c), " ");
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Make a hit safe to print and to hand to a tool, or drop it.
 fn clean(mut hit: Hit) -> Option<Hit> {
     let word = |s: &str| {
@@ -207,13 +215,12 @@ fn clean(mut hit: Hit) -> Option<Hit> {
     if !word(&hit.name) || !word(&hit.repo) {
         return None;
     }
-    let plain = |s: &str| {
-        let s = s.replace(|c: char| c.is_control(), " ");
-        s.split_whitespace().collect::<Vec<_>>().join(" ")
-    };
     hit.version = plain(&hit.version);
     hit.description = plain(&hit.description);
     hit.title = hit.title.map(|t| plain(&t)).filter(|t| !t.is_empty());
+    if let Some(aur) = &mut hit.aur {
+        aur.maintainer = aur.maintainer.as_deref().map(plain);
+    }
     Some(hit)
 }
 
@@ -634,6 +641,11 @@ mod tests {
             assert_eq!(clean(hit(&id, name, "", "", "npm")), None, "{name:?}");
         }
         assert_eq!(clean(hit(&id, "ok", "", "", "-x")), None);
+        let mut aur = parse_aur(&SourceId::aur(), AUR).unwrap().remove(0);
+        aur.aur.as_mut().unwrap().maintainer = Some("me\x1b[2J\u{202e}\u{200b}x".into());
+        let who = clean(aur).unwrap().aur.unwrap().maintainer;
+        assert_eq!(who.as_deref(), Some("me [2J x"));
+        assert_eq!(plain("error:\n \x1b[31mno\r"), "error: [31mno");
         assert!(clean(hit(&id, "@scope/name", "", "", "npm")).is_some());
     }
 
@@ -682,6 +694,25 @@ mod tests {
         assert_eq!(found.failed[0].0, SourceId::npm());
         let none = search(&runner, &scan, |id| *id == SourceId::pacman(), "obsidian");
         assert!(none.hits.is_empty() && none.failed.is_empty());
+    }
+
+    #[test]
+    fn a_look_alike_never_comes_before_the_name_itself() {
+        let runner = MockRunner::new()
+            .with("pacman -Ss -- foo-bar", "extra/foobar 1-1\n    x\n", 0)
+            .with(
+                "cargo search --limit 20 -- foo-bar",
+                "foo-bar = \"1.0.0\"    # y\n",
+                0,
+            )
+            .with("cargo install --list", "", 0);
+        let scan = scan(&[
+            (SourceId::pacman(), SourceKind::Pacman),
+            (SourceId::cargo(), SourceKind::Cargo),
+        ]);
+        let found = search(&runner, &scan, |_| true, "foo-bar");
+        let names: Vec<&str> = found.hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["foo-bar", "foobar"], "{:?}", found.failed);
     }
 
     #[test]

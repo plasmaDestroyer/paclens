@@ -248,7 +248,7 @@ fn packages_section(out: &mut String, scan: &ScanResult, error: &[String]) {
 
 /// Neither a control character nor one that draws nothing (zero-width, bidi,
 /// tags, variation selectors): the user must see all that `y` copies.
-fn visible(c: char) -> bool {
+pub(crate) fn visible(c: char) -> bool {
     let hidden = matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
         | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'

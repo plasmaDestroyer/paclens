@@ -17,7 +17,7 @@ use crate::planner::{self, InstallContext};
 use crate::providers::SystemCommandRunner;
 use crate::providers::search::{self, Choice, Found, Hit};
 use crate::scanner;
-use crate::update_view::live::ViewRunner;
+use crate::update_view::live::{ViewOptions, ViewRunner};
 
 pub fn search(
     config: &Config,
@@ -127,7 +127,11 @@ pub fn run(
     {
         println!("{}", s.dim(&facts));
     }
+    let locked = executor::sudo::locked_commands(&plan, tool);
     for step in &plan.steps {
+        if locked.first() == Some(&step.command) {
+            println!("$ sudo -k");
+        }
         let skipped = executor::skip_reason(step, tool);
         let command = crate::format::display_command(&executor::effective_command(step, tool));
         println!("$ {}", skipped.unwrap_or(&command));
@@ -151,8 +155,15 @@ pub fn run(
         }
     }
     let primed = super::update::prime_privilege(&plan, tool);
+    anyhow::ensure!(
+        primed || !executor::sudo::worth_priming(&plan, tool),
+        "not authenticated — nothing ran"
+    );
     let runner = ViewRunner {
-        opts: super::pacman::view_options(s, primed),
+        opts: ViewOptions {
+            locked,
+            ..super::pacman::view_options(s, primed)
+        },
     };
     let before = scanner::Before::now();
     let report = executor::execute(&plan, &runner, &mut UpdateLog::open_default()?, tool);
@@ -267,10 +278,16 @@ fn choose(
             for line in rows(&hits, true, width(), s) {
                 println!("{line}");
             }
+            // Enter takes the first only if it is the name that was typed.
+            let sure = hits.first().is_some_and(|h| h.name == name);
+            let ask = match sure {
+                true => "install which? [1, n = none]",
+                false => "install which? [n = none]",
+            };
             loop {
-                print!("{} ", s.summary_updates("install which? [1, n = none]"));
+                print!("{} ", s.summary_updates(ask));
                 std::io::stdout().flush()?;
-                match pick(&read_answer()?, hits.len()) {
+                match pick(&read_answer()?, hits.len(), sure) {
                     Some(Some(i)) => return Ok(Pick::Take(hits[i].clone())),
                     Some(None) => return Ok(Pick::Skip),
                     None => println!("a number from 1 to {}, or n", hits.len()),
@@ -280,11 +297,11 @@ fn choose(
     }
 }
 
-/// Which row an answer means: enter is the first. `Some(None)` is no row,
-/// `None` is not an answer.
-fn pick(answer: &str, count: usize) -> Option<Option<usize>> {
+/// Which row an answer means: enter is the first, if `sure`. `Some(None)` is
+/// no row, `None` is not an answer.
+fn pick(answer: &str, count: usize, sure: bool) -> Option<Option<usize>> {
     match answer.trim() {
-        "" if answer.ends_with('\n') => Some(Some(0)),
+        "" if answer.ends_with('\n') => sure.then_some(Some(0)),
         // End of input: nobody is there to say yes.
         "" | "n" | "N" | "q" => Some(None),
         n => n
@@ -531,12 +548,13 @@ mod tests {
 
     #[test]
     fn enter_takes_the_first_and_silence_takes_none() {
-        assert_eq!(pick("\n", 3), Some(Some(0)));
-        assert_eq!(pick("2\n", 3), Some(Some(1)));
-        assert_eq!(pick("n\n", 3), Some(None));
-        assert_eq!(pick("", 3), Some(None), "end of input");
+        assert_eq!(pick("\n", 3, true), Some(Some(0)));
+        assert_eq!(pick("\n", 3, false), None, "a look-alike needs its number");
+        assert_eq!(pick("2\n", 3, true), Some(Some(1)));
+        assert_eq!(pick("n\n", 3, true), Some(None));
+        assert_eq!(pick("", 3, true), Some(None), "end of input");
         for wrong in ["0\n", "4\n", "x\n", "-1\n"] {
-            assert_eq!(pick(wrong, 3), None, "{wrong}");
+            assert_eq!(pick(wrong, 3, true), None, "{wrong}");
         }
     }
 

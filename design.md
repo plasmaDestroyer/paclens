@@ -3070,6 +3070,9 @@ YYYY-MM-DD | no --noconfirm for pacman
            | `pacman -Qu` not empty means pacman's database is ahead of the
            | system: then `-Syu` with the package, not `-S` (§3).
            | For the AUR: maintainer, votes and age are shown, no verdict.
+           | What needs sudo runs first; then `sudo -k`, before cargo, uv,
+           | pipx, npm or a user Flatpak: nobody has vetted a new package's
+           | build script. Enter takes row 1 only when it is the name typed.
 ```
 
 ---

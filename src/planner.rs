@@ -589,6 +589,8 @@ pub fn plan_install(
         };
         add(&hit.source, base, hit.name.clone(), Some(&target));
     }
+    // sudo is locked before the rest start: they run strangers' code.
+    steps.sort_by_key(|step| !step.privileged && step.source_id != SourceId::aur());
     Ok(ActionPlan { steps })
 }
 
@@ -1785,8 +1787,9 @@ mod tests {
                 step("pacman -S extra/fd core/zlib", true, true),
                 // Never under sudo: the helper asks for it itself.
                 step("paru -S aur/paru", false, true),
-                step("flatpak install --user own org.a.B", false, true),
                 step("flatpak install --system flathub org.c.D", true, true),
+                // From here on sudo is locked again.
+                step("flatpak install --user own org.a.B", false, true),
                 step("cargo install bat", false, false),
                 step("uv tool install ruff", false, false),
                 step("uv tool install black", false, false),
