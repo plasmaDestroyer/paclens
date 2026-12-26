@@ -97,7 +97,9 @@ impl StepRunner for ViewRunner {
             }
         }
         let result = if pacman {
-            run(argv, &self.opts, &mut io::stdout())
+            let result = run(argv, &self.opts, &mut io::stdout());
+            full_auto::pass_on_interrupt();
+            result
         } else {
             InteractiveRunner.run(argv)
         };
@@ -122,6 +124,8 @@ const TICK: Duration = Duration::from_millis(50);
 /// An unfinished line and no output for this long: pacman waits for an
 /// answer.
 const IDLE: Duration = Duration::from_millis(300);
+/// How long keys typed at no question keep full auto from answering the next.
+const TYPED_AHEAD: Duration = Duration::from_secs(2);
 
 /// Raw mode for as long as it lives — restored on every return path and on
 /// unwinding.
@@ -254,6 +258,8 @@ pub fn run(
     let mut asked = String::new();
     // Full auto looked at that question, and told the user about it.
     let (mut judged, mut notified) = (false, false);
+    // The line the user last typed at, and when: theirs to answer.
+    let mut typed: Option<(String, Instant)> = None;
     let status = loop {
         let now = start.elapsed();
         while let Ok(bytes) = rx.try_recv() {
@@ -275,7 +281,11 @@ pub fn run(
                     && k.kind != KeyEventKind::Release
                     && let Some(bytes) = encode_key(k)
                 {
+                    if bytes == b"\x03" {
+                        full_auto::interrupt_typed();
+                    }
                     input.send(&bytes)?;
+                    typed = Some((settler.partial(), Instant::now()));
                 }
             }
         }
@@ -285,6 +295,12 @@ pub fn run(
             input.reaped();
         }
         let partial = settler.partial();
+        // A slow echo leaves the question looking unanswered. Keys typed at no
+        // line at all may have met one that was just arriving.
+        typed = typed.filter(|(line, at)| match line.as_str() {
+            "" => at.elapsed() < TYPED_AHEAD,
+            line => partial.starts_with(line),
+        });
         if may_be_question(&partial) && last_bytes.elapsed() >= IDLE {
             asked = partial.clone();
         } else if !answering(&partial, &asked) {
@@ -293,7 +309,7 @@ pub fn run(
         if asked.is_empty() {
             (judged, notified) = (false, false);
         } else if opts.auto.is_some() {
-            if !judged && last_bytes.elapsed() >= full_auto::QUIET {
+            if !judged && typed.is_none() && last_bytes.elapsed() >= full_auto::QUIET {
                 judged = true;
                 if full_auto::routine_asker(partial.trim_end()) == Some("pacman")
                     && input

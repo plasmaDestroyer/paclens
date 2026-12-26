@@ -56,6 +56,20 @@ pub fn hold_interrupt() {
     };
 }
 
+/// ^C typed at the live view: it reads the keys itself, so no signal came.
+pub fn interrupt_typed() {
+    INTERRUPTED.store(true, Ordering::Relaxed);
+}
+
+/// Pass a ^C typed at the view on to the rest of the run, once the view has
+/// given the terminal back: the steps beside it and the ones to come.
+pub fn pass_on_interrupt() {
+    if INTERRUPTED.load(Ordering::Relaxed) {
+        super::pty::interrupt_group();
+        stop_if_interrupted();
+    }
+}
+
 /// End the run here if ^C came, as it ends an ordinary one.
 pub fn stop_if_interrupted() {
     if INTERRUPTED.load(Ordering::Relaxed) {
@@ -132,6 +146,7 @@ fn notify(args: &[&str]) -> std::thread::JoinHandle<()> {
         let _ = std::process::Command::new("timeout")
             .args(["5", "notify-send", "--app-name=paclens", "paclens"])
             .args(args)
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();

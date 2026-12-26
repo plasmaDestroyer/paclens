@@ -190,10 +190,10 @@ pub fn signal(pid: u32, sig: i32) {
     }
 }
 
-/// Is a `name` running somewhere under `root`, with nothing running under it?
-/// pacman and paru wait for every program they start, so one that sits at a
-/// question has no live child: nothing else can have drawn that question or
-/// be reading the answer (#27).
+/// Is a `name` running somewhere under `root`, waiting, with nothing else
+/// that could have drawn its question or be reading the answer? pacman and
+/// paru wait for every program they start, so one that sits at a question has
+/// no live child, and nothing beside it reads the terminal (#27).
 pub fn waits_alone(root: u32, name: &str) -> bool {
     let procs: Vec<Proc> = std::fs::read_dir("/proc")
         .into_iter()
@@ -202,41 +202,114 @@ pub fn waits_alone(root: u32, name: &str) -> bool {
         .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
         .filter_map(|stat| parse_stat(&stat))
         .collect();
-    alone(&procs, root, name)
+    alone(&procs, root, name, reads_terminal)
 }
 
-/// pid, parent, name.
-type Proc = (u32, u32, String);
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Proc {
+    pid: u32,
+    parent: u32,
+    group: i32,
+    /// 0 without a controlling terminal.
+    tty: i32,
+    /// The process group that terminal listens to.
+    foreground: i32,
+    stopped: bool,
+    name: String,
+}
 
 /// `/proc/<pid>/stat`, or `None` for a process that has already ended.
 fn parse_stat(stat: &str) -> Option<Proc> {
     // The name is in parentheses and may hold any character itself.
     let (pid, rest) = stat.split_once(" (")?;
     let (name, rest) = rest.rsplit_once(") ")?;
-    let mut rest = rest.split(' ');
-    if matches!(rest.next()?, "Z" | "X") {
+    let mut rest = rest.split_whitespace();
+    let state = rest.next()?;
+    if matches!(state, "Z" | "X") {
         return None;
     }
-    Some((pid.parse().ok()?, rest.next()?.parse().ok()?, name.into()))
+    let parent = rest.next()?.parse().ok()?;
+    let group = rest.next()?.parse().ok()?;
+    let _session = rest.next()?;
+    Some(Proc {
+        pid: pid.parse().ok()?,
+        parent,
+        group,
+        tty: rest.next()?.parse().ok()?,
+        foreground: rest.next()?.parse().ok()?,
+        stopped: matches!(state, "T" | "t"),
+        name: name.into(),
+    })
 }
 
-fn alone(procs: &[Proc], root: u32, name: &str) -> bool {
+/// Is this process's input a terminal? One we may not look at counts as yes,
+/// except `sudo -n`, which never asks: the loop that keeps sudo unlocked.
+fn reads_terminal(pid: u32) -> bool {
+    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+    if std::fs::read(proc.join("cmdline")).is_ok_and(|c| c.starts_with(b"sudo\0-n\0")) {
+        return false;
+    }
+    match std::fs::read_link(proc.join("fd/0")) {
+        Ok(input) => input.starts_with("/dev/pts") || input.to_string_lossy().contains("/tty"),
+        Err(err) => err.kind() == io::ErrorKind::PermissionDenied,
+    }
+}
+
+fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(u32) -> bool) -> bool {
+    let children = |pid| procs.iter().filter(move |p| p.parent == pid);
     let mut under = vec![root];
     let mut i = 0;
-    let mut found = 0;
+    let mut found = None;
     while let Some(&pid) = under.get(i) {
-        let children = procs.iter().filter(|p| p.1 == pid && !under.contains(&p.0));
-        let children: Vec<u32> = children.map(|p| p.0).collect();
-        if procs.iter().any(|p| p.0 == pid && p.2 == name) {
-            if !children.is_empty() {
+        if let Some(proc) = procs.iter().find(|p| p.pid == pid && p.name == name) {
+            if found.is_some() || children(pid).next().is_some() {
                 return false;
             }
-            found += 1;
+            found = Some(proc);
         }
-        under.extend(children);
+        for child in children(pid) {
+            if !under.contains(&child.pid) {
+                under.push(child.pid);
+            }
+        }
         i += 1;
     }
-    found == 1
+    let Some(asker) = found.filter(|p| !p.stopped) else {
+        return false;
+    };
+    // sudo may give its command a terminal of its own; on ours it has to be
+    // the one the terminal listens to.
+    let ours = procs.iter().find(|p| p.pid == root).map(|p| p.tty);
+    if ours == Some(asker.tty) && asker.tty != 0 && asker.group != asker.foreground {
+        return false;
+    }
+    // Up to the root: whatever else was started on the way must not be
+    // reading the terminal.
+    let mut below = asker;
+    while below.pid != root {
+        let beside = |p: &&Proc| p.pid != below.pid && p.tty != 0 && reads(p.pid);
+        if children(below.parent).any(|p| beside(&p)) {
+            return false;
+        }
+        match procs.iter().find(|p| p.pid == below.parent) {
+            Some(parent) => below = parent,
+            None => return below.parent == root,
+        }
+    }
+    true
+}
+
+/// Overwrite typed bytes that may be a password.
+pub fn wipe(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
+}
+
+/// End the run the way ^C ends it when no view reads the keys: a SIGINT for
+/// our whole process group, background steps included.
+pub fn interrupt_group() {
+    // SAFETY: kill(2) takes no pointers; 0 is our own process group.
+    unsafe { libc::kill(0, libc::SIGINT) };
 }
 
 /// The exit code, or `None` when a signal ended the process.
@@ -349,24 +422,72 @@ mod tests {
 
     #[test]
     fn only_a_childless_reader_under_our_child_waits_alone() {
-        let p = |pid, parent, name: &str| (pid, parent, name.to_string());
-        let run = [p(10, 1, "sh"), p(11, 10, "sudo"), p(12, 11, "pacman")];
-        assert!(alone(&run, 10, "pacman"));
-        assert!(!alone(&run, 10, "paru"));
-        assert!(!alone(&run, 12345, "pacman"), "not ours");
+        // Ours is terminal 1, listening to group 10; sudo gives pacman its own.
+        let p = |pid, parent, name: &str| Proc {
+            pid,
+            parent,
+            group: 10,
+            tty: 1,
+            foreground: 10,
+            stopped: false,
+            name: name.to_string(),
+        };
+        let pacman = Proc {
+            group: 12,
+            tty: 2,
+            foreground: 12,
+            ..p(12, 11, "pacman")
+        };
+        let run = [p(10, 1, "sh"), p(11, 10, "sudo"), pacman.clone()];
+        let quiet = |_| false;
+        assert!(alone(&run, 10, "pacman", quiet));
+        assert!(!alone(&run, 10, "paru", quiet));
+        assert!(!alone(&run, 12345, "pacman", quiet), "not ours");
         let with = |extra| [&run[..], &[extra]].concat();
-        assert!(!alone(&with(p(13, 12, "curl")), 10, "pacman"));
-        assert!(!alone(&with(p(13, 10, "pacman")), 10, "pacman"), "which?");
-        assert!(alone(&with(p(13, 1, "pacman")), 10, "pacman"));
+        assert!(!alone(&with(p(13, 12, "curl")), 10, "pacman", quiet));
+        assert!(
+            !alone(&with(p(13, 10, "pacman")), 10, "pacman", quiet),
+            "which?"
+        );
+        assert!(alone(&with(p(13, 1, "pacman")), 10, "pacman", quiet));
+
+        // Something beside it that reads the terminal may be the one asking.
+        let beside = with(p(13, 10, "hook"));
+        assert!(alone(&beside, 10, "pacman", quiet), "it reads /dev/null");
+        assert!(!alone(&beside, 10, "pacman", |pid| pid == 13));
+        let detached = with(Proc {
+            tty: 0,
+            ..p(13, 10, "flatpak")
+        });
+        assert!(alone(&detached, 10, "pacman", |pid| pid == 13));
+
+        // Stopped, or in the background of our terminal: not reading.
+        let as_pacman = |pacman| [p(10, 1, "sh"), pacman];
+        assert!(alone(&as_pacman(p(12, 10, "pacman")), 10, "pacman", quiet));
+        let stopped = Proc {
+            stopped: true,
+            ..pacman
+        };
+        assert!(!alone(
+            &[&run[..2], &[stopped]].concat(),
+            10,
+            "pacman",
+            quiet
+        ));
+        let background = Proc {
+            group: 12,
+            ..p(12, 10, "pacman")
+        };
+        assert!(!alone(&as_pacman(background), 10, "pacman", quiet));
     }
 
     #[test]
     fn stat_names_may_hold_anything_and_zombies_are_gone() {
-        assert_eq!(
-            parse_stat("7 (a) R (b) S 3 7 7 0"),
-            Some((7, 3, "a) R (b".into()))
-        );
-        assert_eq!(parse_stat("7 (curl) Z 3 7 7 0"), None);
+        let proc = parse_stat("7 (a) R (b) T 3 8 9 1025 -1 0").unwrap();
+        assert_eq!((proc.pid, proc.parent, proc.group), (7, 3, 8));
+        assert_eq!((proc.tty, proc.foreground), (1025, -1));
+        assert!(proc.stopped && proc.name == "a) R (b");
+        assert_eq!(parse_stat("7 (curl) Z 3 7 7 0 -1"), None);
     }
 
     /// ^C typed into a shared pty raises nothing, so it is sent instead.

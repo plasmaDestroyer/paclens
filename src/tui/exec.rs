@@ -608,7 +608,7 @@ fn run_step<'a>(
         }
         match input.recv_timeout(std::time::Duration::from_millis(60)) {
             Ok(typed) => {
-                let bytes = match typed {
+                let mut bytes = match typed {
                     Input::Keys(bytes) => bytes,
                     Input::Proceed(bytes) => {
                         if !current()
@@ -619,8 +619,9 @@ fn run_step<'a>(
                         }
                         bytes
                     }
-                    Input::Secret(bytes) => {
+                    Input::Secret(mut bytes) => {
                         if !current().1 || !echo_off(&pty) {
+                            pty::wipe(&mut bytes);
                             continue;
                         }
                         bytes
@@ -641,6 +642,7 @@ fn run_step<'a>(
                     let _ = w.write_all(&bytes);
                     let _ = w.flush();
                 }
+                pty::wipe(&mut bytes);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {

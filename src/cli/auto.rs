@@ -72,9 +72,10 @@ fn pump(
                 let _ = out.write_all(&bytes).and_then(|()| out.flush());
                 view.feed(&bytes);
             }
-            Ok(Event::Typed(bytes)) => {
+            Ok(Event::Typed(mut bytes)) => {
                 view.manual_input();
                 type_in(&mut pty, &bytes);
+                pty::wipe(&mut bytes);
             }
             Err(_) => {}
         }
@@ -137,7 +138,10 @@ fn forward(
     std::thread::spawn(move || {
         let mut buf = [0; 8192];
         while let Ok(n @ 1..) = from.read(&mut buf) {
-            if to.send(event(buf[..n].to_vec())).is_err() {
+            let sent = to.send(event(buf[..n].to_vec()));
+            // It may have been a password, and the next read can be hours off.
+            pty::wipe(&mut buf[..n]);
+            if sent.is_err() {
                 break;
             }
         }
