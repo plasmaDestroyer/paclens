@@ -127,9 +127,10 @@ pub fn run(
     {
         println!("{}", s.dim(&facts));
     }
-    let locked = executor::sudo::lock_before(&plan, tool);
+    let locked = executor::sudo::locked_commands(&plan, tool);
     for step in &plan.steps {
-        if locked.as_ref() == Some(&step.command) {
+        // Shown once: the rest find it locked already.
+        if locked.first() == Some(&step.command) {
             println!("$ sudo -k");
         }
         let skipped = executor::skip_reason(step, tool);
@@ -386,10 +387,10 @@ fn plan_json(
         blocked: Option<&'a str>,
     }
     let ids = |hits: &[Hit]| hits.iter().map(Hit::id).collect();
-    let locked = executor::sudo::lock_before(plan, tool);
+    let locked = executor::sudo::locked_commands(plan, tool);
     let steps = plan.steps.iter().map(|step| Step {
         label: &step.label,
-        locks_sudo: locked.as_ref() == Some(&step.command),
+        locks_sudo: locked.contains(&step.command),
         command: executor::effective_command(step, tool),
         root: step.privileged,
         tool_asks: step.interactive,

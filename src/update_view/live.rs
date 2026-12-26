@@ -74,8 +74,8 @@ pub struct ViewOptions {
     /// Full auto is on (#27): the `--auto-session` file that says which kind
     /// of step runs. pacman's routine question is answered here.
     pub auto: Option<PathBuf>,
-    /// The command `sudo -k` runs before ([`sudo::lock_before`]).
-    pub locked: Option<Vec<String>>,
+    /// The commands `sudo -k` runs before ([`sudo::locked_commands`]).
+    pub locked: Vec<Vec<String>>,
 }
 
 /// Runs pacman transactions under the live view, every other step as the
@@ -86,7 +86,7 @@ pub struct ViewRunner {
 
 impl StepRunner for ViewRunner {
     fn run(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
-        if self.opts.locked.as_deref() == Some(argv) {
+        if self.opts.locked.iter().any(|command| command == argv) {
             sudo::lock()?;
         }
         let pacman = is_pacman_transaction(argv);
@@ -899,7 +899,7 @@ mod tests {
             transcript_dir: Some(dir.clone()),
             primed: false,
             auto: None,
-            locked: None,
+            locked: Vec::new(),
         };
         (o, dir)
     }

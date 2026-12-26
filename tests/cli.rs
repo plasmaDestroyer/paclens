@@ -1972,7 +1972,8 @@ esac"#
         &[
             (
                 "sudo",
-                r#"[ "$1" = -k ] && { echo locked >> "$HOME/ran"; exit 0; }
+                r#"[ "$1" = -k ] && [ -e "$HOME/stuck" ] && exit 1
+[ "$1" = -k ] && { echo locked >> "$HOME/ran"; exit 0; }
 [ "$1" = -n ] && shift
 [ "$1" = -v ] && { [ ! -e "$HOME/denied" ]; exit; }
 exec "$@""#,
@@ -2101,6 +2102,34 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
     let steps = &json_stdout(&out)["steps"];
     assert_eq!(steps[0]["locks_sudo"], false, "{steps}");
     assert_eq!(steps[1]["locks_sudo"], true, "{steps}");
+    // sudo that will not lock stops every installer, not only the first.
+    std::fs::remove_file(home.join("ran")).ok();
+    std::fs::write(home.join("stuck"), "")?;
+    stubs(
+        &home,
+        &[
+            (
+                "uv",
+                r#"case "$1 $2" in "tool install") echo "uv $*" >> "$HOME/ran" ;; esac"#,
+            ),
+            ("curl", r#"echo '{"info":{"name":"demo","version":"1"}}'"#),
+        ],
+    )?;
+    let (raw, status) = drive(
+        &home,
+        &["install", "pacman:demo", "cargo:demo", "uv:demo"],
+        &[
+            ("Run it? [y/N]", "y\r"),
+            ("Proceed with installation?", "y\r"),
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&raw);
+    assert!(!status.success(), "{text}");
+    assert!(text.contains("uv tool install demo"), "{text}");
+    assert_eq!(ran(), "pacman -S extra/demo [y]\n", "{text}");
+    for stub in ["bin/uv", "bin/curl", "stuck"] {
+        std::fs::remove_file(home.join(stub))?;
+    }
     // No password, no install.
     std::fs::remove_file(home.join("ran")).ok();
     std::fs::write(home.join("denied"), "")?;

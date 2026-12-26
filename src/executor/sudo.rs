@@ -57,19 +57,20 @@ pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option
         .then_some(last)
 }
 
-/// The command of an install that `sudo -k` runs before: from there on they
-/// run third-party build scripts and need no root. None when nothing unlocked
-/// sudo.
-pub fn lock_before(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option<Vec<String>> {
+/// The commands of an install that `sudo -k` runs before: they run third-party
+/// build scripts and need no root. Each of them, not only the first: a failed
+/// lock must stop them all. Empty when nothing unlocked sudo.
+pub fn locked_commands(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Vec<Vec<String>> {
     if !worth_priming(plan, tool) {
-        return None;
+        return Vec::new();
     }
     let open = |st: &&crate::model::ActionStep| {
         st.kind == crate::model::ActionKind::Install
             && !st.privileged
             && st.source_id.as_str() != "aur"
     };
-    plan.steps.iter().find(open).map(|st| st.command.clone())
+    let steps = plan.steps.iter().filter(open);
+    steps.map(|st| st.command.clone()).collect()
 }
 
 /// `sudo -k`: the next sudo in this terminal asks again.
@@ -245,12 +246,12 @@ mod tests {
             step("uv", false),
         ];
         let plan = ActionPlan { steps };
-        assert_eq!(lock_before(&plan, Some("sudo")), Some(vec!["npm".into()]));
-        assert_eq!(lock_before(&plan, Some("doas")), None);
+        assert_eq!(locked_commands(&plan, Some("sudo")), [["npm"], ["uv"]]);
+        assert!(locked_commands(&plan, Some("doas")).is_empty());
         let only = ActionPlan {
             steps: vec![step("npm", false)],
         };
-        assert_eq!(lock_before(&only, Some("sudo")), None);
+        assert!(locked_commands(&only, Some("sudo")).is_empty());
     }
 
     #[test]

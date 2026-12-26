@@ -68,7 +68,7 @@ pub(crate) fn view_options(styles: &Styles, primed: bool) -> ViewOptions {
         transcript_dir: cache_dir().ok(),
         primed,
         auto: None,
-        locked: None,
+        locked: Vec::new(),
     }
 }
 
