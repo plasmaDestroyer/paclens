@@ -3103,6 +3103,14 @@ YYYY-MM-DD | no --noconfirm for pacman
            | leaves out (npm it cannot write to, named Flatpak installations)
            | unless npm was asked for by name; `status` does.
 
+2026-12-27 | `tui::live`: one run with nothing drawn, for the desktop app
+           | The app shows runs from the dashboard's own engine, so there is
+           | one place that knows prompts, sudo and progress. The app has its
+           | own repository and its own rules on what it shows (user decision).
+           | pacman's "Proceed?" is answered for the person only when its list
+           | is, package for package and version for version, what they just
+           | confirmed; anything else is asked. It is never `--noconfirm`.
+
 2026-12-27 | Search and install in the TUI: `/` on the dashboard (user's pick)
            | Laid out like the dashboard: sources left, results right, the
            | package under them. Marks hold across sources and searches; `i`

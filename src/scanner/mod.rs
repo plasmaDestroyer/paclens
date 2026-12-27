@@ -772,7 +772,7 @@ pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult
     )
 }
 
-pub(crate) fn check_npm(scan: &mut ScanResult, runner: &dyn CommandRunner) {
+pub fn check_npm(scan: &mut ScanResult, runner: &dyn CommandRunner) {
     if scan
         .sources
         .iter()

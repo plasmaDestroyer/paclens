@@ -17,4 +17,5 @@ pub use providers::aur::{AurHelper, HelperChoice};
 pub mod scanner;
 pub mod skin;
 mod tui;
+pub use tui::live;
 pub mod update_view;

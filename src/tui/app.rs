@@ -412,7 +412,7 @@ impl ExecView {
     }
 
     /// The line the cursor is on, wherever the user scrolled to.
-    fn live_line(&mut self) -> String {
+    pub(super) fn live_line(&mut self) -> String {
         let screen = self.parser.screen_mut();
         let back = screen.scrollback();
         screen.set_scrollback(0);
@@ -436,6 +436,15 @@ impl ExecView {
     pub fn leave_prompt(&mut self) {
         self.waiting = Some(YES_NO);
         self.show_question();
+    }
+
+    pub fn finish(&mut self, report: ExecutionReport) {
+        self.waiting = None;
+        if let Some(d) = &mut self.dashboard {
+            self.parser.screen_mut().set_scrollback(0);
+            d.finish(&report, &self.parser.screen().contents());
+        }
+        self.done = Some(report);
     }
 
     /// Full auto stopped at a question ten seconds ago and nobody came: true
@@ -2075,12 +2084,7 @@ impl App {
 
     pub fn exec_finish(&mut self, report: ExecutionReport) {
         if let Some(view) = &mut self.exec {
-            view.waiting = None;
-            if let Some(d) = &mut view.dashboard {
-                view.parser.screen_mut().set_scrollback(0);
-                d.finish(&report, &view.parser.screen().contents());
-            }
-            view.done = Some(report);
+            view.finish(report);
         }
     }
     pub fn exec_is_done(&self) -> bool {

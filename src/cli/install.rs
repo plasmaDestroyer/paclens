@@ -174,7 +174,7 @@ fn hook(step: &ActionStep) -> bool {
 }
 
 /// The commands that install what was picked.
-pub(crate) struct Prepared {
+pub struct Prepared {
     pub plan: ActionPlan,
     /// Updates pacman already knows of.
     pub pending: usize,
@@ -182,7 +182,7 @@ pub(crate) struct Prepared {
     pub upgrade: bool,
 }
 
-pub(crate) fn prepare(
+pub fn prepare(
     runner: &dyn CommandRunner,
     scan: &ScanResult,
     picks: &[Hit],
@@ -219,7 +219,7 @@ fn authenticate(plan: &ActionPlan, tool: Option<&str>) -> Option<Vec<String>> {
 }
 
 /// The sources here, by whether they can install.
-pub(crate) fn sources(runner: &SystemCommandRunner, config: &Config) -> ScanResult {
+pub fn sources(runner: &SystemCommandRunner, config: &Config) -> ScanResult {
     let mut scan = scanner::detect_sources(runner, config);
     for source in &mut scan.sources {
         // "Available" is about updating, and cargo needs an add-on for that.
@@ -230,7 +230,7 @@ pub(crate) fn sources(runner: &SystemCommandRunner, config: &Config) -> ScanResu
     scan
 }
 
-pub(crate) fn look(
+pub fn look(
     runner: &dyn CommandRunner,
     scan: &ScanResult,
     filter: &SourceFilter,

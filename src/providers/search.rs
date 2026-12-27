@@ -461,6 +461,31 @@ fn drop_other_registries(hits: &mut Vec<Hit>, config: &str) -> Result<(), String
     Ok(())
 }
 
+/// Is `b` the program `a` is, from another place? By name only where the names
+/// are given by packagers: a crate called `helix` is somebody else's.
+pub fn same_program(a: &Hit, b: &Hit) -> bool {
+    let base = |h: &Hit| match h.source.as_str() {
+        "pacman" => Some(h.name.clone()),
+        "aur" => {
+            let mut name = h.name.as_str();
+            while let Some(short) = ["-git", "-bin", "-appimage"]
+                .iter()
+                .find_map(|end| name.strip_suffix(end))
+            {
+                name = short;
+            }
+            Some(name.to_string())
+        }
+        "flatpak" => h.name.rsplit('.').next().map(str::to_lowercase),
+        _ => None,
+    };
+    a.id() != b.id()
+        && match (base(a), base(b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => a.name == b.name && !a.description.is_empty() && a.description == b.description,
+        }
+}
+
 /// What pacman's database knows of the repository packages among `hits`, by
 /// [`Hit::id`]. Local and one call; nothing when pacman cannot say.
 pub fn facts(runner: &dyn CommandRunner, hits: &[Hit]) -> HashMap<String, Vec<(String, String)>> {
@@ -685,6 +710,34 @@ mod tests {
     const CARGO: &str = include_str!("../../tests/fixtures/search/cargo.txt");
     const NPM: &str = include_str!("../../tests/fixtures/search/npm.json");
     const PYPI: &str = include_str!("../../tests/fixtures/search/pypi-ruff.json");
+
+    #[test]
+    fn the_same_program_elsewhere_is_not_any_package_of_that_name() {
+        let hit = |source: SourceId, name: &str, about: &str| Hit {
+            source,
+            name: name.into(),
+            title: None,
+            version: "1".into(),
+            description: about.into(),
+            repo: String::new(),
+            scope: None,
+            installed: false,
+            aur: None,
+        };
+        let helix = hit(SourceId::pacman(), "helix", "An editor");
+        let same = |b: &Hit| same_program(&helix, b);
+        assert!(same(&hit(
+            SourceId::flatpak(),
+            "com.helix_editor.Helix",
+            "x"
+        )));
+        assert!(same(&hit(SourceId::aur(), "helix-git", "")));
+        assert!(same(&hit(SourceId::aur(), "helix-git-bin", "")));
+        assert!(!same(&hit(SourceId::aur(), "helix-gpt-bin", "")));
+        assert!(!same(&hit(SourceId::cargo(), "helix", "Embed Rust")));
+        assert!(same(&hit(SourceId::cargo(), "helix", "An editor")));
+        assert!(!same(&helix), "not itself");
+    }
 
     fn named<'a>(hits: &'a [Hit], name: &str) -> &'a Hit {
         hits.iter().find(|h| h.name == name).unwrap()

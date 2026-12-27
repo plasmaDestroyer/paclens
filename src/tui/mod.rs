@@ -11,6 +11,7 @@ mod dashboard;
 mod draw;
 mod exec;
 pub(crate) mod input;
+pub mod live;
 mod search;
 mod theme;
 
