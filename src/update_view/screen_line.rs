@@ -22,7 +22,10 @@ pub enum ScreenEvent {
         count: usize,
     },
     PlanRow(PlanRow),
-    PlanNames(Vec<(String, String)>),
+    PlanNames {
+        count: usize,
+        names: Vec<(String, String)>,
+    },
     PlanTotal {
         label: String,
         value: String,
@@ -179,7 +182,10 @@ fn plan_line(t: &str) -> Option<ScreenEvent> {
         if rest.starts_with("Old Version") || rest.starts_with("New Version") {
             return Some(ScreenEvent::PlanHeader { count });
         }
-        return plan_names(rest).map(ScreenEvent::PlanNames);
+        // A name that does not read (`foo-1-1 [removal]`) leaves the list
+        // short of its count, and a short list is never taken as the whole.
+        let names = plan_names(rest).unwrap_or_default();
+        return Some(ScreenEvent::PlanNames { count, names });
     }
     if let Some((label, value)) = t.split_once(':')
         && label.ends_with(" Size")
@@ -429,7 +435,7 @@ mod tests {
     fn nonverbose_plan_line_gives_names_and_new_versions() {
         assert!(
             matches!(classify_screen("Packages (2) curl-8.23.0-1  zstd-1.5.7-4", false),
-            ScreenEvent::PlanNames(v) if v == vec![("curl".into(), "8.23.0-1".into()), ("zstd".into(), "1.5.7-4".into())])
+            ScreenEvent::PlanNames { count: 2, names: v } if v == vec![("curl".into(), "8.23.0-1".into()), ("zstd".into(), "1.5.7-4".into())])
         );
     }
 

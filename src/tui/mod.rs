@@ -222,6 +222,26 @@ fn title_stack_balances_and_escapes_steps() -> std::io::Result<()> {
     Ok(())
 }
 
+/// The last look before an update starts: what the plan was built on still
+/// holds. For the dashboard and [`live`] alike.
+fn preflight(
+    runner: &dyn crate::providers::CommandRunner,
+    plan: &crate::model::ActionPlan,
+) -> Result<(), String> {
+    check_holds(runner, plan)?;
+    let prefix = |s: &crate::model::ActionStep| {
+        let at = s.command.iter().position(|w| w == "--prefix")?;
+        s.command.get(at + 1).cloned()
+    };
+    let npm = crate::model::SourceId::npm();
+    for step in plan.steps.iter().filter(|s| s.source_id == npm) {
+        if crate::providers::npm::update_prefix(runner).ok() != prefix(step) {
+            return Err("npm prefix changed or unsafe - refresh or deselect npm".into());
+        }
+    }
+    Ok(())
+}
+
 fn check_holds(
     runner: &dyn crate::providers::CommandRunner,
     plan: &crate::model::ActionPlan,
@@ -882,20 +902,9 @@ fn run_loop(
                     continue;
                 }
                 let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
-                if let Err(reason) = check_holds(&runner, &plan) {
+                if let Err(reason) = preflight(&runner, &plan) {
                     app.set_flash(reason);
                     continue;
-                }
-                if let Some(step) = plan
-                    .steps
-                    .iter()
-                    .find(|s| s.source_id == crate::model::SourceId::npm())
-                {
-                    let fresh = crate::providers::npm::update_prefix(&runner);
-                    if !matches!(fresh,Ok(ref path) if Some(path)==step.command.last()) {
-                        app.set_flash("npm prefix changed or unsafe - refresh or deselect npm");
-                        continue;
-                    }
                 }
                 let tool = app.privilege_tool();
                 app.set_db_lock(scanner::probe_db_lock());

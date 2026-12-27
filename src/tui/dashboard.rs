@@ -235,7 +235,7 @@ impl Dashboard {
             && !self.run.packages.is_empty()
             && plan
                 .and_then(|p| p.total)
-                .is_none_or(|n| n == self.run.packages.len())
+                .is_some_and(|n| n == self.run.packages.len())
             && self.screen.partial().trim_end() == line)
             .then_some(Focus::Proceed)
     }

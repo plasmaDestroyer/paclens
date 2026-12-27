@@ -117,7 +117,7 @@ pub fn may_answer(root: u32, asker: &str) -> bool {
 }
 
 pub fn log_line(asker: &str) -> String {
-    format!("{asker} asked \"Proceed with installation? [Y/n]\", full auto answered y")
+    format!("{asker} asked \"Proceed with installation? [Y/n]\", answered y automatically")
 }
 
 pub fn notify_waiting() {

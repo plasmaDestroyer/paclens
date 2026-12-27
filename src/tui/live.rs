@@ -12,7 +12,10 @@ pub use crate::providers::search::{AurFacts, Found, Hit, facts, same_origin, sam
 use crate::config::schema::Update;
 use crate::model::{ActionKind, ActionPlan, ScanResult, SourceId};
 use crate::update_view::model::PhaseKind;
-use crate::{executor, planner, scanner};
+use crate::{SystemCommandRunner, executor, planner, scanner};
+
+/// How long a check before the start may take.
+const CHECK_SECS: u64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -32,7 +35,7 @@ pub struct Live {
     update: Update,
     auto: bool,
     /// What the person said yes to: pacman's own question about exactly this
-    /// needs no second answer.
+    /// needs no second answer. Gone once used.
     agreed: Agreed,
     /// The run itself broke, not a step of it.
     pub failed: Option<String>,
@@ -100,6 +103,7 @@ impl Live {
         if lock.blocks(&plan) {
             return Err(lock.explain(tool).unwrap_or_default());
         }
+        super::preflight(&SystemCommandRunner::new(CHECK_SECS), &plan)?;
         let auto = auto && kind == Kind::Update;
         let mut update = match kind {
             Kind::Update => settings.clone(),
@@ -163,7 +167,15 @@ impl Live {
             executor::full_auto::notify_waiting();
         }
         if self.focus() == Focus::Proceed && self.asks_only_what_was_agreed() {
-            self.proceed(true);
+            // Once, and only while pacman is the one that waits.
+            self.agreed.clear();
+            self.view.manual_input();
+            if let Some(d) = &mut self.view.dashboard {
+                d.answered();
+            }
+            if let Some(session) = &self.session {
+                session.say_yes("pacman");
+            }
         }
         changed || was != self.view.waiting
     }
@@ -431,6 +443,18 @@ mod tests {
         let mut root = step(SourceId::pacman(), ActionKind::Install, "true");
         root.privileged = true;
         assert!(start(vec![root]).unwrap().contains("no privilege tool"));
+    }
+
+    #[test]
+    fn an_npm_step_for_another_folder_does_not_start() {
+        let mut npm = step(SourceId::npm(), ActionKind::Update, "true");
+        npm.command = ["npm", "update", "-g", "--prefix", "/nowhere", "a"]
+            .map(String::from)
+            .into();
+        let plan = ActionPlan { steps: vec![npm] };
+        let runner = crate::providers::test_support::MockRunner::new();
+        assert!(crate::tui::preflight(&runner, &plan).is_err());
+        assert!(crate::tui::preflight(&runner, &ActionPlan { steps: vec![] }).is_ok());
     }
 
     #[test]

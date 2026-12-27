@@ -346,7 +346,7 @@ impl Run {
         use ScreenEvent as S;
         if !matches!(ev, S::Other(_)) {
             self.optdeps_for = None;
-            self.in_names = matches!(ev, S::PlanNames(_));
+            self.in_names = matches!(ev, S::PlanNames { .. });
         }
         match ev {
             S::SyncStart => self.enter(PhaseKind::Sync, at),
@@ -375,7 +375,11 @@ impl Run {
                 p.new = Some(row.new);
                 self.count_plan();
             }
-            S::PlanNames(names) => self.add_names(names),
+            S::PlanNames { count, names } => {
+                self.enter(PhaseKind::Plan, at);
+                self.phase_mut(PhaseKind::Plan).total = Some(count);
+                self.add_names(names);
+            }
             S::PlanTotal { label, value } => match self.totals.iter_mut().find(|t| t.0 == label) {
                 Some(t) => t.1 = value,
                 None => self.totals.push((label, value)),

@@ -3146,6 +3146,28 @@ mod tests {
         ));
     }
 
+    /// A list that leaves something out is not the whole plan.
+    #[test]
+    fn a_name_list_short_of_its_count_is_not_a_plan() {
+        for (list, whole) in [
+            ("Packages (2) one-1-1  two-2-1", true),
+            ("Packages (2) one-1-1\r\n             two-2-1", true),
+            ("Packages (2) one-1-1  old-2-1 [removal]", false),
+            (
+                "Packages (2) one-1-1\r\n             old-2-1 [removal]",
+                false,
+            ),
+        ] {
+            let mut a = app();
+            a.start_update(21, 76, &a.update_plan(), ExecKind::Update);
+            let d = a.dashboard_mut().unwrap();
+            d.status("0 running\n", Vec::new());
+            let ask = ":: Proceed with installation? [Y/n]";
+            d.feed(format!("{list}\r\n\r\n{ask} ").as_bytes());
+            assert_eq!(d.field(ask, false).is_some(), whole, "{list}");
+        }
+    }
+
     /// A question on screen while the user reads older output: the live line
     /// decides, in both directions.
     #[test]
