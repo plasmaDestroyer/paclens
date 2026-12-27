@@ -209,30 +209,55 @@ pub fn signal(pid: u32, sig: i32) {
 /// paru wait for every program they start, so one that sits at a question has
 /// no live child, and nothing beside it reads the terminal (#27).
 pub fn waits_alone(root: u32, name: &str) -> bool {
-    let procs: Vec<Proc> = std::fs::read_dir("/proc")
+    asker(&processes(), root, name, reads_terminal).is_some()
+}
+
+/// Is it the real sudo that reads the terminal `root` was started on? A
+/// program can call itself sudo, but only the setuid one runs as root. And
+/// nothing else may hold that terminal but those that wait for sudo: a
+/// process left behind by a build would read along.
+pub fn sudo_waits(root: u32) -> bool {
+    let procs = processes();
+    let find = |pid| procs.iter().find(|p| p.pid == pid);
+    let Some(sudo) = asker(&procs, root, "sudo", reads_terminal).and_then(find) else {
+        return false;
+    };
+    let ours = |pid: u32| std::fs::read_link(format!("/proc/{pid}/fd/0")).ok();
+    let (Some(first), Some(terminal)) = (find(root), ours(root)) else {
+        return false;
+    };
+    let mut waiting = vec![sudo.pid];
+    while let Some(p) = waiting.last().copied().and_then(find)
+        && p.pid != root
+    {
+        waiting.push(p.parent);
+    }
+    let holds = |p: &Proc| {
+        std::fs::read_dir(format!("/proc/{}/fd", p.pid))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|file| file == terminal))
+    };
+    is_root(sudo.pid)
+        && first.tty != 0
+        && sudo.tty == first.tty
+        && !procs.iter().any(|p| !waiting.contains(&p.pid) && holds(p))
+}
+
+fn is_root(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|proc| proc.uid() == 0)
+}
+
+fn processes() -> Vec<Proc> {
+    std::fs::read_dir("/proc")
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
         .filter_map(|stat| parse_stat(&stat))
-        .collect();
-    alone(&procs, root, name, reads_terminal)
-}
-
-/// Is it the real sudo that reads the terminal? A program can call itself
-/// sudo, but only the setuid one runs as root.
-pub fn sudo_waits(root: u32) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let fake = |dir: std::path::PathBuf| {
-        std::fs::read_to_string(dir.join("comm")).is_ok_and(|name| name.trim_end() == "sudo")
-            && !std::fs::metadata(&dir).is_ok_and(|m| m.uid() == 0)
-    };
-    waits_alone(root, "sudo")
-        && !std::fs::read_dir("/proc")
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|e| fake(e.path()))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,7 +303,9 @@ fn parse_stat(stat: &str) -> Option<Proc> {
 /// sudo unlocked.
 fn reads_terminal(process: &Proc) -> bool {
     let proc = std::path::PathBuf::from(format!("/proc/{}", process.pid));
-    if std::fs::read(proc.join("cmdline")).is_ok_and(|c| c.starts_with(b"sudo\0-n\0")) {
+    if std::fs::read(proc.join("cmdline")).is_ok_and(|c| c.starts_with(b"sudo\0-n\0"))
+        && is_root(process.pid)
+    {
         return false;
     }
     let fds = match std::fs::read_dir(proc.join("fd")) {
@@ -290,7 +317,7 @@ fn reads_terminal(process: &Proc) -> bool {
         .any(|file| file.starts_with("/dev/pts") || file.to_string_lossy().starts_with("/dev/tty"))
 }
 
-fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(&Proc) -> bool) -> bool {
+fn asker(procs: &[Proc], root: u32, name: &str, reads: impl Fn(&Proc) -> bool) -> Option<u32> {
     let children = |pid| procs.iter().filter(move |p| p.parent == pid);
     // A process and everything below it.
     let tree = |top: u32| {
@@ -311,14 +338,14 @@ fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(&Proc) -> bool) -
         .iter()
         .filter(|p| p.name == name && under.contains(&p.pid));
     let (Some(asker), None) = (askers.next(), askers.next()) else {
-        return false;
+        return None;
     };
     // Its terminal, ours or the one sudo gave it, has to be listening to it.
     if asker.stopped
         || children(asker.pid).next().is_some()
         || (asker.tty != 0 && asker.group != asker.foreground)
     {
-        return false;
+        return None;
     }
     // Up to the root: whatever else was started on the way must not be
     // reading the terminal.
@@ -329,14 +356,14 @@ fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(&Proc) -> bool) -
             let pids = tree(b.pid);
             procs.iter().any(|p| pids.contains(&p.pid) && reads(p))
         }) {
-            return false;
+            return None;
         }
         match procs.iter().find(|p| p.pid == below.parent) {
             Some(parent) => below = parent,
-            None => return below.parent == root,
+            None => return (below.parent == root).then_some(asker.pid),
         }
     }
-    true
+    Some(asker.pid)
 }
 
 /// Overwrite typed bytes that may be a password.
@@ -373,6 +400,10 @@ pub fn exit_code(status: &ExitStatus) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn alone(procs: &[Proc], root: u32, name: &str, reads: impl Fn(&Proc) -> bool) -> bool {
+        asker(procs, root, name, reads).is_some()
+    }
 
     #[test]
     fn a_program_always_gets_a_working_terminal() {
@@ -414,6 +445,10 @@ mod tests {
     #[ignore = "asks the real sudo"]
     fn the_real_sudo_is_known_when_it_asks() {
         assert!(asks("sudo -k true; true"));
+        let quiet = "setsid sh -c 'sleep 3; true' >/dev/null 2>&1 & sudo -k true; true";
+        assert!(asks(quiet), "a step in parallel is not on the terminal");
+        let beside = "(setsid sleep 3 &); sudo -k true; true";
+        assert!(!asks(beside), "something else holds the terminal");
     }
 
     #[test]

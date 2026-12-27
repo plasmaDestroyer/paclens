@@ -443,7 +443,8 @@ fn session_script(
             ));
         }
         launch.push_str(&format!(
-            "setsid sh -c {} & bg=\"$bg $!\"\n",
+            // Off the terminal: whoever asks for a password has it alone.
+            "setsid sh -c {} >/dev/null 2>&1 & bg=\"$bg $!\"\n",
             sh_quote(&body)
         ));
     }

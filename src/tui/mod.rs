@@ -428,14 +428,7 @@ fn run_loop(
         if let Some(session) = &exec_session {
             loop {
                 match session.events.try_recv() {
-                    Ok(exec::ExecEvent::Prime(ready)) => {
-                        if let Some(d) = app.dashboard_mut() {
-                            d.prime = ready;
-                            if !ready && d.asking == Some(Focus::Password) {
-                                d.answered();
-                            }
-                        }
-                    }
+                    Ok(exec::ExecEvent::Prime(ready)) => app.prime(ready),
                     Ok(exec::ExecEvent::Status(status, tails)) => {
                         if let Some(d) = app.dashboard_mut() {
                             d.status(&status, tails)

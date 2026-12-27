@@ -324,6 +324,18 @@ impl ExecView {
         self.parser.screen_mut().set_scrollback(0);
     }
 
+    /// sudo waits for the password now, or no longer.
+    pub fn prime(&mut self, ready: bool) {
+        let Some(d) = &mut self.dashboard else { return };
+        d.prime = ready;
+        if ready {
+            // Whoever seemed to ask, look again.
+            self.waiting = None;
+        } else if d.asking == Some(super::dashboard::Focus::Password) {
+            d.answered();
+        }
+    }
+
     /// A quiet screen suggests that input is needed: say so. With full auto
     /// on, a routine question gives back the program to answer instead; the
     /// session still checks that it is the one waiting (#27).
@@ -2034,6 +2046,12 @@ impl App {
         };
     }
 
+    /// See [`ExecView::prime`].
+    pub fn prime(&mut self, ready: bool) {
+        if let Some(view) = &mut self.exec {
+            view.prime(ready);
+        }
+    }
     pub fn dashboard_mut(&mut self) -> Option<&mut Dashboard> {
         self.exec.as_mut()?.dashboard.as_mut()
     }

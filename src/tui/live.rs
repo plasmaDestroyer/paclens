@@ -183,14 +183,7 @@ impl Live {
     fn land(&mut self, event: ExecEvent) {
         let board = &mut self.view.dashboard;
         match event {
-            ExecEvent::Prime(ready) => {
-                if let Some(d) = board {
-                    d.prime = ready;
-                    if !ready && d.asking == Some(Focus::Password) {
-                        d.answered();
-                    }
-                }
-            }
+            ExecEvent::Prime(ready) => self.view.prime(ready),
             ExecEvent::Status(status, tails) => {
                 if let Some(d) = board {
                     d.status(&status, tails);
@@ -316,6 +309,8 @@ impl Live {
     }
 
     pub fn stop(&mut self) {
+        // What pacman does now, not at the last frame.
+        self.poll();
         if self.can_stop() {
             self.keys(b"\x03");
         }
