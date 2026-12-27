@@ -249,6 +249,27 @@ impl Live {
         rows
     }
 
+    /// All of it, with what has scrolled away: a question can be about a list
+    /// longer than the terminal.
+    pub fn everything(&mut self) -> Vec<String> {
+        let screen = self.view.parser.screen_mut();
+        let (height, width) = screen.size();
+        let was = screen.scrollback();
+        screen.set_scrollback(usize::MAX);
+        let mut back = screen.scrollback();
+        let mut rows: Vec<String> = Vec::new();
+        while back > 0 {
+            screen.set_scrollback(back);
+            let take = back.min(height.into());
+            rows.extend(screen.rows(0, width).take(take));
+            back -= take;
+        }
+        screen.set_scrollback(0);
+        rows.extend(self.output());
+        self.view.parser.screen_mut().set_scrollback(was);
+        rows
+    }
+
     /// One key of the password, straight to sudo. Only the count stays here.
     pub fn password(&mut self, key: &[u8]) {
         let enter = key == b"\r";
@@ -387,6 +408,24 @@ mod tests {
         assert!(run.output().iter().any(|l| l == "got y"));
         assert_eq!(run.view.done.as_ref().unwrap().failed(), 0);
         assert!(!run.can_stop());
+    }
+
+    #[test]
+    fn a_question_keeps_what_scrolled_away() {
+        let ask = "seq 1 100; printf 'Go? [Y/n] '; read a";
+        let mut run = live(
+            Kind::Install,
+            "long",
+            vec![step(SourceId::cargo(), ActionKind::Install, ask)],
+        );
+        until(&mut run, |r| r.focus() == Focus::Ask);
+        assert!(!run.output().iter().any(|l| l == "1"), "off the screen");
+        let all = run.everything();
+        let numbers: Vec<_> = all.iter().filter_map(|l| l.parse::<u32>().ok()).collect();
+        assert_eq!(numbers, (1..=100).collect::<Vec<_>>());
+        assert!(all.last().unwrap().starts_with("Go?"));
+        run.keys(b"y\r");
+        until(&mut run, Live::over);
     }
 
     #[test]
