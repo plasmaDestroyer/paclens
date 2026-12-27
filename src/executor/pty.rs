@@ -233,6 +233,10 @@ pub fn sudo_waits(root: u32) -> bool {
         waiting.push(p.parent);
     }
     let holds = |p: &Proc| {
+        // On it for sure: one we may not look into counts as reading.
+        if p.tty == first.tty {
+            return reads_terminal(p);
+        }
         std::fs::read_dir(format!("/proc/{}/fd", p.pid))
             .into_iter()
             .flatten()
