@@ -7,7 +7,7 @@
 //! `examples/replay` plays the last real run. Last run only, mode 0600,
 //! replaced each time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -26,7 +26,7 @@ use crate::executor::{InteractiveRunner, StepRunner, UpdateLog, full_auto};
 use crate::providers::aur::AurHelper;
 use crate::tui::input::encode_key;
 
-use super::log_line::{LineBuffer, classify_log};
+use super::log_line::{LineBuffer, LogEvent, classify_log};
 use super::medians::hook_medians;
 use super::model::Run;
 use super::region::{CursorGuard, Painter};
@@ -172,6 +172,16 @@ impl LogTail {
             file,
             lines: LineBuffer::new(),
         }
+    }
+
+    /// The packages the log names since the last read. `None`: no log to tell.
+    pub(crate) fn packages(&mut self) -> Option<HashSet<String>> {
+        self.file.as_ref()?;
+        let name = |line: String| match classify_log(&line)?.1 {
+            LogEvent::Package(p) => Some(p.name),
+            _ => None,
+        };
+        Some(self.read().into_iter().filter_map(name).collect())
     }
 
     fn read(&mut self) -> Vec<String> {
@@ -685,6 +695,23 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn the_log_names_what_a_run_changed_and_nothing_before_it() {
+        let path = temp_dir("changes").join("pacman.log");
+        let line = |t: &str| format!("[2026-12-27T06:13:22+0530] {t}\n");
+        fs::write(&path, line("[ALPM] upgraded old (1-1 -> 2-1)")).unwrap();
+        let mut log = LogTail::open(&path);
+        assert_eq!(log.packages(), Some(HashSet::new()));
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(line("[PACMAN] starting full system upgrade").as_bytes())
+            .unwrap();
+        f.write_all(line("[ALPM] upgraded foo (1-1 -> 2-1)").as_bytes())
+            .unwrap();
+        assert_eq!(log.packages(), Some(HashSet::from(["foo".to_string()])));
+        let gone = path.with_extension("gone");
+        assert_eq!(LogTail::open(&gone).packages(), None, "no log: unknown");
     }
 
     #[test]

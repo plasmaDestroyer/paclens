@@ -319,6 +319,17 @@ mod tests {
         assert_eq!(ups[0].source_id, SourceId::aur());
     }
 
+    /// IgnorePkg: `-Syu` leaves it alone, so counting it would promise an
+    /// update that never comes. The real line paru 2.2 prints.
+    #[test]
+    fn an_ignored_package_is_not_an_update() {
+        let out = "ttf-advent-pro 3.0.0-1 -> 20131203-3 [ignored]\nfoo 1-1 -> 2-1\n";
+        let runner = MockRunner::new().with("paru -Qua", out, 0);
+        let ups = scan_updates(&runner, AurHelper::Paru, false).unwrap();
+        assert_eq!(ups.len(), 1);
+        assert_eq!(ups[0].package_name, "foo");
+    }
+
     /// pikaur indents every row and pads to aligned columns. `split_whitespace`
     /// skips both, but that is worth pinning: a switch to `split(' ')` would
     /// silently produce empty package names — captured from real output.

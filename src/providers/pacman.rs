@@ -411,10 +411,12 @@ pub fn repo_arch(runner: &dyn CommandRunner, offers: &[RepoOffer]) -> RepoArch {
 }
 
 /// Parse the `name current -> available` line format shared by
-/// `pacman -Qu`, `checkupdates` and `paru -Qua`.
+/// `pacman -Qu`, `checkupdates` and `paru -Qua`. An `[ignored]` one stays
+/// where it is, so it is not pending.
 pub(crate) fn parse_updates_as(stdout: &str, source: SourceId) -> Vec<PendingUpdate> {
     stdout
         .lines()
+        .filter(|line| !line.contains("[ignored]"))
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
             let name = parts.next()?.to_string();
