@@ -219,6 +219,22 @@ pub fn waits_alone(root: u32, name: &str) -> bool {
     alone(&procs, root, name, reads_terminal)
 }
 
+/// Is it the real sudo that reads the terminal? A program can call itself
+/// sudo, but only the setuid one runs as root.
+pub fn sudo_waits(root: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let fake = |dir: std::path::PathBuf| {
+        std::fs::read_to_string(dir.join("comm")).is_ok_and(|name| name.trim_end() == "sudo")
+            && !std::fs::metadata(&dir).is_ok_and(|m| m.uid() == 0)
+    };
+    waits_alone(root, "sudo")
+        && !std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| fake(e.path()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Proc {
     pid: u32,
@@ -363,6 +379,41 @@ mod tests {
         assert_eq!(term(None), Some("xterm-256color"));
         assert_eq!(term(Some("dumb")), Some("xterm-256color"));
         assert_eq!(term(Some("foot")), None);
+    }
+
+    fn asks(script: &str) -> bool {
+        let argv = ["sh", "-c", script].map(String::from);
+        let pty = spawn(&argv, 5, 40).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let asks = sudo_waits(pty.child.process_id().unwrap());
+        let mut child = pty.close();
+        let _ = child.kill();
+        let _ = child.wait();
+        asks
+    }
+
+    #[test]
+    fn a_program_that_calls_itself_sudo_is_not_sudo() {
+        let dir = std::env::temp_dir().join(format!("paclens-sudo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("sudo");
+        std::fs::copy("/usr/bin/cat", &fake).unwrap();
+        let run = format!(
+            "stty -echo; printf '[sudo] password for me: '; {}; true",
+            fake.display()
+        );
+        assert!(!asks(&run));
+        assert!(!asks(
+            "stty -echo; printf '[sudo] password for me: '; read -r a"
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Needs a sudo that wants a password. It gets none: the terminal closes.
+    #[test]
+    #[ignore = "asks the real sudo"]
+    fn the_real_sudo_is_known_when_it_asks() {
+        assert!(asks("sudo -k true; true"));
     }
 
     #[test]

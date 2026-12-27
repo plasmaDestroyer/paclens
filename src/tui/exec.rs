@@ -12,6 +12,7 @@
 
 use std::io::{Read, Write};
 use std::sync::mpsc;
+use std::time::Instant;
 
 use crate::executor::{
     self, ExecutionReport, StepReport, StepStatus, UpdateLog, full_auto, pty, skip_reason,
@@ -526,6 +527,12 @@ fn echo_off(pty: &pty::Pty) -> bool {
     }
 }
 
+/// sudo asks again when a long build outlives it, or under an AUR helper. A
+/// build can print the same words, so what counts is who reads the answer.
+fn sudo_asks(pty: &pty::Pty) -> bool {
+    pty.child.process_id().is_some_and(pty::sudo_waits)
+}
+
 /// Where background step `i` writes until the terminal is free.
 fn output_file(status_file: &std::path::Path, i: usize) -> std::path::PathBuf {
     format!("{}.{i}", status_file.display()).into()
@@ -595,9 +602,18 @@ fn run_step<'a>(
     // Drain forwarded keys into the pty while the child runs.
     let mut previous = None;
     let mut password = false;
+    let (mut looked, mut asks) = (Instant::now(), false);
     let status = loop {
         let (step, priming) = current();
-        let ready = priming && echo_off(&pty);
+        let ready = if priming || !echo_off(&pty) {
+            priming && echo_off(&pty)
+        } else {
+            // Looking through every process, so not on every turn.
+            if looked.elapsed() > std::time::Duration::from_millis(300) {
+                (looked, asks) = (Instant::now(), sudo_asks(&pty));
+            }
+            asks
+        };
         if ready != password {
             password = ready;
             let _ = events.send(ExecEvent::Prime(ready));
@@ -627,8 +643,7 @@ fn run_step<'a>(
                         bytes
                     }
                     Input::Secret(bytes) => {
-                        // sudo asks again when a long build outlives it.
-                        if !echo_off(&pty) {
+                        if !echo_off(&pty) || !(current().1 || sudo_asks(&pty)) {
                             continue;
                         }
                         bytes
