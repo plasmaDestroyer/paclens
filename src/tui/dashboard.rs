@@ -1,6 +1,5 @@
 //! What the dashboard knows during one update. Only the worker can arm
 //! password input. Terminal output can request a review, never authenticate.
-use std::collections::HashSet;
 use std::time::Instant;
 
 use crate::executor::{ExecutionReport, StepStatus, full_auto};
@@ -47,11 +46,6 @@ pub struct Dashboard {
     /// Everything but pacman's own step, line by line.
     others: Settler,
     log: LogTail,
-    /// The same log for the whole run, read once at its end.
-    changes: LogTail,
-    /// What pacman's log says was changed, by pacman or an AUR helper. `None`
-    /// before the end, or without a log: a clean exit is not an update.
-    pub changed: Option<HashSet<String>>,
     pub offset: usize,
     pub notices: Vec<String>,
     pub error: Vec<String>,
@@ -100,8 +94,6 @@ impl Dashboard {
             run: Run::new("pacman", medians, installed),
             pacman: None,
             log: LogTail::open(PACMAN_LOG.as_ref()),
-            changes: LogTail::open(PACMAN_LOG.as_ref()),
-            changed: None,
             screen: Settler::new(cols.max(20)),
             // Wider than any line: `\r` returns to the start of a line, and a
             // wrapped one would only ever show its first figure.
@@ -252,7 +244,6 @@ impl Dashboard {
         self.prime = false;
         self.focus = Focus::Watch;
         self.asking = None;
-        self.changed = self.changes.packages();
         for (lane, step) in self.lanes.iter_mut().zip(&report.steps) {
             lane.result = Some(step.status.clone());
         }

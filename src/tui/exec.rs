@@ -627,7 +627,8 @@ fn run_step<'a>(
                         bytes
                     }
                     Input::Secret(bytes) => {
-                        if !current().1 || !echo_off(&pty) {
+                        // sudo asks again when a long build outlives it.
+                        if !echo_off(&pty) {
                             continue;
                         }
                         bytes

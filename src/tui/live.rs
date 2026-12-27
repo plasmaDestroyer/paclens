@@ -30,7 +30,6 @@ pub enum Kind {
 pub type Agreed = Vec<(String, String)>;
 
 pub struct Live {
-    kind: Kind,
     session: Option<ExecSession>,
     pub view: ExecView,
     before: Option<scanner::Before>,
@@ -123,7 +122,6 @@ impl Live {
         let before = (kind != Kind::Restart).then(scanner::Before::now);
         let session = super::exec::start(plan, tool.map(String::from), size, logs, update.clone());
         Ok(Self {
-            kind,
             session: Some(session),
             view,
             before,
@@ -269,10 +267,7 @@ impl Live {
             };
         }
         if enter {
-            self.view.manual_input();
-            if let Some(d) = &mut self.view.dashboard {
-                d.answered();
-            }
+            self.answered();
         }
         if let Some(session) = &self.session {
             session.secret(key.to_vec());
@@ -281,28 +276,43 @@ impl Live {
 
     /// Answer pacman's own question.
     pub fn proceed(&mut self, yes: bool) {
-        self.view.manual_input();
+        self.answered();
         if let Some(session) = &self.session {
             session.proceed(if yes { b"y\r" } else { b"n\r" }.to_vec());
         }
     }
 
+    /// The question is over, so a second yes has nothing left to answer.
+    fn answered(&mut self) {
+        self.view.manual_input();
+        if let Some(d) = &mut self.view.dashboard {
+            d.answered();
+        }
+    }
+
     /// Keys for any other question, or a pager.
     pub fn keys(&mut self, bytes: &[u8]) {
-        self.view.manual_input();
+        if bytes.ends_with(b"\r") {
+            self.answered();
+        } else {
+            self.view.manual_input();
+        }
         if let Some(session) = &self.session {
             session.forward(bytes.to_vec());
         }
     }
 
     /// Whether stopping now leaves the system as it was: not while pacman
-    /// writes packages.
+    /// writes packages, its own step or one an AUR helper started. A restart
+    /// goes on without us; stopping only ends the wait.
     pub fn can_stop(&self) -> bool {
         let Some(d) = self.board() else { return false };
         let active = d.foreground.and_then(|i| d.lanes.get(i));
         !self.over()
-            && self.kind != Kind::Restart
-            && !(active.is_some_and(|l| l.pacman) && d.run.current().is_some_and(writes))
+            && !match active {
+                Some(l) if l.pacman => d.run.current().is_some_and(writes),
+                _ => std::path::Path::new(crate::analyzer::dblock::LOCK_PATH).exists(),
+            }
     }
 
     pub fn stop(&mut self) {
@@ -377,6 +387,7 @@ mod tests {
         until(&mut run, |r| r.focus() == Focus::Ask);
         assert_eq!(run.question(), "Use it? [Y/n]");
         run.keys(b"y\r");
+        assert_eq!(run.focus(), Focus::Watch, "a second yes has no question");
         until(&mut run, Live::over);
         assert!(run.output().iter().any(|l| l == "got y"));
         assert_eq!(run.view.done.as_ref().unwrap().failed(), 0);
