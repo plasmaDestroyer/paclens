@@ -7,7 +7,9 @@ pub use super::app::ExecView;
 pub use super::dashboard::{Dashboard, Focus, Lane};
 pub use super::exec::{ExecEvent, ExecSession};
 pub use crate::cli::install::{Prepared, look, prepare, sources};
-pub use crate::providers::search::{AurFacts, Found, Hit, facts, same_origin, same_program};
+pub use crate::providers::search::{
+    AurFacts, Found, Hit, facts, same_origin, same_program, searchable,
+};
 
 use crate::config::schema::Update;
 use crate::model::{ActionKind, ActionPlan, ScanResult, SourceId};

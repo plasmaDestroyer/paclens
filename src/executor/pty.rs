@@ -63,6 +63,9 @@ pub fn spawn_in(
     if let Some(dir) = dir {
         cmd.cwd(dir);
     }
+    if let Some(term) = term(std::env::var("TERM").ok().as_deref()) {
+        cmd.env("TERM", term);
+    }
     let child = pair
         .slave
         .spawn_command(cmd)
@@ -70,6 +73,12 @@ pub fn spawn_in(
     // The child holds the slave; dropping ours lets the reader see EOF.
     drop(pair.slave);
     finish(pair.master, child)
+}
+
+/// Started from an app menu there is no `TERM`, and `less` needs one. What
+/// reads this pty understands xterm.
+fn term(own: Option<&str>) -> Option<&'static str> {
+    matches!(own, None | Some("" | "dumb")).then_some("xterm-256color")
 }
 
 /// Like [`spawn`], but the child stays in our session: its stdio is the pty,
@@ -348,6 +357,13 @@ pub fn exit_code(status: &ExitStatus) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_always_gets_a_working_terminal() {
+        assert_eq!(term(None), Some("xterm-256color"));
+        assert_eq!(term(Some("dumb")), Some("xterm-256color"));
+        assert_eq!(term(Some("foot")), None);
+    }
 
     #[test]
     fn spawn_streams_output_and_reports_exit_code() -> anyhow::Result<()> {
