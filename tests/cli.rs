@@ -1173,7 +1173,7 @@ esac
         &home,
         &[
             ("1 scan failed", "u"),
-            ("u again runs", ""),
+            ("any other key cancels", ""),
             ("pipx upgrade-all", "u"),
             ("input needed", "y\r"),
             ("Finished", "\r"),
@@ -1217,7 +1217,7 @@ esac"#,
         &home,
         &[
             ("1 scan failed", "u"),
-            ("u again runs", ""),
+            ("any other key cancels", ""),
             ("pipx upgrade-all", "u"),
             ("input needed", "small:n\r"),
             ("input needed", "y\r"),
@@ -1341,7 +1341,7 @@ esac"#,
         &home,
         &[
             ("1 scan failed", "u"),
-            ("u again runs", ""),
+            ("any other key cancels", ""),
             ("sudo pacman -Syu", "u"),
             // The same words from the user's own hook are not answered.
             ("pre-hook: input needed", "n\r"),
@@ -1396,7 +1396,7 @@ fn a_failed_run_becomes_a_prompt_in_the_dashboard_and_the_shell() -> anyhow::Res
         &home,
         &[
             ("no known updates", "u"),
-            ("u again runs", ""),
+            ("any other key cancels", ""),
             ("sudo pacman -Syu", "u"),
             ("Update failed", ""),
             ("failed to prepare transaction", "p"),

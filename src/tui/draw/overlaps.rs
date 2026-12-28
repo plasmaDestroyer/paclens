@@ -1,48 +1,50 @@
 use super::*;
 
 pub(super) fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
-    let area = centered(area, 144, area.height);
     let theme = &app.theme;
     let overlaps = app.overlaps();
-    let title = if app.overlap_count() == 0 {
-        " paclens · overlaps ".to_string()
-    } else {
-        format!(" paclens · overlaps ({}) ", app.overlap_count())
+    let facts = match app.overlap_count() {
+        0 => Vec::new(),
+        n => vec![Span::styled(format!("{n} installed twice"), theme.primary)],
     };
-    let inner = screen_body(frame, area, theme, title);
+    let (body, footer) = page(frame, area, theme, "overlaps", facts);
 
     if app.overlap_count() == 0 {
+        let failed = app.scan().sources.iter().any(|s| s.scan_error.is_some());
+        let (text, style) = match failed || !app.scan_settled() {
+            true => ("None found, not every source was read", theme.dim),
+            false => ("Nothing is installed twice", theme.success),
+        };
         frame.render_widget(
-            Paragraph::new("No overlaps detected - no matching installs found")
-                .style(theme.success)
+            Paragraph::new(text)
+                .style(style)
                 .alignment(Alignment::Center),
-            centered(inner, inner.width, 1),
+            centered(body, body.width, 1),
         );
-        render_overlaps_footer(frame, bottom_line(inner), theme, false, false);
+        let keys = keys_line(theme, &[("esc", "back"), ("q", "quit")]);
+        frame.render_widget(Paragraph::new(keys), footer);
         return;
     }
 
+    let rows = app.overlap_count() as u16 + 3;
     let chunks = Layout::vertical([
-        Constraint::Length(
-            (app.overlap_count() as u16 + 3).clamp(4, inner.height.saturating_sub(12).max(4)),
-        ),
+        Constraint::Length(rows.clamp(4, body.height.saturating_sub(11).max(4))),
         Constraint::Min(1),
-        Constraint::Length(1), // footer
     ])
-    .split(inner);
+    .split(body);
 
     let commands = overlaps.is_empty();
     let header = Row::new(vec![
         Cell::from("Name"),
         Cell::from(if commands {
-            "RUNS FIRST"
+            "Runs first"
         } else if app.scan().shadows.is_empty() {
             "Native"
         } else {
             "Native / runs"
         }),
         Cell::from(if commands {
-            "COPIES"
+            "Copies"
         } else if app.scan().shadows.is_empty() {
             "Flatpak"
         } else {
@@ -104,7 +106,7 @@ pub(super) fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     .highlight_symbol(theme.glyphs.pointer);
     let mut state = TableState::default();
     state.select(Some(app.overlap_cursor()));
-    let pane = focus_pane(theme, " installs ", !app.is_migrate_open()).padding(Padding::ZERO);
+    let pane = focus_pane(theme, " Installs ", !app.is_migrate_open()).padding(Padding::ZERO);
     let body = pane.inner(chunks[0]);
     frame.render_widget(pane, chunks[0]);
     frame.render_stateful_widget(table, body, &mut state);
@@ -141,7 +143,7 @@ pub(super) fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
             Paragraph::new(lines)
                 .block(subpane(
                     theme,
-                    " command copies | updater, package, version, location ",
+                    " Copies · updater, package, version, location ",
                 ))
                 .wrap(ratatui::widgets::Wrap { trim: true }),
             chunks[1],
@@ -151,7 +153,7 @@ pub(super) fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
                 theme,
                 &[("j/k", "select"), ("esc", "back"), ("q", "quit")],
             )),
-            bottom_line(chunks[2]),
+            footer,
         );
         return;
     }
@@ -164,7 +166,7 @@ pub(super) fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     }
     render_overlaps_footer(
         frame,
-        bottom_line(chunks[2]),
+        footer,
         theme,
         app.is_migrate_open(),
         app.is_removal_armed(),
@@ -181,7 +183,7 @@ pub(super) fn render_tradeoff_pane(
 ) {
     use crate::model::PrimaryHeuristic;
     let theme = &app.theme;
-    let pane = subpane(theme, " tradeoff ");
+    let pane = subpane(theme, " Compared ");
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
 
@@ -268,7 +270,7 @@ pub(super) fn render_migrate_pane(
     let theme = &app.theme;
     let g = theme.glyphs;
     let title = format!(
-        " migrate {} {} {} [{}] ",
+        " Migrate {} {} {} [{}] ",
         report.display_name,
         g.arrow,
         report.direction.target(),
@@ -365,12 +367,12 @@ pub(super) fn render_overlaps_footer(
                 theme,
                 &[
                     (&updown, "select"),
-                    ("enter", "migrate report"),
+                    ("enter", "migrate"),
                     ("esc", "back"),
                     ("q", "quit"),
                 ],
             ),
-            "   enter shows the migration report",
+            "",
         )
     };
     if line.width() + Span::raw(note).width() <= area.width as usize {

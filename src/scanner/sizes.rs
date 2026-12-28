@@ -106,7 +106,11 @@ pub(super) fn gather_cache_sizes(
     cleanup: &crate::config::schema::Cleanup,
 ) -> CacheSizes {
     let pacman_cache_bytes = pacman_available
-        .then(|| runner.run("du", &["-sb", PACMAN_CACHE_DIR]))
+        .then(|| {
+            // What pacman is downloading right now is root's alone to read.
+            let skip = "--exclude=download-*";
+            runner.run("du", &["-sb", skip, PACMAN_CACHE_DIR])
+        })
         .and_then(Result::ok)
         .filter(|out| out.exit_code == 0)
         .and_then(|out| parse_du_bytes(&out.stdout));

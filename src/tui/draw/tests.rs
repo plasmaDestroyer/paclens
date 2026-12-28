@@ -277,10 +277,10 @@ fn arrows_cycle_both_ways_without_losing_the_source() {
 fn package_arrows_focus_preview_without_arming_removal() {
     let mut app = pkg_app();
     app.focus_right();
-    assert!(render(&app, 80, 24).contains("[why]"));
+    assert!(render(&app, 80, 24).contains("[Why]"));
     assert!(app.why_scroll.is_none());
     app.focus_left();
-    assert!(render(&app, 80, 24).contains("[packages]"));
+    assert!(render(&app, 80, 24).contains("[Packages]"));
 }
 
 #[test]
@@ -589,17 +589,17 @@ fn package_list_renders_sort_headers_and_chip() {
     app.open_packages();
     app.cycle_sort(); // size (the default) → updates
     let text = render(&app, 140, 22);
-    assert!(text.contains("sort: updates"), "chip missing:\n{text}");
+    assert!(text.contains("by updates"), "chip missing:\n{text}");
     assert!(
-        text.contains("Pending Updates (1)"),
+        text.contains("Pending updates (1)"),
         "header missing:\n{text}"
     );
-    assert!(text.contains("Up To Date (1)"), "{text}");
+    assert!(text.contains("Up to date (1)"), "{text}");
     assert!(text.contains("s sort"), "footer missing:\n{text}");
 
     app.cycle_sort(); // reason
     let text = render(&app, 140, 22);
-    assert!(text.contains("sort: reason"), "{text}");
+    assert!(text.contains("by reason"), "{text}");
     assert!(text.contains("Explicit (1)"), "{text}");
     assert!(text.contains("Dependencies (1)"), "{text}");
 }
@@ -839,12 +839,11 @@ fn dashboard_previews_every_flatpak_installation_before_update() {
     app.armed = Some(app.update_plan());
     let text = render(&app, 80, 24);
     for line in [
-        "u again runs these, any other key cancels",
         "root  sudo -v (authenticate)",
         "user  flatpak update --user --noninteractive",
         "root  sudo flatpak update --system --noninteractive",
         "root  sudo flatpak update --installation=office --noninteractive",
-        "u run",
+        "u run  any other key cancels",
         "Review update",
     ] {
         assert!(text.contains(line), "{line}: {text}");
@@ -854,7 +853,7 @@ fn dashboard_previews_every_flatpak_installation_before_update() {
     app.on_next();
     app.toggle_selected();
     assert!(
-        !render(&app, 80, 24).contains("u again"),
+        !render(&app, 80, 24).contains("u run"),
         "another plan has to be shown again"
     );
     app.armed = Some(app.update_plan());
@@ -917,7 +916,8 @@ fn dashboard_previews_every_flatpak_installation_before_update() {
     let mut rows = text
         .lines()
         .rev()
-        .skip(2)
+        .skip_while(|row| !row.contains("any other key"))
+        .skip(1)
         .skip_while(|row| row[2..78].trim().is_empty());
     for step in plan.steps.iter().rev() {
         let command = crate::format::display_command(&crate::executor::effective_command(
@@ -940,7 +940,7 @@ fn dashboard_previews_every_flatpak_installation_before_update() {
         "root  sudo -v (authenticate)  sudo -n -v every 90s  sudo -k after flatpak"
     );
     assert!(text.contains("sh -c 'd=$(go env GOBIN)"));
-    let (shown, text) = snapshot(80, 22);
+    let (shown, text) = snapshot(80, 21);
     assert!(shown.is_none() && text.contains("u blocked"), "{text}");
     assert!(!text.contains(" &"));
     config.update.parallel = true;
@@ -969,12 +969,7 @@ fn paru_holds_survive_retry_and_only_settled_scans_prune_them() {
     app.open_packages();
     app.toggle_hold();
     let text = render(&app, 80, 24);
-    for phrase in [
-        "[held]",
-        "Space: toggle",
-        "siblings unknown",
-        "paru may ask",
-    ] {
+    for phrase in ["[held]", "1 held", "can break when its libraries change"] {
         assert!(text.contains(phrase), "{text}");
     }
     app.toggle_hold();
@@ -1132,7 +1127,7 @@ fn full_auto_warns_first_and_stays_visible() {
     assert!(!render(&app, 80, 24).contains("full auto on"));
     app.toggle_auto();
     let text = render(&app, 80, 24);
-    for part in ["turn on full auto?", "sudo stays unlocked", "y turn on"] {
+    for part in ["Turn on full auto?", "sudo stays unlocked", "y turn on"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(auto_warning_fits(Rect::new(0, 0, 70, 18)));
@@ -1246,7 +1241,7 @@ fn holds_require_paru_and_literal_foreign_names() {
         app.toggle_hold();
         assert!(app.aur_holds.is_empty());
         if helper != AurHelper::Paru {
-            assert!(render(&app, 80, 24).contains("not verified"));
+            assert!(render(&app, 80, 24).contains("holds need paru"));
         }
     }
 }
@@ -1282,15 +1277,13 @@ fn only_an_aur_package_has_a_rebuild_plan() {
 }
 
 #[test]
-fn package_hold_advice_keeps_full_upgrades() {
+fn a_repo_package_cannot_be_held() {
     let mut app = App::new(scan_with(vec![]), Theme::none(), AppOptions::test());
     let plan = app.update_plan();
     app.open_packages();
+    app.toggle_hold();
     let text = render(&app, 80, 24);
-    assert!(
-        text.contains("IgnorePkg in /etc/pacman.conf") && text.contains("partial upgrade"),
-        "{text}"
-    );
+    assert!(text.contains("only AUR packages can be held"), "{text}");
     assert_eq!(app.update_plan(), plan);
 }
 #[test]
@@ -1419,7 +1412,7 @@ fn package_list_renders_columns_rows_and_footer() {
         assert!(text.contains(col), "column {col} missing:\n{text}");
     }
     // KIND is Flatpak-only (#55) — on pacman it was a column of em dashes.
-    assert!(!text.contains("KIND"), "KIND on a pacman list:\n{text}");
+    assert!(!text.contains("Kind"), "KIND on a pacman list:\n{text}");
     // The description lives in the pane, never in a column (#56).
     assert!(!text.contains("DESCRIPTION"), "description column:\n{text}");
     assert!(text.contains("firefox"), "{text}");
@@ -1428,11 +1421,7 @@ fn package_list_renders_columns_rows_and_footer() {
     assert!(text.contains("228.88 MiB"), "size missing:\n{text}");
     // Header summary line.
     assert!(text.contains("2 explicit"), "summary missing:\n{text}");
-    assert!(text.contains("1 dependencies"), "summary missing:\n{text}");
-    assert!(
-        text.contains("276.57 MiB total"),
-        "summary missing:\n{text}"
-    );
+    assert!(text.contains("276.57 MiB"), "summary missing:\n{text}");
     assert!(text.contains("/ filter"), "footer missing:\n{text}");
     assert!(text.contains("[ ] pane"), "footer missing:\n{text}");
 }
@@ -1610,16 +1599,16 @@ fn group_headers_are_set_like_headers_not_like_rows() {
     let theme = Theme::dark();
     let bold = |s: Option<Style>| s.is_some_and(|s| s.add_modifier.contains(Modifier::BOLD));
     assert!(
-        bold(style_of("Pending Updates")),
+        bold(style_of("Pending updates")),
         "pending header is not set apart"
     );
     assert_eq!(
-        style_of("Pending Updates").and_then(|s| s.fg),
+        style_of("Pending updates").and_then(|s| s.fg),
         theme.accent.fg,
         "the pending group is the accent's own meaning"
     );
     assert!(
-        bold(style_of("Up To Date")),
+        bold(style_of("Up to date")),
         "up-to-date header is not set apart"
     );
 }
@@ -1766,7 +1755,11 @@ fn stale_services_name_the_key_and_apps_are_told_apart() {
     s.stale_processes = vec![stale("a.service"), stale("app-b.scope")];
     let app = App::new(s.clone(), Theme::none(), AppOptions::test());
     let text = render(&app, 80, 24);
-    assert!(text.contains("1 stale   S restart"), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.contains("1 stale") && l.contains(" S ")),
+        "{text}"
+    );
     s.stale_processes.remove(0);
     let app = App::new(s, Theme::none(), AppOptions::test());
     assert!(render(&app, 80, 24).contains("1 app to reopen"));
@@ -2095,12 +2088,12 @@ fn package_list_marks_runtimes_in_the_kind_column() {
     app.open_packages();
     // Flatpak IDs are long: below this the table drops to name + reason.
     let text = render(&app, 130, 18);
-    assert!(text.contains("KIND"), "kind column missing:\n{text}");
+    assert!(text.contains("Kind"), "kind column missing:\n{text}");
     assert!(text.contains("runtime"), "kind missing:\n{text}");
     assert!(text.contains("app"), "kind missing:\n{text}");
     // The pane carries the selected row's description (#56).
     assert!(text.contains("Calculator"), "description missing:\n{text}");
-    assert!(text.contains("1 runtimes"), "summary missing:\n{text}");
+    assert!(text.contains("1 runtime "), "summary missing:\n{text}");
 }
 
 #[test]
@@ -2139,10 +2132,7 @@ fn long_downgrade_command_is_one_commented_row_at_80x24() {
         "{text}"
     );
     assert!(!text.contains(".pkg.tar.zst"), "{text}");
-    assert!(
-        text.contains(&format!("full command: paclens why {name}")),
-        "{text}"
-    );
+    assert!(text.contains("full command: paclens why <pkg>"), "{text}");
 }
 
 #[test]
@@ -2180,7 +2170,9 @@ fn downgrade_why_expands_and_scrolls_at_80x24() {
     assert!(render(&app, 80, 24).contains("20 older in cache"));
     app.toggle_why();
     assert_eq!(app.input_mode(), crate::tui::app::InputMode::Why);
-    let text = render(&app, 80, 24);
+    let top = render(&app, 80, 24);
+    app.why_scroll = Some(12);
+    let text = top + &render(&app, 80, 24);
     for expected in [
         "IgnorePkg",
         "Dependents at risk: bash, firefox",
@@ -2298,7 +2290,7 @@ fn wide_dashboard_keeps_counts_near_the_source_and_lists_whole_names() {
 fn review_blocks_a_clipped_secondary_action() {
     let mut app = pkg_app();
     let mut plan = app.update_plan();
-    plan.steps[0].command = vec!["cp".into(), "z".repeat(1200)];
+    plan.steps[0].command = vec!["cp".into(), "z".repeat(1600)];
     app.armed = Some(plan.clone());
     for key in ["x", "R", "b", "a", "p"] {
         app.review_key = key;
@@ -2483,12 +2475,12 @@ fn overlap_screen_lists_candidates_with_the_tradeoff_pane() {
     let mut app = App::new(s, Theme::none(), AppOptions::test());
     app.open_overlaps();
     let text = render(&app, 100, 26);
-    assert!(text.contains("overlaps (1)"), "title missing:\n{text}");
+    assert!(text.contains("1 installed twice"), "title missing:\n{text}");
     assert!(text.contains("Firefox"), "{text}");
     assert!(text.contains("128.0-1"), "native version missing:\n{text}");
     assert!(text.contains("confirmed"), "confidence missing:\n{text}");
     assert!(text.contains("known map"), "match method missing:\n{text}");
-    assert!(text.contains("tradeoff"), "{text}");
+    assert!(text.contains("Compared"), "{text}");
     assert!(text.contains("sandboxing"), "{text}");
     assert!(text.contains("pacman (rolling)"), "{text}");
     assert!(
@@ -2499,7 +2491,7 @@ fn overlap_screen_lists_candidates_with_the_tradeoff_pane() {
         text.contains("native - explicitly installed"),
         "primary heuristic missing:\n{text}"
     );
-    assert!(text.contains("enter shows the migration report"), "{text}");
+    assert!(text.contains("enter migrate"), "{text}");
     assert!(text.contains("esc back"), "{text}");
 }
 
@@ -2514,7 +2506,7 @@ fn migrate_pane_replaces_the_tradeoff_on_enter() {
     let text = render(&app, 110, 26);
     // Explicit native + unknown flatpak → primary native → to-native.
     assert!(
-        text.contains("migrate Firefox -> native [confirmed]"),
+        text.contains("Migrate Firefox -> native [confirmed]"),
         "pane title missing:\n{text}"
     );
     assert!(text.contains("(not present)"), "{text}");
@@ -2546,7 +2538,7 @@ fn migrate_pane_flips_direction_on_d() {
     app.flip_migrate_direction();
     let text = render(&app, 110, 26);
     assert!(
-        text.contains("migrate Firefox -> flatpak [confirmed]"),
+        text.contains("Migrate Firefox -> flatpak [confirmed]"),
         "{text}"
     );
     assert!(text.contains("~/.mozilla  1.12 GiB"), "{text}");
@@ -2606,7 +2598,7 @@ fn empty_overlap_screen_shows_the_way_back() {
     let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
     app.open_overlaps();
     let text = render(&app, 90, 20);
-    assert!(text.contains("No overlaps detected"), "{text}");
+    assert!(text.contains("Nothing is installed twice"), "{text}");
     assert!(text.contains("esc back"), "{text}");
 }
 
@@ -2996,14 +2988,14 @@ fn the_wheel_finds_its_pane_and_the_attention_pane_scrolls_to_its_end() {
         limit > 0 && text.contains(&format!("v {limit} more")),
         "{text}"
     );
-    assert!(!text.contains("reclaimable"), "{text}");
+    assert!(!text.contains("pacman cache"), "{text}");
     app.wheel(Some(DashPane::Attention), 1);
     app.wheel(Some(DashPane::Attention), 1);
     assert_eq!(app.dash_focus(), DashPane::Sources, "focus stays");
     app.attention_scroll = app.attention_scroll.min(limit);
     let text = render(&app, area.width, area.height);
     assert!(
-        text.contains("reclaimable") && !text.contains(" more"),
+        text.contains("pacman cache") && !text.contains(" more"),
         "{text}"
     );
 }
@@ -3080,7 +3072,7 @@ fn cleanup_screen_shows_orphans_cache_and_suggestions() {
     let mut app = App::new(s, Theme::none(), AppOptions::test());
     app.open_cleanup();
     let text = render(&app, 100, 24);
-    assert!(text.contains("cleanup (1 orphans)"), "title:\n{text}");
+    assert!(text.contains("1 orphan candidate"), "title:\n{text}");
     assert!(text.contains("leafdep"), "{text}");
     assert!(text.contains("1.91 MiB"), "orphan size missing:\n{text}");
     assert!(text.contains("pacman cache"), "{text}");
@@ -3093,10 +3085,7 @@ fn cleanup_screen_shows_orphans_cache_and_suggestions() {
         !text.contains("sudo pacman -Rns"),
         "bulk removal suggestion:\n{text}"
     );
-    assert!(
-        text.contains("review each orphan"),
-        "review hint missing:\n{text}"
-    );
+    assert!(text.contains("enter why"), "{text}");
     let small = render(&app, 80, 24);
     assert!(
         !small.contains("p pacman cache"),
@@ -3153,12 +3142,12 @@ fn checklist_orders_urgent_findings_before_housekeeping() {
         "Reboot required",
         "demo.service",
         "/etc/demo",
-        "orphan candidates",
+        "orphan candidate",
         "reclaimable",
     ] {
         let text = render(&app, 80, 24);
         assert!(
-            text.lines().nth(1).unwrap().contains(word),
+            text.lines().next().unwrap().contains(word),
             "{word}: {text}"
         );
         app.next_finding();
@@ -3183,7 +3172,8 @@ fn cleanup_does_not_claim_absent_checks_are_clean() {
     ] {
         assert!(
             text.lines()
-                .any(|line| line.contains(name) && line.contains("unknown")),
+                .any(|line| line.contains(name) && line.contains("unknown")
+                    || line.contains("config") && line.contains("partly read")),
             "{name}: {text}"
         );
     }
@@ -3572,7 +3562,7 @@ fn history_title_counts_runs_when_one_run_has_two_transactions() {
     app.set_history(log);
     app.open_history();
     let text = render(&app, 110, 24);
-    assert!(text.contains("history (1 run)"), "{text}");
+    assert!(text.contains("history   1 run"), "{text}");
     assert!(text.contains("^1 +1"), "{text}");
 }
 
@@ -3681,7 +3671,7 @@ fn dashboard_live_view_fits_small_screens_and_uses_ascii_without_color() {
                 text.contains("25%")
                     && text.contains("F4 terminal")
                     && text.contains("Step")
-                    && text.contains("pacman phases")
+                    && text.contains("Pacman phases")
                     && source_row(&text, "pacman").contains("running"),
                 "{text}"
             );
@@ -3994,7 +3984,7 @@ fn the_ai_prompt_shows_every_character_it_would_copy() {
     });
     assert_eq!(app.input_mode(), crate::tui::app::InputMode::Prompt);
     let area = Rect::new(0, 0, 80, 20);
-    let (rows, limit) = prompt_rows(&text, area);
+    let (rows, limit) = prompt_rows(&text, page_areas(area, &app.theme).0);
     assert_eq!(rows.concat(), text.replace('\n', ""));
     let shown = render(&app, 80, 20);
     assert!(
@@ -4074,7 +4064,7 @@ fn storage_at_eighty_columns_ranks_and_drills_down() {
     let detail = render(&a, 80, 16);
     assert!(detail.contains("Inclusive estimate: 47.68 MiB"));
     assert!(
-        text.contains("1 / 3") && detail.contains("2 / 3") && detail.contains("hide details"),
+        text.contains("1 of 3") && detail.contains("2 of 3") && detail.contains("hide details"),
         "{detail}"
     );
     a.back_storage();
@@ -4119,20 +4109,22 @@ fn command_overlaps_show_external_winner_without_migration() {
     let mut view = App::new(only, Theme::none(), AppOptions::test());
     let dash = render(&view, 80, 24);
     assert!(
-        dash.contains("1 command [o]") && !dash.contains("overlaps"),
+        dash.lines()
+            .any(|l| l.contains("1 command ") && l.contains(" o "))
+            && !dash.contains("overlaps"),
         "{dash}"
     );
     view.open_overlaps();
     let text = render(&view, 80, 24);
     assert!(
-        text.contains("RUNS FIRST") && text.contains("COPIES") && text.contains("external"),
+        text.contains("Runs first") && text.contains("Copies") && text.contains("external"),
         "{text}"
     );
     let mut many = s.clone();
     many.shadows = vec![s.shadows[0].clone(); 73];
     let dash = render(&App::new(many, Theme::none(), AppOptions::test()), 80, 24);
     assert_eq!(dash.matches("duplicates").count(), 1, "{dash}");
-    assert!(dash.contains("73 commands [o]"), "{dash}");
+    assert!(dash.contains("73 commands "), "{dash}");
     let mut a = App::new(s, Theme::none(), AppOptions::test());
     a.open_overlaps();
     for _ in 0..a.overlaps().len() {
@@ -4207,4 +4199,36 @@ fn storage_shows_flatpak_branch_and_scope() {
     a.toggle_why();
     let text = render(&a, 80, 16);
     assert!(text.contains("user org.test/x86_64/beta"), "{text}");
+}
+
+/// A popup steps in front of the screen it belongs to, never instead of it.
+#[test]
+fn popups_leave_the_screen_behind_them_in_sight() {
+    let mut app = pkg_app();
+    app.toggle_help();
+    let text = render(&app, 140, 40);
+    assert!(
+        text.contains("Keys") && text.contains("[Packages]"),
+        "{text}"
+    );
+}
+
+/// Every screen has the same head and foot, so nothing jumps between them.
+#[test]
+fn every_screen_shares_the_frame() {
+    let mut app = App::new(scan_with(Vec::new()), Theme::dark(), AppOptions::test());
+    let mut screens = vec![render(&app, 100, 34)];
+    app.open_cleanup();
+    screens.push(render(&app, 100, 34));
+    app.open_storage();
+    screens.push(render(&app, 100, 34));
+    app.open_history();
+    screens.push(render(&app, 100, 34));
+    app.open_overlaps();
+    screens.push(render(&app, 100, 34));
+    for text in screens {
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(rows[1].contains(WORDMARK[0]) && rows[2].contains(WORDMARK[1]));
+        assert!(rows[33].starts_with(' ') && rows[33].len() > 5, "{text}");
+    }
 }

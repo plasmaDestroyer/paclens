@@ -602,7 +602,7 @@ impl App {
     // --- screen navigation ---
 }
 
-/// The orphans, the build-only ones last, and what those were built for.
+/// The orphans, largest first but the build-only ones last, and what those were built for.
 fn orphans_of(
     graph: &DepGraph,
     scan: &ScanResult,
@@ -610,7 +610,17 @@ fn orphans_of(
 ) -> (Vec<String>, std::collections::BTreeMap<String, Vec<String>>) {
     let mut orphans = graph.orphans_ignoring(scan, ignore);
     let build_only = DepGraph::build_only(scan, &orphans);
-    orphans.sort_by_key(|name| build_only.contains_key(name));
+    let size = |name: &String| {
+        let alpm = [SourceId::pacman(), SourceId::aur()];
+        let mut packages = scan.packages.iter();
+        packages
+            .find(|p| &p.name == name && alpm.contains(&p.source_id))
+            .and_then(|p| p.size_bytes)
+    };
+    orphans.sort_by_cached_key(|name| {
+        let size = std::cmp::Reverse(size(name));
+        (build_only.contains_key(name), size)
+    });
     (orphans, build_only)
 }
 

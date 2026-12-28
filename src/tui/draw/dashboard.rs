@@ -1,6 +1,5 @@
 use super::*;
 
-/// Review gets the full terminal, even when the overview uses a narrower measure.
 pub(super) fn draw_dashboard(
     frame: &mut Frame,
     area: Rect,
@@ -8,9 +7,6 @@ pub(super) fn draw_dashboard(
 ) -> Option<crate::model::ActionPlan> {
     let theme = &app.theme;
     let plan = app.update_plan();
-    if app.scan_settled() && app.armed.as_ref() == Some(&plan) {
-        return draw_review(frame, area, app, &plan);
-    }
     if app.scan_settled() && app.dash_source().is_none() && !app.exec_hidden() {
         frame.render_widget(
             Line::styled(" No package sources to show.", theme.primary),
@@ -128,19 +124,16 @@ pub(super) fn draw_dashboard(
         }
         frame.render_widget(Paragraph::new(hints), footer);
     }
+    if app.scan_settled() && app.armed.as_ref() == Some(&plan) {
+        return draw_review(frame, area, app, &plan);
+    }
     None
 }
 
 /// Keep home, mouse hit testing and the live table on the same grid. The lower
 /// left pane takes the rows its text needs and Sources gets the rest.
 pub(super) fn dash_panes(area: Rect, app: &App, live: bool) -> [Rect; 4] {
-    let [_, body, footer] = Layout::vertical([
-        Constraint::Length(title_rows(area, &app.theme)),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    let footer = bottom_line(footer);
+    let (body, footer) = page_areas(area, &app.theme);
     if body.width < 78 || body.height < 14 {
         let mut panes = [Rect::default(), Rect::default(), Rect::default(), footer];
         panes[match app.dash_focus() {
@@ -202,49 +195,43 @@ pub(super) fn draw_review(
 ) -> Option<crate::model::ActionPlan> {
     let theme = &app.theme;
 
-    let block = panel(theme, " paclens ");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let (lines, complete) = command_lines(inner, app, plan);
-    let width = lines.iter().map(Line::width).max().unwrap_or(0).max(60);
-    let inner = if inner.width <= 76 && lines.len() + 6 >= usize::from(inner.height) {
-        inner
-    } else {
-        centered(
-            inner,
-            width.min(inner.width as usize) as u16,
-            (lines.len() + 4).min(inner.height as usize) as u16,
-        )
+    let room = Rect {
+        width: area.width.saturating_sub(4),
+        height: area.height.saturating_sub(2),
+        ..area
     };
-    let [heading, review, footer] = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Min(1),
-        Constraint::Length(1),
-    ])
-    .areas(inner);
+    let (mut lines, complete) = command_lines(room, app, plan);
     let key = app.review_key;
     let title = match key {
         "u" if !app.aur_holds.is_empty() => {
-            format!("Review update    aur {} held", app.aur_holds.len())
+            format!(" Review update · aur {} held ", app.aur_holds.len())
         }
-        "u" => "Review update".into(),
-        "x" => "Review migration    backup before copy".into(),
-        "R" if app.is_removal_armed() => "Remove source    verify the target first".into(),
-        "R" => "Review removal".into(),
-        "b" => "Review rebuild".into(),
-        _ => "Review cache cleanup".into(),
+        "u" => " Review update ".into(),
+        "x" => " Review migration · backup before copy ".into(),
+        "R" if app.is_removal_armed() => " Remove source · verify the target first ".into(),
+        "R" => " Review removal ".into(),
+        "b" => " Review rebuild ".into(),
+        _ => " Review cache cleanup ".into(),
     };
-    frame.render_widget(Line::styled(title, theme.badge()), heading);
-    frame.render_widget(Paragraph::new(lines), review);
-    let mut hints = vec![("esc", "cancel")];
-    if complete {
-        hints.insert(0, (key, "run"));
-    }
-    frame.render_widget(keys_line(theme, &hints), footer);
+    lines.push(Line::default());
+    lines.push(if complete {
+        keys_line(theme, &[(key, "run"), ("any other key", "cancels")])
+    } else {
+        keys_line(theme, &[("esc", "cancel")])
+    });
+    let width = lines
+        .iter()
+        .map(Line::width)
+        .max()
+        .unwrap_or(0)
+        .max(title.chars().count());
+    let height = lines.len() + 2;
+    let inner = popup(frame, area, theme, title, width as u16 + 4, height as u16);
+    frame.render_widget(Paragraph::new(lines), inner);
     complete.then(|| plan.clone())
 }
 
-/// Reserve five rows for review headings, breathing room and keys. Never let an
+/// Reserve rows for the heading, breathing room and keys. Never let an
 /// overflow, including wrapped shell commands, become a partial preview.
 pub(in crate::tui) fn command_lines(
     area: Rect,
@@ -281,13 +268,6 @@ pub(in crate::tui) fn command_lines(
         }
         lines.push(Line::from(vec![label, Span::styled(line, body)]));
     };
-    if !plan.is_empty() {
-        push(
-            "",
-            app.theme.focus,
-            &format!("{key} again runs these, any other key cancels"),
-        );
-    }
     if key == "u"
         && let Some(line) = app.scan().estimate_line(plan)
     {
@@ -433,6 +413,16 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             Span::styled(theme.glyphs.prose(value), style),
         ])
     };
+    // The key that opens a finding, at the right edge of its row.
+    let open = |found: &mut Vec<Line<'static>>, key: &'static str| {
+        if let Some(line) = found.last_mut()
+            && let Some(gap) = usize::from(width).checked_sub(line.width() + 1)
+            && gap > 0
+        {
+            line.push_span(Span::raw(" ".repeat(gap)));
+            line.push_span(Span::styled(key, theme.key));
+        }
+    };
     let mut found: Vec<Line<'static>> = Vec::new();
     // First among the findings: `u` will not run past it (#5).
     if let Some(label) = app.db_lock().label() {
@@ -464,9 +454,10 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
         let unit = if commands == 1 { "command" } else { "commands" };
         found.push(kv(
             "duplicates",
-            format!("{commands} {unit} [o]"),
+            format!("{commands} {unit}"),
             theme.primary,
         ));
+        open(&mut found, "o");
     }
     let blocked = crate::analyzer::outranked::arch_mismatch(app.scan());
     if !blocked.is_empty() {
@@ -494,10 +485,8 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             theme.dim,
         )),
         (services, _) => {
-            let mut line = kv("services", format!("{services} stale   "), theme.accent);
-            line.push_span(Span::styled("S", theme.key));
-            line.push_span(Span::styled(" restart", theme.dim));
-            found.push(line);
+            found.push(kv("services", format!("{services} stale"), theme.accent));
+            open(&mut found, "S");
         }
     }
     // `-Syu` skips these silently, every time (#78).
@@ -520,23 +509,29 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             format!("{pacfiles} to merge"),
             theme.accent,
         ));
+        open(&mut found, "c");
     }
     let orphans = app.orphan_count();
     if orphans > 0 {
         found.push(kv("orphans", orphans.to_string(), theme.primary));
+        open(&mut found, "c");
     }
-    if let Some(r) = app
-        .scan()
-        .cache_sizes
-        .pacman_cache_reclaimable_bytes
-        .filter(|r| *r > 0)
-    {
-        let value = crate::format::human_bytes(r);
-        found.push(kv("reclaimable", value, theme.primary));
+    let (runtimes, bytes) = app.unused_runtime_summary();
+    if runtimes > 0 {
+        let value = format!("{runtimes} unused, {}", human_bytes(bytes));
+        found.push(kv("runtimes", value, theme.primary));
+        open(&mut found, "c");
+    }
+    let sizes = &app.scan().cache_sizes;
+    if let Some(r) = sizes.pacman_cache_reclaimable_bytes.filter(|r| *r > 0) {
+        let value = format!("{} to free", human_bytes(r));
+        found.push(kv("pacman cache", value, theme.primary));
+        open(&mut found, "c");
     }
     let overlaps = app.overlaps().len();
     if overlaps > 0 {
         found.push(kv("overlaps", overlaps.to_string(), theme.primary));
+        open(&mut found, "o");
     }
     let mut lines = Vec::new();
     if app.exec_hidden() {
@@ -601,14 +596,20 @@ pub(super) fn version_spans(
         spans.push(Span::styled(old.to_owned(), t.dim));
         spans.push(Span::styled(arrow, t.dim));
     }
-    if new.is_empty() {
-        spans.push(Span::styled("?", t.dim));
-    } else {
-        let (same, changed) = new.split_at(same_version_start(old, new));
-        spans.push(Span::styled(same.to_owned(), t.primary));
-        spans.push(Span::styled(changed.to_owned(), t.accent));
-    }
+    spans.extend(changed_version(t, old, new));
     spans
+}
+
+/// The new version with the part that changed marked.
+pub(super) fn changed_version(t: &Theme, old: &str, new: &str) -> Vec<Span<'static>> {
+    if new.is_empty() {
+        return vec![Span::styled("?", t.dim)];
+    }
+    let (same, changed) = new.split_at(same_version_start(old, new));
+    vec![
+        Span::styled(same.to_owned(), t.primary),
+        Span::styled(changed.to_owned(), t.accent),
+    ]
 }
 
 /// Pending-updates pane: grouped per source, capped per group.

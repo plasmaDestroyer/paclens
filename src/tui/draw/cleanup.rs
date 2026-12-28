@@ -1,15 +1,21 @@
 use super::*;
 
 pub(super) fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
-    let area = centered(area, 144, area.height);
     let t = &app.theme;
-    let block = panel(t, " storage   /   exclusive packages and measured paths ");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [list, detail, footer] = Layout::vertical([
+    let facts = match app.storage.len() {
+        0 => Vec::new(),
+        n => vec![Span::styled(
+            format!("{} of {n}", app.storage_cursor + 1),
+            t.dim,
+        )],
+    };
+    let (body, footer) = page(frame, area, t, "storage", facts);
+    let block = panel(t, " Largest first ");
+    let inner = block.inner(body);
+    frame.render_widget(block, body);
+    let [list, detail] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(if app.storage_detail { 3 } else { 0 }),
-        Constraint::Length(1),
     ])
     .areas(inner);
     let max = app
@@ -84,7 +90,7 @@ pub(super) fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
             detail,
         );
     }
-    let mut keys = keys_line(
+    let keys = keys_line(
         t,
         &[
             ("j/k", "select"),
@@ -99,43 +105,25 @@ pub(super) fn draw_storage(frame: &mut Frame, area: Rect, app: &App) {
             ("esc", "back"),
         ],
     );
-    keys.spans.push(Span::styled(
-        format!("   {} / {}", app.storage_cursor + 1, app.storage.len()),
-        t.accent,
-    ));
     frame.render_widget(Paragraph::new(keys), footer);
 }
 
 pub(super) fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
-    let area = centered(area, 144, area.height);
     let theme = &app.theme;
     let orphans = app.cleanup_orphans();
-    let mut title = if orphans.is_empty() {
-        " paclens · cleanup ".to_string()
-    } else {
-        format!(" paclens · cleanup ({} orphans) ", orphans.len())
-    };
-    if let Some((outcome, _)) = app.last_run() {
-        title.push_str(&outcome);
-    }
-    let inner = screen_body(frame, area, theme, title);
-
     let findings = app.findings();
-    let inner = if let Some(item) = findings.get(app.finding) {
-        let [head, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(4)]).areas(inner);
-        frame.render_widget(
-            Paragraph::new(format!("{}/{}  {item}", app.finding + 1, findings.len()))
-                .style(theme.accent),
-            head,
-        );
-        body
-    } else {
-        inner
-    };
-    let chunks = Layout::vertical([Constraint::Min(4), Constraint::Length(1)]).split(inner);
-    let panes = Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
-        .split(chunks[0]);
+    let mut facts = Vec::new();
+    if let Some((outcome, failed)) = app.last_run() {
+        let style = if failed { theme.error } else { theme.success };
+        facts.push(Span::styled(outcome.to_string(), style));
+    }
+    if let Some(item) = findings.get(app.finding) {
+        let item = format!("{}/{} {item}", app.finding + 1, findings.len());
+        facts.push(Span::styled(item, theme.accent));
+    }
+    let (body, foot) = page(frame, area, theme, "cleanup", facts);
+    let panes =
+        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).split(body);
 
     render_orphan_pane(frame, panes[0], app);
     if app.is_cleanup_why_open() {
@@ -176,7 +164,7 @@ pub(super) fn draw_cleanup(frame: &mut Frame, area: Rect, app: &App) {
         Some(flash) => Line::styled(flash.to_string(), theme.accent),
         None => keys_line(theme, &hints),
     };
-    frame.render_widget(Paragraph::new(footer), bottom_line(chunks[1]));
+    frame.render_widget(Paragraph::new(footer), foot);
 }
 
 pub(super) fn inventory_checked(app: &App, id: crate::model::SourceId) -> bool {
@@ -193,7 +181,7 @@ pub(super) fn inventory_checked(app: &App, id: crate::model::SourceId) -> bool {
 /// opens the why pane before any suggestion is trusted.
 pub(super) fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let pane = focus_pane(theme, " orphans ", !app.is_cleanup_why_open());
+    let pane = focus_pane(theme, " Orphans ", !app.is_cleanup_why_open());
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
 
@@ -243,7 +231,8 @@ pub(super) fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
                 name.clone()
             };
             let mut label = vec![Span::styled(label, theme.primary)];
-            if app.built(name).is_some() {
+            // A cut word says less than none.
+            if app.built(name).is_some() && name.len() + 12 <= room {
                 label.push(Span::styled("  build-only", theme.dim));
             }
             Row::new(vec![
@@ -284,7 +273,7 @@ pub(super) fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
 /// Cache summary + the suggested commands, shown as copiable advisory text.
 pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let pane = subpane(theme, " cache ");
+    let pane = subpane(theme, " Findings ");
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
 
@@ -418,10 +407,11 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
             "config leftovers",
             vec![if app.pacfiles().is_empty() {
                 Span::styled(
-                    if app.scan().pacfiles_checked {
-                        "none"
-                    } else {
-                        "unknown"
+                    // Some directories in /etc are root's alone to read.
+                    match app.scan().pacfiles_checked {
+                        true => "none",
+                        false if app.scan_settled() => "none seen (partly read)",
+                        false => "unknown",
                     },
                     theme.dim,
                 )
@@ -452,7 +442,7 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
             }],
         ),
         Line::default(),
-        Line::from(Span::styled("suggested commands:", theme.dim)),
+        Line::from(Span::styled("Commands", theme.dim)),
     ]);
     // Only suggest what would actually do something.
     if sizes.pacman_cache_reclaimable_bytes != Some(0) {
@@ -539,12 +529,6 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
             )));
         }
     }
-    if !app.cleanup_orphans().is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  review each orphan - enter on the list",
-            theme.dim,
-        )));
-    }
     frame.render_widget(
         Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
         inner,
@@ -555,7 +539,7 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
 /// uses (Enter toggles between them).
 pub(super) fn render_cleanup_why_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
-    let pane = focus_pane(theme, " why ", true);
+    let pane = focus_pane(theme, " Why ", true);
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
     let Some(report) = app.cleanup_why_report() else {

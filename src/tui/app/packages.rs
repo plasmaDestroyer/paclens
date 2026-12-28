@@ -215,16 +215,13 @@ impl App {
         self.pane_bias
     }
 
-    /// Does this package (of the open source) have a pending update?
-    pub fn pkg_pending(&self, name: &str) -> bool {
-        match &self.pkg_source {
-            Some(src) => self
-                .scan
-                .updates
-                .iter()
-                .any(|u| &u.source_id == src && u.package_name == name),
-            None => false,
-        }
+    /// The version this package (of the open source) can be updated to.
+    pub fn pkg_update(&self, name: &str) -> Option<&str> {
+        let source = self.pkg_source.as_ref()?;
+        let mut updates = self.scan.updates.iter();
+        updates
+            .find(|u| &u.source_id == source && u.package_name == name)
+            .map(|u| u.available_version.as_str())
     }
 
     /// The install-reason group a package belongs to (`Reason` sort). Flatpak
@@ -310,8 +307,9 @@ impl App {
                 };
                 // Size answers "what is worth looking at", but a pending
                 // update is worth looking at whatever it weighs.
-                let (mut pending, mut rest): (Vec<_>, Vec<_>) =
-                    pkgs.into_iter().partition(|p| self.pkg_pending(&p.name));
+                let (mut pending, mut rest): (Vec<_>, Vec<_>) = pkgs
+                    .into_iter()
+                    .partition(|p| self.pkg_update(&p.name).is_some());
                 pending.sort_by(by_size);
                 rest.sort_by(by_size);
                 if pending.is_empty() {
@@ -321,8 +319,9 @@ impl App {
                 }
             }
             PkgSort::UpdatesFirst => {
-                let (pending, rest): (Vec<_>, Vec<_>) =
-                    pkgs.into_iter().partition(|p| self.pkg_pending(&p.name));
+                let (pending, rest): (Vec<_>, Vec<_>) = pkgs
+                    .into_iter()
+                    .partition(|p| self.pkg_update(&p.name).is_some());
                 if pending.is_empty() {
                     // Nothing pending: headers would be noise.
                     vec![("", rest)]
@@ -464,9 +463,19 @@ impl App {
 
     pub fn toggle_hold(&mut self) {
         let Some(name) = self.hold_candidate().map(str::to_owned) else {
-            return;
+            let aur = self.pkg_source == Some(SourceId::aur());
+            return self.set_flash(match self.scan.aur_helper.helper() {
+                _ if !aur => "only AUR packages can be held",
+                Some(crate::providers::aur::AurHelper::Paru) => {
+                    "no hold: a repo has this name, or that is not checked yet"
+                }
+                _ => "holds need paru",
+            });
         };
         if !self.aur_holds.remove(&name) {
+            self.set_flash(format!(
+                "{name} held until you quit: it can break when its libraries change"
+            ));
             self.aur_holds.insert(name);
         }
     }

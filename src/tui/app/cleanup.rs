@@ -11,10 +11,10 @@ impl App {
             .map(|(p, (bytes, inclusive))| StorageRow {
                 label: match (&p.flatpak_ref, p.scope) {
                     (Some(r), Some(scope)) => format!(
-                        "{} {}  {}",
-                        p.installation.as_deref().unwrap_or(scope.label()),
+                        "flatpak  {}  {}, {}",
+                        p.name,
                         r.rsplit('/').next().unwrap_or("?"),
-                        p.name
+                        p.installation.as_deref().unwrap_or(scope.label()),
                     ),
                     _ => format!("{}  {}", p.source_id.as_str(), p.name),
                 },
@@ -102,10 +102,8 @@ impl App {
             ));
         }
         if !self.orphans.is_empty() {
-            items.push(format!(
-                "Review {} orphan candidates with Enter",
-                self.orphans.len()
-            ));
+            let n = crate::format::count(self.orphans.len(), "orphan candidate");
+            items.push(format!("Review {n}"));
         }
         if self.unused_runtime_summary().0 > 0 {
             items.push("Review unused Flatpak runtimes".into());

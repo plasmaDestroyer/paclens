@@ -1,109 +1,72 @@
 use super::*;
 
-/// Screen title, summary, two borders, column headings and footer, plus
-/// the hold/filter note and the stacked preview when present.
+/// What the title, two borders, the column headings, the footer, a filter and
+/// the stacked preview leave for packages.
 pub fn pkg_body_rows(app: &App, area: Rect) -> usize {
-    let notes = if app.pkg_source() == Some(&crate::model::SourceId::aur()) {
-        exclusion_note(app).map_or(0, |n| n.lines().count())
-            + usize::from(app.is_filter_active() || !app.pkg_filter().is_empty())
-    } else {
-        1
-    };
-    usize::from(area.height).saturating_sub(
-        6 + notes
-            + if area.width < SIDE_PANE_MIN_WIDTH {
-                7
-            } else {
-                0
-            },
-    )
+    let mut taken = title_rows(area, &app.theme) + 4 + u16::from(filter_shown(app));
+    if area.width < SIDE_PANE_MIN_WIDTH {
+        taken += STACKED_PANE;
+    }
+    usize::from(area.height.saturating_sub(taken))
 }
 
-pub(super) fn exclusion_note(app: &App) -> Option<String> {
-    use crate::model::SourceId;
-    let id = app.pkg_source()?;
-    if id == &SourceId::pacman() {
-        Some("No holds: IgnorePkg in /etc/pacman.conf risks a broken partial upgrade".into())
-    } else if id == &SourceId::aur() {
-        let name = app
-            .scan()
-            .aur_helper
-            .helper()
-            .map_or("no helper", |h| h.bin());
-        if name == "paru" {
-            let action = if app.hold_candidate().is_some() {
-                "Space: toggle session hold"
-            } else {
-                "No hold: repo match or unverified"
-            };
-            Some(format!(
-                "{action} | split package siblings unknown\nHeld packages can break as libraries change. paru may ask for dependencies."
-            ))
-        } else {
-            Some(format!(
-                "{name}: holds unavailable. paclens has not verified this helper."
-            ))
-        }
-    } else if id == &SourceId::flatpak() {
-        Some("No holds: masks persist and a scanned ref list can miss updates".into())
-    } else {
-        None
+/// Rows of the detail pane when it sits under the table.
+const STACKED_PANE: u16 = 7;
+
+fn filter_shown(app: &App) -> bool {
+    app.is_filter_active() || !app.pkg_filter().is_empty()
+}
+
+fn package_facts(app: &App) -> Vec<Span<'static>> {
+    let theme = &app.theme;
+    let (explicit, _, runtimes, bytes) = app.pkg_summary();
+    let total = crate::format::count(app.pkg_total(), "package");
+    let mut facts = vec![Span::styled(total, theme.primary)];
+    if !app.pkg_source_is_flatpak() {
+        facts.push(Span::styled(format!("{explicit} explicit"), theme.dim));
     }
+    if runtimes > 0 {
+        facts.push(Span::styled(
+            crate::format::count(runtimes, "runtime"),
+            theme.dim,
+        ));
+    }
+    if bytes > 0 {
+        facts.push(Span::styled(human_bytes(bytes), theme.dim));
+    }
+    let sort = format!("by {}", app.pkg_sort().label());
+    facts.push(Span::styled(sort, theme.dim));
+    let aur = app.pkg_source() == Some(&crate::model::SourceId::aur());
+    if aur && !app.aur_holds.is_empty() {
+        let held = format!("{} held", app.aur_holds.len());
+        facts.push(Span::styled(held, theme.accent));
+    }
+    facts
 }
 
 pub(super) fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
-    if let Some(top) = app.why_scroll {
-        let (body, limit) = expanded_why(app, area);
-        frame.render_widget(body.scroll((top.min(limit), 0)), area);
-        return;
-    }
     let theme = &app.theme;
     let source = app.pkg_source().map(|s| s.to_string()).unwrap_or_default();
-    let title = format!(" paclens · {source} · {} packages ", app.pkg_total());
-    let inner = screen_body(frame, area, theme, title);
-    let show_filter = app.is_filter_active() || !app.pkg_filter().is_empty();
-    let note = exclusion_note(app);
-    let aur = app.pkg_source() == Some(&crate::model::SourceId::aur());
-    let note_rows = if aur {
-        note.as_ref().map_or(0, |n| n.lines().count() as u16) + u16::from(show_filter)
-    } else {
-        1
-    };
-    let chunks = Layout::vertical([
-        Constraint::Length(1),         // source summary
-        Constraint::Min(3),            // table (+ optional why pane)
-        Constraint::Length(note_rows), // filter and package hold guidance
-        Constraint::Length(1),         // footer
+    let (body, footer) = page(frame, area, theme, &source, package_facts(app));
+    if let Some(top) = app.why_scroll {
+        let (text, limit) = expanded_why(app, area);
+        frame.render_widget(text.scroll((top.min(limit), 0)), body);
+        let keys = match app.flash() {
+            Some(flash) => Line::styled(theme.glyphs.prose(flash.to_owned()), theme.accent),
+            None => keys_line(
+                theme,
+                &[("j/k", "scroll"), ("R", "remove"), ("esc", "back")],
+            ),
+        };
+        frame.render_widget(Paragraph::new(keys), footer);
+        return;
+    }
+    let show_filter = filter_shown(app);
+    let [main, filter] = Layout::vertical([
+        Constraint::Min(3),
+        Constraint::Length(u16::from(show_filter)),
     ])
-    .split(inner);
-
-    let (explicit, deps, runtimes, bytes) = app.pkg_summary();
-    let mut summary = vec![
-        Span::styled(explicit.to_string(), theme.accent),
-        Span::styled(" explicit ", theme.primary),
-        Span::styled(format!("{b} ", b = theme.glyphs.bullet), theme.dim),
-        Span::styled(deps.to_string(), theme.accent),
-        Span::styled(" dependencies ", theme.primary),
-    ];
-    if runtimes > 0 {
-        summary.extend([
-            Span::styled(format!("{b} ", b = theme.glyphs.bullet), theme.dim),
-            Span::styled(runtimes.to_string(), theme.accent),
-            Span::styled(" runtimes ", theme.primary),
-        ]);
-    }
-    if bytes > 0 {
-        summary.extend([
-            Span::styled(format!("{b} ", b = theme.glyphs.bullet), theme.dim),
-            Span::styled(crate::format::human_bytes(bytes), theme.primary),
-            Span::styled(" total", theme.dim),
-        ]);
-    }
-    summary.extend([
-        Span::styled(format!(" {b} ", b = theme.glyphs.bullet), theme.dim),
-        Span::styled(format!("sort: {}", app.pkg_sort().label()), theme.dim),
-    ]);
-    frame.render_widget(Paragraph::new(Line::from(summary)), chunks[0]);
+    .areas(body);
 
     // The pane is permanent: it carries the description in full, which no
     // column ever could. A landscape terminal puts it beside the table; too
@@ -115,42 +78,29 @@ pub(super) fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
         Some(PkgRow::Pkg(p)) => Some(*p),
         _ => None,
     };
-    if chunks[1].width >= SIDE_PANE_MIN_WIDTH {
+    if main.width >= SIDE_PANE_MIN_WIDTH {
         let geo = pkg_geometry(
             app,
             &rows,
-            chunks[1].width.saturating_sub(4),
+            main.width.saturating_sub(4),
             true,
             app.pane_bias(),
         );
         let panes = Layout::horizontal([Constraint::Length(geo.table_w + 2), Constraint::Min(20)])
-            .split(chunks[1]);
+            .split(main);
         render_package_table(frame, panes[0], app, &geo, &rows, cursor);
         render_why_pane(frame, panes[1], app, selected);
     } else {
-        let stack = Layout::vertical([Constraint::Min(3), Constraint::Length(7)]).split(chunks[1]);
+        let stack =
+            Layout::vertical([Constraint::Min(3), Constraint::Length(STACKED_PANE)]).split(main);
         let geo = pkg_geometry(app, &rows, stack[0].width.saturating_sub(2), false, 0);
         render_package_table(frame, stack[0], app, &geo, &rows, cursor);
         render_why_pane(frame, stack[1], app, selected);
     }
 
     if show_filter {
-        render_filter_line(
-            frame,
-            chunks[2],
-            app,
-            rows.iter().filter(|r| matches!(r, PkgRow::Pkg(_))).count(),
-        );
-    }
-    if let Some(note) = note
-        && (aur || !show_filter)
-    {
-        let mut slot = chunks[2];
-        if show_filter {
-            slot.y += 1;
-            slot.height = slot.height.saturating_sub(1);
-        }
-        frame.render_widget(Paragraph::new(note).style(theme.accent), slot);
+        let shown = rows.iter().filter(|r| matches!(r, PkgRow::Pkg(_)));
+        render_filter_line(frame, filter, app, shown.count());
     }
 
     let g = theme.glyphs;
@@ -169,7 +119,7 @@ pub(super) fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
         // The keys come back with the next press, which clears the flash.
         Line::styled(flash.to_string(), theme.accent)
     } else {
-        let hints = [
+        let mut hints = vec![
             (updown.as_str(), "move"),
             ("enter", "why"),
             ("/", "filter"),
@@ -178,15 +128,18 @@ pub(super) fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
             ("esc", "back"),
             ("q", "quit"),
         ];
-        let rows = wrap_hints(&hints, usize::from(chunks[3].width.saturating_sub(1)));
+        if app.hold_candidate().is_some() {
+            hints.insert(2, ("space", "hold"));
+        }
+        let rows = wrap_hints(&hints, usize::from(footer.width));
         keys_line(theme, rows.first().map(Vec::as_slice).unwrap_or_default())
     };
-    frame.render_widget(Paragraph::new(line), bottom_line(chunks[3]));
+    frame.render_widget(Paragraph::new(line), footer);
 }
 
-/// VERSION + TYPE + SIZE (+ KIND) plus the spacing between every column.
-pub(super) fn fixed_columns_width(kind_col: bool) -> u16 {
-    12 + 10 + 11 + if kind_col { 7 + 2 } else { 0 } + 2 * 4
+/// Version + type + size (+ kind) plus the spacing between every column.
+pub(super) fn fixed_columns_width(version_w: u16, kind_col: bool) -> u16 {
+    version_w + 10 + 11 + if kind_col { 7 + 2 } else { 0 } + 2 * 4
 }
 
 /// NAME takes what its longest entry needs, up to `cap`. Group headers
@@ -204,6 +157,39 @@ pub(super) fn name_column_width(rows: &[PkgRow<'_>], cap: u16) -> u16 {
     longest.min(cap).max(12)
 }
 
+/// `old → new` for a pending update when the column has room, else the new one.
+fn version_cell(theme: &Theme, old: &str, new: Option<&str>, width: u16) -> Line<'static> {
+    let Some(new) = new else {
+        return Line::styled(old.to_owned(), theme.dim);
+    };
+    let both = old.chars().count() + new.chars().count() + 3 <= usize::from(width);
+    let mut line = Line::default();
+    if both {
+        line.push_span(Span::styled(old.to_owned(), theme.dim));
+    }
+    let arrow = format!("{}{} ", if both { " " } else { "" }, theme.glyphs.arrow);
+    line.push_span(Span::styled(arrow, theme.dim));
+    line.spans.extend(changed_version(theme, old, new));
+    line
+}
+
+/// The version column takes what its longest entry needs, where there is room.
+fn version_column_width(app: &App, rows: &[PkgRow<'_>], available: u16) -> u16 {
+    if available < 100 {
+        return 12;
+    }
+    let longest = rows.iter().filter_map(|row| match row {
+        PkgRow::Header(..) => None,
+        PkgRow::Pkg(p) => Some(
+            p.version.chars().count()
+                + app
+                    .pkg_update(&p.name)
+                    .map_or(0, |new| new.chars().count() + 3),
+        ),
+    });
+    longest.max().unwrap_or(0).clamp(12, 30) as u16
+}
+
 /// How the package screen divides a width. Computed once and handed to both
 /// the split and the table, because two sides deciding it separately is what
 /// leaves a dead strip between them.
@@ -213,6 +199,7 @@ pub(super) struct PkgGeometry {
     pub(super) name_w: u16,
     /// The pane takes whatever is left of the area.
     pub(super) table_w: u16,
+    pub(super) version_w: u16,
     /// VERSION and SIZE do not fit; the table shows name and reason only.
     pub(super) narrow: bool,
 }
@@ -228,13 +215,16 @@ pub(super) fn pkg_geometry(
     bias: i16,
 ) -> PkgGeometry {
     let kind_col = app.pkg_source_is_flatpak();
-    let fixed = fixed_columns_width(kind_col) + app.theme.glyphs.pointer.chars().count() as u16;
+    let version_w = version_column_width(app, rows, available);
+    let fixed =
+        fixed_columns_width(version_w, kind_col) + app.theme.glyphs.pointer.chars().count() as u16;
     let narrow = fixed + 12 > if pane { available / 3 * 2 } else { available };
     if narrow {
         let table_w = if pane { available / 2 } else { available };
         return PkgGeometry {
             name_w: table_w.saturating_sub(12).max(12),
             table_w,
+            version_w: 12,
             narrow,
         };
     }
@@ -253,6 +243,7 @@ pub(super) fn pkg_geometry(
     PkgGeometry {
         name_w: table_w.saturating_sub(fixed).max(12),
         table_w,
+        version_w,
         narrow,
     }
 }
@@ -271,7 +262,7 @@ pub(super) fn render_package_table(
 ) {
     let theme = &app.theme;
     let block =
-        focus_pane(theme, " packages ", app.preview_scroll.is_none()).padding(Padding::ZERO);
+        focus_pane(theme, " Packages ", app.preview_scroll.is_none()).padding(Padding::ZERO);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let area = inner;
@@ -301,7 +292,7 @@ pub(super) fn render_package_table(
     } else {
         let mut cells = vec![Cell::from("Name"), Cell::from("Version")];
         if kind_col {
-            cells.push(Cell::from("KIND"));
+            cells.push(Cell::from("Kind"));
         }
         cells.extend([
             Cell::from(if kind_col { "Where" } else { "Type" }),
@@ -315,13 +306,8 @@ pub(super) fn render_package_table(
     // fact about the package either way. Under a filter the accent would
     // compete with the match highlighting.
     let accent_pending = app.pkg_filter().is_empty();
-    let largest = rows.iter().filter_map(|row| match row {
-        PkgRow::Pkg(p) => p.size_bytes,
-        PkgRow::Header(..) => None,
-    });
-    let largest = largest.max().unwrap_or(0);
-    // Width and size scale describe the full list. Only format cells for
-    // the viewport, including any group headers that scroll into it.
+    // The widths describe the full list. Only format cells for the viewport,
+    // including any group headers that scroll into it.
     let height = usize::from(area.height.saturating_sub(1));
     let offset = app
         .pkg_offset()
@@ -347,7 +333,7 @@ pub(super) fn render_package_table(
                 && app.aur_holds.contains(&p.name)
             {
                 Span::styled(format!("[held] {}", p.name), theme.accent)
-            } else if accent_pending && app.pkg_pending(&p.name) {
+            } else if accent_pending && app.pkg_update(&p.name).is_some() {
                 Span::styled(p.name.clone(), theme.accent)
             } else {
                 Span::styled(p.name.clone(), theme.primary)
@@ -370,35 +356,17 @@ pub(super) fn render_package_table(
                     Span::styled(theme.glyphs.dash, theme.dim)
                 }
             };
+            let version = version_cell(theme, &p.version, app.pkg_update(&p.name), geo.version_w);
             if narrow {
                 // Version over reason: at this width the question is what you
                 // have, not how it got here (#57).
-                return Row::new(vec![
-                    Cell::from(name),
-                    Cell::from(Span::styled(p.version.clone(), theme.dim)),
-                ]);
+                return Row::new(vec![Cell::from(name), Cell::from(version)]);
             }
             let size = match p.size_bytes {
                 Some(b) => Span::styled(crate::format::human_bytes(b), theme.primary),
                 None => Span::styled(theme.glyphs.dash, theme.dim),
             };
-            // Draw only in unused NAME padding. A long name always wins.
-            let mut name = Line::from(name);
-            if theme.colored()
-                && let Some(bytes) = p.size_bytes
-                && largest > 0
-                && name.width() + 8 <= usize::from(name_w)
-            {
-                name.push_span(Span::raw(
-                    " ".repeat(usize::from(name_w) - name.width() - 6),
-                ));
-                name.spans
-                    .extend(ratio_bar(theme.primary, theme.border, bytes, largest, 6));
-            }
-            let mut cells = vec![
-                Cell::from(name),
-                Cell::from(Span::styled(p.version.clone(), theme.dim)),
-            ];
+            let mut cells = vec![Cell::from(name), Cell::from(version)];
             if kind_col {
                 let kind = if p.runtime {
                     Span::styled("runtime", theme.dim)
@@ -418,7 +386,10 @@ pub(super) fn render_package_table(
     let widths: Vec<Constraint> = if narrow {
         vec![Constraint::Min(20), Constraint::Length(12)]
     } else {
-        let mut w = vec![Constraint::Length(name_w), Constraint::Length(12)];
+        let mut w = vec![
+            Constraint::Length(name_w),
+            Constraint::Length(geo.version_w),
+        ];
         if kind_col {
             w.push(Constraint::Length(7));
         }
@@ -444,21 +415,12 @@ pub(super) fn render_package_table(
         };
         // Only the pending group carries the update colour.
         let style = if *label == "pending updates" {
-            theme.accent.add_modifier(Modifier::BOLD | Modifier::DIM)
+            theme.accent.add_modifier(Modifier::BOLD)
         } else {
             theme.header
         };
-        let titled = label
-            .split(' ')
-            .map(|word| {
-                let mut c = word.chars();
-                match c.next() {
-                    Some(first) => format!("{}{}", first.to_uppercase(), c.as_str()),
-                    None => String::new(),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
+        let mut titled = label.to_string();
+        titled[..1].make_ascii_uppercase();
         let body = format!("{titled} ({count})");
         let line = Line::styled(format!("  {body}"), style);
         frame.render_widget(
@@ -517,7 +479,7 @@ pub(super) fn render_why_pane(
     selected: Option<&crate::model::Package>,
 ) {
     let theme = &app.theme;
-    let block = focus_pane(theme, " why ", app.preview_scroll.is_some());
+    let block = focus_pane(theme, " Why ", app.preview_scroll.is_some());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -525,6 +487,24 @@ pub(super) fn render_why_pane(
         frame.render_widget(Paragraph::new("no selection").style(theme.dim), inner);
         return;
     };
+    let lines = package_lines(app, p, inner.width);
+    render_report(
+        frame,
+        area,
+        inner,
+        theme,
+        lines,
+        app.preview_scroll.unwrap_or_default(),
+    );
+}
+
+/// Everything about one package: what it is, then why it is here.
+pub(super) fn package_lines(
+    app: &App,
+    p: &crate::model::Package,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let theme = &app.theme;
     // The description leads: it is the one thing the table can no longer show.
     let mut lines = Vec::new();
     let report = app.why_for(p);
@@ -537,8 +517,12 @@ pub(super) fn render_why_pane(
     {
         lines.push(Line::styled(
             format!(
-                "{} older in cache at scan time - enter for details",
-                d.downgrades.len()
+                "{} older in cache at scan time{}",
+                d.downgrades.len(),
+                match app.why_scroll {
+                    None => " - enter for details",
+                    Some(_) => "",
+                }
             ),
             theme.accent,
         ));
@@ -567,14 +551,7 @@ pub(super) fn render_why_pane(
         theme,
         false,
         why_history(app, &report),
-        inner.width,
+        width,
     ));
-    render_report(
-        frame,
-        area,
-        inner,
-        theme,
-        lines,
-        app.preview_scroll.unwrap_or_default(),
-    );
+    lines
 }

@@ -120,9 +120,11 @@ pub fn annotate(
         ""
     };
     if archives.is_empty() {
-        d.caveats.push(format!(
-            "Default cache dir only. No older matching archives at scan time.{fallback}"
-        ));
+        // Nothing found is nothing to say, unless something could be missed.
+        if !fallback.is_empty() {
+            let note = format!("No older matching archives at scan time.{fallback}");
+            d.caveats.push(note);
+        }
         return;
     }
     archives.sort_by(|a, b| version::compare(b.0, a.0));

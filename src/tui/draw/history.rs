@@ -5,21 +5,14 @@ use super::*;
 /// what the right pane shows, and ←/→ (or Enter) hands j/k to the other pane
 /// so a 300-package upgrade can be scrolled.
 pub(super) fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
-    let area = centered(area, 144, area.height);
     let theme = &app.theme;
     let transactions = app.history_transactions();
-    let title = if transactions.is_empty() {
-        " paclens · history ".to_string()
-    } else {
-        let count = app.history_runs().len();
-        format!(
-            " paclens · history ({count} run{}) ",
-            if count == 1 { "" } else { "s" }
-        )
-    };
-    let inner = screen_body(frame, area, theme, title);
-
-    let chunks = Layout::vertical([Constraint::Min(4), Constraint::Length(1)]).split(inner);
+    let mut facts = vec![Span::styled("pacman only", theme.dim)];
+    if !transactions.is_empty() {
+        let runs = crate::format::count(app.history_runs().len(), "run");
+        facts.insert(0, Span::styled(runs, theme.primary));
+    }
+    let (body, footer) = page(frame, area, theme, "history", facts);
 
     if transactions.is_empty() {
         // Either the log is unreadable or the tail held nothing — both mean
@@ -28,11 +21,11 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
             Paragraph::new("nothing in the pacman log tail to show")
                 .style(theme.dim)
                 .alignment(Alignment::Center),
-            centered(chunks[0], chunks[0].width, 1),
+            centered(body, body.width, 1),
         );
     } else {
         let panes = Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
-            .split(chunks[0]);
+            .split(body);
         render_transaction_pane(frame, panes[0], app);
         render_transaction_detail(frame, panes[1], app);
     }
@@ -40,7 +33,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
     let g = theme.glyphs;
     let updown = format!("{}{}", g.up, g.down);
     let leftright = format!("{}{}", g.left, g.right);
-    let mut footer = keys_line(
+    let keys = keys_line(
         theme,
         &[
             (&updown, "move"),
@@ -49,8 +42,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
             ("q", "quit"),
         ],
     );
-    footer.spans.push(Span::styled("   pacman only", theme.dim));
-    frame.render_widget(Paragraph::new(footer), bottom_line(chunks[1]));
+    frame.render_widget(Paragraph::new(keys), footer);
 }
 
 /// The transaction list, newest first. A `Table` carries the cursor so the
@@ -58,7 +50,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
 pub(super) fn render_transaction_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let focused = app.history_focus() == crate::tui::app::HistoryPane::Transactions;
-    let pane = focus_pane(theme, " runs ", focused);
+    let pane = focus_pane(theme, " Runs ", focused);
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
 
@@ -111,7 +103,7 @@ pub(super) fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App
     let focused = app.history_focus() == crate::tui::app::HistoryPane::Packages;
     let title = match history::run_started(run) {
         Some(at) => format!(" {} ", at.format("%Y-%m-%d %H:%M")),
-        None => " run ".to_string(),
+        None => " Run ".to_string(),
     };
     let pane = focus_pane(theme, title, focused);
     let inner = pane.inner(area);
@@ -134,7 +126,10 @@ pub(super) fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App
     for (kind, events) in history::grouped(&events) {
         let heading = format!("{} ({})", kind.label(), events.len());
         let mut group = vec![Span::styled(heading, theme.header)];
-        if theme.colored() && inner.width as usize >= group[0].width() + 12 {
+        if events.len() < event_count
+            && theme.colored()
+            && inner.width as usize >= group[0].width() + 12
+        {
             group.push(Span::raw("  "));
             group.extend(ratio_bar(
                 theme.primary,

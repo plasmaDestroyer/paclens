@@ -62,7 +62,7 @@ impl UpgradeEstimate {
     pub fn summary(&self) -> String {
         use crate::format::human_bytes;
         let mut line = format!(
-            "pacman download <= {} net {}{}",
+            "pacman: up to {} to download, {}{} on disk",
             human_bytes(self.download_upper_bytes),
             if self.net_bytes < 0 { "-" } else { "+" },
             human_bytes(self.net_bytes.unsigned_abs())
@@ -236,7 +236,7 @@ impl ScanResult {
     }
 
     pub fn estimate_line(&self, plan: &super::ActionPlan) -> Option<String> {
-        let mut unknown = Vec::new();
+        let mut others = false;
         let mut known = None;
         for step in &plan.steps {
             if step.kind != super::ActionKind::Update {
@@ -246,22 +246,14 @@ impl ScanResult {
                 && let Some(e) = &self.pacman_estimate
             {
                 known = Some(e.summary());
-            } else if !unknown.contains(&step.source_id.as_str()) {
-                unknown.push(step.source_id.as_str());
+            } else {
+                others = true;
             }
         }
-        if known.is_none() {
-            return (!unknown.is_empty()).then(|| format!("Size unknown: {}", unknown.join(",")));
-        }
-        let mut line = format!(
-            "Est. {}: {}",
-            crate::format::relative_time(self.scanned_at),
-            known.as_deref().unwrap_or_default()
-        );
-        if !unknown.is_empty() {
-            line.push_str(" + ");
-            line.push_str(&unknown.join(","));
-            line.push_str(" unknown");
+        // Only pacman says beforehand. No line at all beats "unknown".
+        let mut line: String = known?;
+        if others {
+            line.push_str("; others unknown");
         }
         Some(line)
     }

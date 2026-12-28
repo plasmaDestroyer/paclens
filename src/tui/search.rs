@@ -1103,7 +1103,7 @@ mod tests {
         app.armed = Some(made.plan.clone());
         let (text, shown) = render(&app, 100, 30);
         assert!(text.contains("pacman -S"), "{text}");
-        assert!(text.contains("i again runs these"), "{text}");
+        assert!(text.contains("i run"), "{text}");
         assert_eq!(shown, Some(made.plan));
         let (text, shown) = render(&app, 40, 6);
         assert_eq!(shown, None, "{text}");

@@ -1,28 +1,12 @@
 use super::*;
 
+/// The selected package on the whole screen, and how far it scrolls.
 pub(in crate::tui) fn expanded_why(app: &App, area: Rect) -> (Paragraph<'static>, u16) {
-    let mut block = panel(&app.theme, " why ").padding(Padding::ZERO);
-    if let Some(flash) = app.flash() {
-        block = block.title_bottom(Span::styled(format!(" {flash} "), app.theme.accent));
-    } else {
-        block = block.title_bottom(Span::styled(
-            " j/k scroll   R remove   esc back ",
-            app.theme.key,
-        ));
-    }
-    let inner = block.inner(area);
-    let lines = app
-        .why_report()
-        .map(|report| {
-            why_pane_lines(
-                &report,
-                &app.theme,
-                true,
-                why_history(app, &report),
-                inner.width,
-            )
-        })
-        .unwrap_or_default();
+    let (body, _) = page_areas(area, &app.theme);
+    let block = panel(&app.theme, " Why ");
+    let inner = block.inner(body);
+    let lines = app.selected_package();
+    let lines = lines.map_or_else(Vec::new, |p| package_lines(app, p, inner.width));
     let rows = wrap_lines(lines, inner.width);
     let limit = rows
         .len()
@@ -124,15 +108,13 @@ pub(super) fn why_pane_lines(
                 // "needed by" doubles as the breakage list — removing this
                 // package breaks exactly what requires it.
                 lines.push(kv("needed by", names(&p.required_by), theme.primary));
-                lines.push(kv(
-                    if p.source_id == crate::model::SourceId::flatpak() {
-                        "unused"
-                    } else {
-                        "orphans"
-                    },
-                    names(&p.would_remove),
-                    theme.primary,
-                ));
+                if !p.would_remove.is_empty() {
+                    let label = match p.source_id == crate::model::SourceId::flatpak() {
+                        true => "unused",
+                        false => "orphans",
+                    };
+                    lines.push(kv(label, names(&p.would_remove), theme.primary));
+                }
                 if !p.tree.is_empty() {
                     lines.push(Line::default());
                     lines.push(Line::from(Span::styled("chain".to_string(), theme.dim)));
@@ -175,14 +157,8 @@ pub(super) fn why_pane_lines(
                 Verdict::Unclear => theme.error,
             };
             lines.push(Line::from(vec![
-                Span::styled(
-                    if p.downgrades.is_empty() {
-                        p.verdict.to_string()
-                    } else {
-                        format!("removal: {}", p.verdict)
-                    },
-                    verdict_style,
-                ),
+                Span::styled(format!("{:10}", "removal"), theme.dim),
+                Span::styled(p.verdict.to_string(), verdict_style),
                 Span::styled("  [", theme.dim),
                 confidence_span(p.confidence, theme),
                 Span::styled("]", theme.dim),

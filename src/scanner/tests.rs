@@ -313,7 +313,7 @@ const FP_LIST_KEY: &str =
 const FP_RUNTIME_KEY: &str = "flatpak list --runtime --columns=application,name,version,origin,installation,runtime,size,ref";
 const FP_UPDATES_KEY: &str =
     "flatpak remote-ls --updates --columns=application,version,download-size,installed-size";
-const DU_KEY: &str = "du -sb /var/cache/pacman/pkg/";
+const DU_KEY: &str = "du -sb --exclude=download-* /var/cache/pacman/pkg/";
 
 /// A runner with every command this pipeline issues stubbed to succeed.
 /// checkupdates is stubbed with the same sample as -Qu (same format), so

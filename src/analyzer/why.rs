@@ -733,9 +733,11 @@ mod tests {
         }
     }
     #[test]
-    fn cache_scope_is_visible_without_candidates() {
+    fn an_unread_cache_is_a_caveat_and_an_empty_one_is_not() {
         let mut s = scan();
+        s.repo_arch.accepted = vec!["x86_64".into()];
         for files in [None, Some(vec![])] {
+            let unread = files.is_none();
             s.cached_archives = files;
             let mut report = why(&s, &DepGraph::build(&s), "glibc", 20);
             crate::analyzer::cached::annotate(&mut report, &s, &[], None);
@@ -743,11 +745,11 @@ mod tests {
                 panic!()
             };
             assert!(d.downgrades.is_empty());
-            assert!(
-                d.caveats
-                    .iter()
-                    .any(|c| c.contains("Default cache dir only") && c.contains("at scan time"))
-            );
+            let said = d
+                .caveats
+                .iter()
+                .any(|c| c.contains("inventory unavailable"));
+            assert_eq!(said, unread, "{:?}", d.caveats);
         }
     }
 

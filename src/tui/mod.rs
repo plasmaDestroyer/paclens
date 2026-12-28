@@ -288,7 +288,7 @@ fn scroll_why(app: &mut App, area: Rect, delta: i16) {
 
 fn scroll_prompt(app: &mut App, area: Rect, delta: i16) {
     if let Some(view) = &mut app.prompt {
-        let (_, limit) = draw::prompt_rows(&view.text, area);
+        let (_, limit) = draw::prompt_rows(&view.text, draw::page_areas(area, &app.theme).0);
         view.top = view.top.min(limit).saturating_add_signed(delta).min(limit);
         view.copied = false;
     }

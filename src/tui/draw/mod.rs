@@ -127,17 +127,6 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
         draw_log(frame, area, app, view);
         return None;
     }
-    if let Some(view) = &app.restart {
-        draw_restart(frame, area, app, view);
-        return None;
-    }
-    if !matches!(app.screen(), Screen::Dashboard | Screen::Search)
-        && !app.is_help_open()
-        && !app.auto_open()
-        && let Some(plan) = app.armed.as_ref()
-    {
-        return draw_review(frame, area, app, plan);
-    }
     let mut displayed = None;
     match app.screen() {
         Screen::Dashboard => displayed = draw_dashboard(frame, area, app),
@@ -152,6 +141,10 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
             }
         }
     }
+    if let Some(view) = &app.restart {
+        draw_restart(frame, area, app, view);
+        return None;
+    }
     if app.is_help_open() {
         draw_help(frame, area, app);
         return None;
@@ -163,6 +156,11 @@ fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model:
     if app.auto_open() {
         draw_auto_settings(frame, area, app);
         return None;
+    }
+    if !matches!(app.screen(), Screen::Dashboard | Screen::Search)
+        && let Some(plan) = app.armed.as_ref()
+    {
+        return draw_review(frame, area, app, plan);
     }
     displayed
 }

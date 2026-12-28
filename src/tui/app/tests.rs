@@ -1690,8 +1690,8 @@ fn updates_first_puts_pending_on_top_with_headers() {
         .collect();
     assert_eq!(names, vec!["a", "b", "c"]);
     assert_eq!(app.pkg_row_index(&app.pkg_rows()), 1); // cursor 0 = "a", under a header
-    assert!(app.pkg_pending("a"));
-    assert!(!app.pkg_pending("b"));
+    assert!(app.pkg_update("a").is_some());
+    assert!(!app.pkg_update("b").is_some());
 }
 
 #[test]

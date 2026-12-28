@@ -446,7 +446,7 @@ pub(super) fn render_phases(
     d: &crate::tui::dashboard::Dashboard,
 ) {
     use crate::update_view::model::{PhaseKind, PhaseState};
-    let pane = subpane(t, " pacman phases ");
+    let pane = subpane(t, " Pacman phases ");
     let inner = pane.inner(area);
     frame.render_widget(pane, area);
     if !d.lanes.iter().any(|l| l.pacman) {

@@ -150,16 +150,8 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
     let height = columns.iter().map(Vec::len).max().unwrap_or_default() as u16 + 2;
-    let rect = centered(
-        area,
-        (39 * columns.len() as u16 + 2).min(area.width),
-        height.min(area.height),
-    );
-    let block = panel(theme, " keys · esc closes ");
-    let inner = block.inner(rect);
-    frame.render_widget(ratatui::widgets::Clear, area);
-    frame.buffer_mut().set_style(area, app.theme.primary);
-    frame.render_widget(block, rect);
+    let width = 39 * columns.len() as u16 + 2;
+    let inner = popup(frame, area, theme, " Keys · esc closes ", width, height);
     let slots = Layout::horizontal(vec![Constraint::Fill(1); columns.len()]).split(inner);
     for (lines, slot) in columns.into_iter().zip(slots.iter()) {
         frame.render_widget(Paragraph::new(lines), *slot);
@@ -224,12 +216,7 @@ pub(super) fn draw_auto_settings(frame: &mut Frame, area: Rect, app: &App) {
         None => Line::default(),
     });
     lines.push(keys_line(theme, &[("w", "save"), ("esc", "close")]));
-    let block = panel(theme, " auto ");
-    let rect = centered(area, 54.min(area.width), 10.min(area.height));
-    let inner = block.inner(rect);
-    frame.render_widget(ratatui::widgets::Clear, area);
-    frame.buffer_mut().set_style(area, app.theme.primary);
-    frame.render_widget(block, rect);
+    let inner = popup(frame, area, theme, " Auto ", 54, 10);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -267,12 +254,7 @@ pub(super) fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
             keys_line(theme, &[("any key", "back")]),
         ];
     }
-    let rect = centered(area, 70.min(area.width), 18.min(area.height));
-    let block = panel(theme, " turn on full auto? ");
-    let inner = block.inner(rect);
-    frame.render_widget(ratatui::widgets::Clear, area);
-    frame.buffer_mut().set_style(area, app.theme.primary);
-    frame.render_widget(block, rect);
+    let inner = popup(frame, area, theme, " Turn on full auto? ", 70, 18);
     frame.render_widget(
         Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
         inner,
@@ -281,8 +263,8 @@ pub(super) fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
 
 /// The prompt as rows of the view, cut at the width, so that nothing `y`
 /// copies is off the screen; and the last row it can start at.
-pub(in crate::tui) fn prompt_rows(text: &str, area: Rect) -> (Vec<String>, u16) {
-    let width = usize::from(area.width.saturating_sub(4).max(1));
+pub(in crate::tui) fn prompt_rows(text: &str, body: Rect) -> (Vec<String>, u16) {
+    let width = usize::from(body.width.saturating_sub(4).max(1));
     let mut rows = Vec::new();
     for line in text.lines() {
         let mut row = String::new();
@@ -294,7 +276,7 @@ pub(in crate::tui) fn prompt_rows(text: &str, area: Rect) -> (Vec<String>, u16) 
         }
         rows.push(row);
     }
-    let shown = usize::from(area.height.saturating_sub(3).max(1));
+    let shown = usize::from(body.height.saturating_sub(2).max(1));
     let limit = u16::try_from(rows.len().saturating_sub(shown)).unwrap_or(u16::MAX);
     (rows, limit)
 }
@@ -348,19 +330,22 @@ pub(in crate::tui) fn restart_fits(area: Rect, app: &App) -> bool {
 
 pub(super) fn draw_restart(frame: &mut Frame, area: Rect, app: &App, view: &RestartView) {
     let theme = &app.theme;
-    let block = panel(theme, " restart services ");
-    let required = restart_commands(app, view, block.inner(area).width);
+    let required = restart_commands(app, view, area.width.saturating_sub(4));
     let width = required.iter().map(Line::width).max().unwrap_or(0) + 4;
     let height = required.len() + RESTART_CHROME + 3;
-    let area = centered(
+    let fits = restart_fits(area, app);
+    let height = (height + view.picked.len().saturating_sub(3)).min(usize::from(u16::MAX));
+    let width = width.clamp(72, usize::from(u16::MAX)) as u16;
+    let inner = popup(
+        frame,
         area,
-        width.clamp(96, u16::MAX as usize) as u16,
-        height.clamp(16, u16::MAX as usize) as u16,
+        theme,
+        " Restart services ",
+        width,
+        height as u16,
     );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
     let mut commands = required;
-    if !restart_fits(area, app) {
+    if !fits {
         commands = vec![Line::styled(
             "enter blocked: enlarge or pick fewer",
             theme.error,
@@ -445,11 +430,12 @@ pub(super) fn draw_prompt(
     view: &crate::tui::app::PromptView,
 ) {
     let theme = &app.theme;
-    let block = panel(theme, " prompt for an AI chat · nothing is sent ");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
-    let (rows, limit) = prompt_rows(&view.text, area);
+    let facts = vec![Span::styled("nothing is sent", theme.dim)];
+    let (outer, footer) = page(frame, area, theme, "prompt for an AI chat", facts);
+    let block = panel(theme, " Prompt ");
+    let body = block.inner(outer);
+    frame.render_widget(block, outer);
+    let (rows, limit) = prompt_rows(&view.text, outer);
     let top = view.top.min(limit);
     let lines: Vec<Line> = rows
         .into_iter()
@@ -483,11 +469,10 @@ pub(super) fn draw_prompt(
 /// The inline log viewer: the newest update log, scrollable like a pager.
 pub(super) fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::LogView) {
     let theme = &app.theme;
-    let block = panel(theme, " paclens · update log ");
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let chunks = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(inner);
+    let (outer, footer) = page(frame, area, theme, "update log", Vec::new());
+    let block = panel(theme, " Last run ");
+    let inner = block.inner(outer);
+    frame.render_widget(block, outer);
 
     let lines: Vec<Line> = view
         .lines
@@ -496,11 +481,11 @@ pub(super) fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::t
         .collect();
     let total = lines.len();
     let top = total
-        .saturating_sub(chunks[0].height as usize)
+        .saturating_sub(inner.height as usize)
         .saturating_sub(view.scroll);
     frame.render_widget(
         Paragraph::new(lines).scroll((top.min(u16::MAX as usize) as u16, 0)),
-        chunks[0],
+        inner,
     );
 
     let g = theme.glyphs;
@@ -514,14 +499,14 @@ pub(super) fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::t
         ],
     )
     .spans;
-    let below = total.saturating_sub(top + chunks[0].height as usize);
+    let below = total.saturating_sub(top + inner.height as usize);
     if below > 0 {
         spans.push(Span::styled(
             format!("   {} {below} more", g.down),
             theme.dim,
         ));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), chunks[1]);
+    frame.render_widget(Paragraph::new(Line::from(spans)), footer);
 }
 
 // ---------------------------------------------------------------------------

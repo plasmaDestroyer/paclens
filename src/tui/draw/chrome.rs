@@ -161,15 +161,16 @@ pub(in crate::tui) fn focus_pane(
     title: impl Into<String>,
     focused: bool,
 ) -> Block<'static> {
+    let title = theme.glyphs.prose(title.into());
     Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set)
         .border_style(if focused { theme.focus } else { theme.border })
         .title(Span::styled(
             if focused && !theme.colored() {
-                format!("[{}]", title.into().trim())
+                format!("[{}]", title.trim())
             } else {
-                title.into()
+                title
             },
             if focused {
                 theme.badge()
@@ -318,22 +319,77 @@ pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 // ---------------------------------------------------------------------------
-// Startup splash
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Shared
 // ---------------------------------------------------------------------------
 
 /// A single document or dialog owns the focus.
-pub(super) fn panel(theme: &Theme, title: &'static str) -> Block<'static> {
-    focus_pane(theme, theme.glyphs.prose(title.to_owned()), true)
+pub(super) fn panel(theme: &Theme, title: impl Into<String>) -> Block<'static> {
+    focus_pane(theme, title, true)
 }
 
-pub(super) fn screen_body(frame: &mut Frame, area: Rect, theme: &Theme, title: String) -> Rect {
-    let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    frame.render_widget(Span::styled(theme.glyphs.prose(title), theme.title), header);
-    body
+/// Every screen has the same three parts: title, body and key line. This is
+/// the body and the key line.
+pub(in crate::tui) fn page_areas(area: Rect, theme: &Theme) -> (Rect, Rect) {
+    let [_, body, footer] = Layout::vertical([
+        Constraint::Length(title_rows(area, theme)),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    (body, bottom_line(footer))
+}
+
+/// Draw the title of a screen: its name, then the facts about it.
+pub(in crate::tui) fn page(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    name: &str,
+    facts: Vec<Span<'static>>,
+) -> (Rect, Rect) {
+    let name = theme.glyphs.prose(name.to_owned());
+    let mut line = Line::from(Span::styled(name, theme.title));
+    if !facts.is_empty() {
+        line.push_span(Span::raw("   "));
+    }
+    for (i, fact) in facts.into_iter().enumerate() {
+        if i > 0 {
+            let dot = format!(" {} ", theme.glyphs.bullet);
+            line.push_span(Span::styled(dot, theme.dim));
+        }
+        line.push_span(fact);
+    }
+    draw_title(frame, area, theme, line);
+    page_areas(area, theme)
+}
+
+/// A box over the screen it belongs to, which steps back but stays. Returns
+/// the room inside.
+pub(super) fn popup(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    title: impl Into<String>,
+    width: u16,
+    height: u16,
+) -> Rect {
+    if theme.colored() {
+        let mut back = theme.primary.patch(theme.border);
+        back = back.remove_modifier(Modifier::all());
+        if theme.border.fg.is_none() {
+            // The terminal's own colours: all there is to dim is the text.
+            let plain = ratatui::style::Color::Reset;
+            back = back.fg(plain).bg(plain).add_modifier(Modifier::DIM);
+        }
+        frame.buffer_mut().set_style(area, back);
+    }
+    let rect = centered(area, width, height);
+    let block = panel(theme, title);
+    let inner = block.inner(rect);
+    frame.render_widget(ratatui::widgets::Clear, rect);
+    frame.buffer_mut().set_style(rect, theme.primary);
+    frame.render_widget(block, rect);
+    inner
 }
 
 pub(super) fn render_too_small(frame: &mut Frame, area: Rect, app: &App) {
