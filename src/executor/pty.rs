@@ -165,8 +165,14 @@ pub fn readable(fd: std::os::fd::RawFd, ms: i32) -> bool {
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: one live pollfd, as the count says.
-    unsafe { libc::poll(&mut poll, 1, ms) != 0 }
+    loop {
+        // SAFETY: one live pollfd, as the count says.
+        let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+        // A signal is not something to read.
+        if ready != -1 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return ready != 0;
+        }
+    }
 }
 
 /// Give up the controlling terminal, for a child about to run in the

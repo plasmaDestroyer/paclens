@@ -127,6 +127,10 @@ pub fn staleness(
     config: &Config,
     config_path: Option<&Path>,
 ) -> Option<&'static str> {
+    // First: numbers of another shape are never shown, whatever else is old.
+    if scan.schema_version != SCHEMA_VERSION {
+        return Some(OTHER_SCHEMA);
+    }
     // A reboot is what the scan may have asked for.
     if super::boot_time().is_some_and(|boot| boot > scan.scanned_at) {
         return Some("the machine was restarted");
@@ -456,5 +460,12 @@ mod tests {
             }
         });
         fs::remove_dir_all(c.path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn another_schema_is_said_before_any_other_reason() {
+        let scan = sample_scan(DateTime::<Utc>::UNIX_EPOCH, SCHEMA_VERSION - 1);
+        let why = staleness(&scan, Path::new("/none"), &Config::default(), None);
+        assert_eq!(why, Some(OTHER_SCHEMA), "older than the boot, too");
     }
 }

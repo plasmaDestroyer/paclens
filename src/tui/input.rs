@@ -490,6 +490,20 @@ pub fn map_live(key: KeyEvent, focus: super::dashboard::Focus, done: bool, hold:
 }
 
 /// Does this key go to the running tool, other than to stop it?
+/// The key that shows a plan first and runs it when pressed again.
+pub fn reviews(action: &Action) -> Option<&'static str> {
+    Some(match action {
+        Action::Execute => "u",
+        Action::Install => "i",
+        Action::RunMigration => "x",
+        Action::Remove | Action::RemoveSource => "R",
+        Action::Rebuild => "b",
+        Action::CleanPacman => "p",
+        Action::CleanAur => "a",
+        _ => return None,
+    })
+}
+
 pub fn answers(action: &Action) -> bool {
     match action {
         Action::PasswordKey(key) | Action::AnswerKey(key) | Action::ExecKey(key) => {
@@ -1045,5 +1059,23 @@ mod tests {
             encode_key(key(KeyCode::Char('1'), KeyModifiers::CONTROL)),
             None
         );
+    }
+
+    #[test]
+    fn a_review_belongs_to_the_key_that_opened_it() {
+        for (key, action) in [
+            ("u", map_dashboard_key(plain(KeyCode::Char('u')))),
+            ("x", map_overlaps_key(plain(KeyCode::Char('x')))),
+            ("R", map_overlaps_key(plain(KeyCode::Char('R')))),
+            ("R", map_why_key(plain(KeyCode::Char('R')))),
+            ("p", map_cleanup_key(plain(KeyCode::Char('p')))),
+            ("a", map_cleanup_key(plain(KeyCode::Char('a')))),
+            ("b", map_packages_key(plain(KeyCode::Char('b')))),
+        ] {
+            assert_eq!(reviews(&action), Some(key), "{action:?}");
+        }
+        for other in [Action::Back, Action::Quit, Action::Next, Action::Ignore] {
+            assert_eq!(reviews(&other), None);
+        }
     }
 }

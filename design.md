@@ -325,8 +325,8 @@ The executor:
    - `update` → either print dry-run or execute
 ```
 
-The TUI does not wait for steps 5–8. It opens on the last scan at once, says
-how old it is, and checks behind it. Old numbers never start anything: `u`
+The TUI does not wait for a scan. It reads the last one, draws it with its age,
+and checks behind it. Old numbers never start anything: `u`
 pressed early waits for the check. With no usable cache the dashboard fills in
 as sources report.
 
@@ -363,7 +363,7 @@ TOML. Contains the serialized `ScanResult` struct.
 
 #### Write behavior
 
-Atomic writes: write to `scan.toml.tmp`, then `rename()` to `scan.toml`. `rename` is atomic on Linux (same filesystem). Clean up stale `.tmp` files at startup.
+Atomic writes: write to a temporary file of its own (`scan.toml.<pid>.<n>.tmp`), then `rename()` to `scan.toml`, which is atomic on one filesystem.
 
 #### Schema versioning
 
@@ -3177,7 +3177,8 @@ YYYY-MM-DD | no --noconfirm for pacman
            | The TUI opens on the last scan, stale or not, and checks behind
            | it. Numbers older than the check are dimmed and dated, and no
            | plan is built from them: an early `u` is kept until the check is
-           | over. Another schema is still never shown.
+           | over, and nothing runs after one that failed. Another schema is
+           | still never shown.
            | Every screen has one frame: wordmark and facts, bordered panes,
            | a key line. Reviews and settings are popups over a dimmed page.
            | `draw`, `app` and the scanner are split by screen and by lane.
@@ -3187,8 +3188,9 @@ YYYY-MM-DD | no --noconfirm for pacman
 2026-12-28 | What an audit of the rules found (Sol)
            | `paclens pacman -S x` is refused while updates are pending: it
            | was a partial upgrade. Every removal, also `R`, asks `why` first
-           | on the scan it is planned from. Virtual packages use pacman's own
-           | Required By. Rollback lines are absolute and quoted. A `pacman
+           | on the scan it is planned from; after a migration that is the
+           | scan made after the copy. Who provides a dependency comes from
+           | pacman's own Required By, and is Unknown where it names none. Rollback lines are absolute and quoted. A `pacman
            | -Qu` that fails with a message is an error, not "nothing". A run
            | ends when its step does, even if a child keeps the terminal.
            | Each `--config` file has its own scan cache.

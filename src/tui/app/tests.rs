@@ -1322,8 +1322,11 @@ fn failed_report() -> ExecutionReport {
 }
 
 fn staged() -> StagedRemoval {
+    let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
+    app.open_overlaps();
     StagedRemoval {
-        plan: crate::model::ActionPlan { steps: Vec::new() },
+        report: app.migration_report().unwrap(),
+        candidate: app.selected_overlap().unwrap().clone(),
         backup: Some("/b/firefox/1".to_string()),
     }
 }
@@ -1341,7 +1344,7 @@ fn successful_migration_arms_removal_on_the_overlap_screen() {
     app.finish_migration(&sample_report());
     assert_eq!(app.screen(), Screen::Overlaps, "stays for the verify step");
     assert!(app.is_removal_armed());
-    assert!(app.armed_removal().is_some());
+    assert!(app.removal_why().is_some());
     assert!(
         app.flash().unwrap().contains("R removes the source"),
         "{:?}",
@@ -1356,7 +1359,7 @@ fn failed_migration_never_arms_removal() {
     app.stage_removal(Some(Ok(staged())));
     app.finish_migration(&failed_report());
     assert!(!app.is_removal_armed());
-    assert!(app.armed_removal().is_none());
+    assert!(app.removal_why().is_none());
     assert!(
         app.flash().unwrap().contains("source data untouched"),
         "{:?}",
@@ -1370,7 +1373,7 @@ fn a_source_that_stays_says_why() {
     app.open_overlaps();
     app.stage_removal(Some(Err("x stays: needed by y".into())));
     app.finish_migration(&sample_report());
-    assert!(app.armed_removal().is_none() && !app.is_removal_armed());
+    assert!(app.removal_why().is_none() && !app.is_removal_armed());
     assert!(app.flash().unwrap().ends_with("x stays: needed by y"));
 }
 
@@ -1420,7 +1423,7 @@ fn finish_removal_reports_and_clears_everything() {
     app.start_exec(10, 40, ExecKind::Removal);
     app.finish_removal(&sample_report());
     assert!(!app.is_removal_armed());
-    assert!(app.armed_removal().is_none());
+    assert!(app.removal_why().is_none());
     assert!(
         app.flash().unwrap().contains("migration complete"),
         "{:?}",
@@ -2275,4 +2278,98 @@ fn an_old_scan_shows_at_once_and_is_marked_until_replaced() {
     let mut cold = App::new(ScanResult::empty(), Theme::none(), AppOptions::test());
     cold.set_scanning(true);
     assert!(!cold.whole());
+}
+
+/// GIMP copied and checked; the cursor is on it.
+fn copied_gimp() -> App {
+    let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
+    app.open_overlaps();
+    app.on_next();
+    app.toggle_why();
+    app.flip_migrate_direction(); // to flatpak: the native one goes
+    let staged = StagedRemoval {
+        report: app.migration_report().unwrap(),
+        candidate: app.selected_overlap().unwrap().clone(),
+        backup: None,
+    };
+    app.stage_removal(Some(Ok(staged)));
+    app.finish_migration(&sample_report());
+    app
+}
+
+#[test]
+fn removal_after_a_copy_stays_with_the_app_that_was_copied() {
+    let mut app = copied_gimp();
+    let before = app.removal_now().unwrap();
+    // An app that sorts first moves every row down.
+    let mut scan = overlap_scan();
+    let mut chat = pkg("discord", SourceId::pacman());
+    chat.install_reason = InstallReason::Explicit;
+    let mut flat = pkg("com.discordapp.Discord", SourceId::flatpak());
+    flat.description = Some("Discord".to_string());
+    scan.packages.extend([chat, flat]);
+    app.replace_scan(scan);
+    assert_eq!(app.overlap_count(), 3);
+    assert_eq!(app.selected_overlap().unwrap().display_name, "GIMP");
+    assert!(app.is_migrate_open());
+    assert_eq!(app.removal_now().unwrap(), before);
+}
+
+#[test]
+fn removal_after_a_copy_asks_the_new_scan() {
+    let mut app = copied_gimp();
+    assert!(app.removal_now().is_ok());
+    let Some(WhyReport::Found(why)) = app.removal_why() else {
+        panic!("the review explains the removal")
+    };
+    assert_eq!(why.package, "gimp");
+    let mut scan = overlap_scan();
+    let mut needs = pkg("plugin", SourceId::pacman());
+    needs.depends_on = vec!["gimp".into()];
+    scan.packages.push(needs);
+    app.replace_scan(scan);
+    assert!(app.removal_now().unwrap_err().contains("needed by plugin"));
+    app.set_scanning(true);
+    assert!(app.removal_now().is_err(), "a scan is running");
+
+    // The other install went away: this one is all there is.
+    let mut app = copied_gimp();
+    let mut scan = overlap_scan();
+    scan.packages.truncate(3);
+    app.replace_scan(scan);
+    assert!(
+        app.removal_now()
+            .unwrap_err()
+            .contains("no longer installed twice")
+    );
+}
+
+#[test]
+fn a_new_scan_keeps_an_open_report_on_its_package() {
+    let mut scan = scan_with_sources(three_sources());
+    scan.packages = ["bbb", "ccc"].map(|n| pkg(n, SourceId::pacman())).into();
+    let mut app = App::new(scan.clone(), Theme::none(), AppOptions::test());
+    app.open_packages();
+    app.toggle_why();
+    let open = app.selected_package().unwrap().name.clone();
+    scan.packages.insert(0, pkg("aaa", SourceId::pacman()));
+    app.replace_scan(scan.clone());
+    assert_eq!(app.selected_package().unwrap().name, open);
+    assert_eq!(app.input_mode(), InputMode::Why);
+
+    scan.packages.retain(|p| p.name != open);
+    app.replace_scan(scan);
+    assert_eq!(app.input_mode(), InputMode::Packages, "it is gone");
+}
+
+#[test]
+fn a_failed_check_is_remembered_until_one_works() {
+    let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
+    app.set_scanning(true);
+    app.fail_scan();
+    assert!(app.check_failed());
+    app.clear_flash();
+    assert!(app.check_failed(), "a key press does not make it work");
+    app.replace_scan(overlap_scan());
+    assert!(!app.check_failed());
 }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use crate::model::{Confidence, SourceId};
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct OverlapCandidate {
     pub display_name: String,
     pub native_package: Option<PackageRef>,
@@ -16,8 +16,26 @@ pub struct OverlapCandidate {
     pub tradeoff: Tradeoff,
 }
 
+impl OverlapCandidate {
+    /// The same two installs, whatever versions they are at now.
+    pub fn same(&self, other: &Self) -> bool {
+        let id = |side: &Option<PackageRef>| {
+            side.as_ref().map(|p| {
+                (
+                    p.name.clone(),
+                    p.source_id.clone(),
+                    p.installation.clone(),
+                    p.flatpak_ref.clone(),
+                )
+            })
+        };
+        id(&self.native_package) == id(&other.native_package)
+            && id(&self.flatpak_app) == id(&other.flatpak_app)
+    }
+}
+
 /// Lightweight reference to a package without cloning all data.
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct PackageRef {
     pub installation: Option<String>,
     pub flatpak_ref: Option<String>,
@@ -52,7 +70,7 @@ impl std::fmt::Display for MatchMethod {
 }
 
 /// What the overlap screen weighs between the two installs.
-#[derive(Default, serde::Serialize)]
+#[derive(Clone, Default, serde::Serialize)]
 pub struct Tradeoff {
     pub flatpak_profile_path: Option<PathBuf>,
     pub native_version: Option<String>,

@@ -2563,7 +2563,8 @@ fn migrate_footer_offers_run_then_remove() {
 
     // A successful copy run arms R.
     app.stage_removal(Some(Ok(crate::tui::app::StagedRemoval {
-        plan: crate::model::ActionPlan { steps: Vec::new() },
+        report: app.migration_report().unwrap(),
+        candidate: app.selected_overlap().unwrap().clone(),
         backup: Some("/b".to_string()),
     })));
     app.start_exec(10, 40, ExecKind::Migrate);
@@ -4231,4 +4232,75 @@ fn every_screen_shares_the_frame() {
         assert!(rows[1].contains(WORDMARK[0]) && rows[2].contains(WORDMARK[1]));
         assert!(rows[33].starts_with(' ') && rows[33].len() > 5, "{text}");
     }
+}
+
+#[test]
+fn a_command_with_wide_signs_is_wrapped_not_cut() {
+    for sign in ["\u{2764}\u{fe0f}", "\u{6f22}", "\u{1f468}\u{200d}\u{1f469}"] {
+        for pad in 28..60 {
+            let mut plan = crate::model::ActionPlan { steps: Vec::new() };
+            plan.steps.push(crate::model::ActionStep {
+                source_id: SourceId::cargo(),
+                kind: crate::model::ActionKind::Update,
+                targets: vec![],
+                command: vec!["echo".into(), format!("{}{sign}", "a".repeat(pad))],
+                label: "x".into(),
+                privileged: false,
+                interactive: false,
+                pacman_db: false,
+                after: None,
+            });
+            let app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
+            let (lines, whole) =
+                super::dashboard::command_lines(Rect::new(0, 0, 56, 13), &app, &plan);
+            assert!(
+                whole && lines.iter().all(|l| l.width() <= 56),
+                "{sign} {pad}"
+            );
+        }
+    }
+}
+
+#[test]
+fn old_numbers_say_how_old_while_checking_and_when_that_failed() {
+    let mut scan = scan_with(Vec::new());
+    scan.scanned_at = chrono::Utc::now() - chrono::TimeDelta::days(1);
+    let mut app = App::new(scan.clone(), Theme::none(), AppOptions::test());
+    app.replace_scan(scan.clone());
+    app.set_scanning(true);
+    assert!(render(&app, 110, 26).contains("1 day ago"));
+    // A lane landing does not make the rest new.
+    scan.scanned_at = chrono::Utc::now();
+    app.replace_scan_partial(scan);
+    assert!(render(&app, 110, 26).contains("1 day ago"));
+    app.fail_scan();
+    assert!(render(&app, 110, 26).contains("check failed"));
+}
+
+#[test]
+fn removing_the_source_shows_why_with_the_command() {
+    let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
+    app.open_overlaps();
+    app.toggle_why();
+    if app.migration_report().unwrap().direction == crate::model::Direction::ToNative {
+        app.flip_migrate_direction();
+    }
+    app.stage_removal(Some(Ok(crate::tui::app::StagedRemoval {
+        report: app.migration_report().unwrap(),
+        candidate: app.selected_overlap().unwrap().clone(),
+        backup: None,
+    })));
+    let mut done = report();
+    done.steps
+        .retain(|s| matches!(s.status, crate::executor::StepStatus::Succeeded));
+    app.finish_migration(&done);
+    app.armed = Some(app.removal_now().unwrap());
+    app.review_key = "R";
+    let text = render(&app, 80, 24);
+    for part in ["needed by nothing", "likely safe", "pacman -Rns", "R run"] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    // No room for the reason: no run either.
+    let text = render(&app, 80, 14);
+    assert!(!text.contains("R run"), "{text}");
 }

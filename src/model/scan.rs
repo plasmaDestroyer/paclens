@@ -62,7 +62,7 @@ impl UpgradeEstimate {
     pub fn summary(&self) -> String {
         use crate::format::human_bytes;
         let mut line = format!(
-            "pacman: up to {} to download, {}{} on disk",
+            "pacman: about {} to download, {}{} on disk",
             human_bytes(self.download_upper_bytes),
             if self.net_bytes < 0 { "-" } else { "+" },
             human_bytes(self.net_bytes.unsigned_abs())

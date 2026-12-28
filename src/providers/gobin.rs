@@ -89,8 +89,13 @@ fn bin_dir(runner: &dyn CommandRunner) -> Result<String, ProviderError> {
 
 /// Has `go install` put anything here? Having go is not having such binaries.
 pub fn present(runner: &dyn CommandRunner) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = |e: std::io::Result<std::fs::DirEntry>| {
+        e.and_then(|e| std::fs::metadata(e.path()))
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
     bin_dir(runner)
-        .map(|dir| std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()))
+        .map(|dir| std::fs::read_dir(dir).is_ok_and(|mut d| d.any(runs)))
         .unwrap_or(true)
 }
 
@@ -176,6 +181,27 @@ mod tests {
         assert_eq!(b[0].module, "github.com/Bahaaio/pomo");
         assert_eq!(b[0].version.as_deref(), Some("v1.2.1"));
         assert_eq!(b[1].version, None, "(devel) has no version");
+    }
+
+    #[test]
+    fn only_a_program_counts_as_something_go_installed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("paclens-gohas-{}", std::process::id()));
+        let d = dir.to_string_lossy().to_string();
+        let runner = crate::providers::test_support::MockRunner::new().with(
+            "go env GOBIN GOPATH",
+            &format!("{d}\n/unused\n"),
+            0,
+        );
+        assert!(!present(&runner), "no directory");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("README"), "").unwrap();
+        assert!(!present(&runner), "a note and a folder");
+        std::fs::write(dir.join("tool"), "").unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(dir.join("tool"), mode).unwrap();
+        assert!(present(&runner));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

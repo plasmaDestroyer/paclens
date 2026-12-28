@@ -195,13 +195,24 @@ pub(super) fn draw_review(
 ) -> Option<crate::model::ActionPlan> {
     let theme = &app.theme;
 
+    let key = app.review_key;
+    let width = area.width.saturating_sub(4);
+    // What the removal breaks comes with its command.
+    let mut why = Vec::new();
+    if key == "R"
+        && app.is_removal_armed()
+        && let Some(report) = app.removal_why()
+    {
+        why = wrap_lines(why_pane_lines(&report, theme, true, None, width), width);
+        why.push(Line::default());
+    }
     let room = Rect {
-        width: area.width.saturating_sub(4),
-        height: area.height.saturating_sub(2),
+        width,
+        height: area.height.saturating_sub(2 + why.len() as u16),
         ..area
     };
     let (mut lines, complete) = command_lines(room, app, plan);
-    let key = app.review_key;
+    lines.splice(0..0, why);
     let title = match key {
         "u" if !app.aur_holds.is_empty() => {
             format!(" Review update · aur {} held ", app.aur_holds.len())
@@ -227,6 +238,9 @@ pub(super) fn draw_review(
         .max(title.chars().count());
     let height = lines.len() + 2;
     let inner = popup(frame, area, theme, title, width as u16 + 4, height as u16);
+    let complete = complete
+        && lines.len() <= usize::from(inner.height)
+        && lines.iter().all(|l| l.width() <= usize::from(inner.width));
     frame.render_widget(Paragraph::new(lines), inner);
     complete.then(|| plan.clone())
 }
@@ -241,7 +255,7 @@ pub(in crate::tui) fn command_lines(
     use crate::executor::{effective_command, skip_reason, sudo::lock_after};
     use crate::format::display_command;
     use crate::tui::exec::{LOCK, PRIME, REFRESH};
-    use unicode_width::UnicodeWidthChar;
+    use unicode_width::UnicodeWidthStr;
     let key = app.review_key;
     let tool = app.privilege_tool();
     let mut lines = Vec::new();
@@ -254,8 +268,10 @@ pub(in crate::tui) fn command_lines(
             style
         };
         let mut used = prefix.len();
-        for ch in command.chars() {
-            let width = ch.width().unwrap_or(0);
+        // Cut where the terminal draws: a sign of several characters is one.
+        let whole = Span::raw(command);
+        for sign in whole.styled_graphemes(Style::default()) {
+            let width = sign.symbol.width();
             if used + width > area.width as usize {
                 lines.push(Line::from(vec![
                     std::mem::take(&mut label),
@@ -263,7 +279,7 @@ pub(in crate::tui) fn command_lines(
                 ]));
                 used = 0;
             }
-            line.push(ch);
+            line.push_str(sign.symbol);
             used += width;
         }
         lines.push(Line::from(vec![label, Span::styled(line, body)]));
@@ -768,8 +784,9 @@ pub(super) fn summary_line(app: &App) -> Line<'static> {
     let update_word = if updates == 1 { "update" } else { "updates" };
     if !app.scan_settled() {
         let mut line = Line::default();
-        if app.whole() && updates > 0 {
-            let last = format!("{updates} {update_word} last time {sep} ");
+        if app.whole() {
+            let when = relative_time(app.scan().scanned_at);
+            let last = format!("{updates} {update_word}, {when} {sep} ");
             line.push_span(Span::styled(last, theme.dim));
         }
         line.push_span(Span::styled(
@@ -781,6 +798,11 @@ pub(super) fn summary_line(app: &App) -> Line<'static> {
             theme.accent,
         ));
         line
+    } else if app.check_failed() {
+        Line::from(Span::styled(
+            format!("{updates} {update_word} last time {sep} check failed, r to retry"),
+            theme.accent,
+        ))
     } else if failed > 0 {
         let scan_word = if failed == 1 { "scan" } else { "scans" };
         Line::from(Span::styled(

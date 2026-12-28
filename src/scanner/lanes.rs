@@ -52,7 +52,8 @@ pub(super) enum LaneResult {
     Error(SourceId, String),
     Pacman(Vec<Package>, Vec<PendingUpdate>),
     /// What every configured repo offers — `pacman -Sl`, local and cheap.
-    RepoOffers(Vec<pacman::RepoOffer>, bool, pacman::RepoArch),
+    RepoOffers(Vec<pacman::RepoOffer>, bool),
+    RepoArch(pacman::RepoArch),
     Cargo(Vec<Package>, Vec<PendingUpdate>),
     /// A row of the simple-source table has reported.
     Simple(usize, Vec<Package>, Vec<PendingUpdate>),
@@ -262,8 +263,10 @@ pub(super) fn assemble(
                 }
             };
             // What each repo serves, against what pacman accepts (#78).
+            // The counts do not wait for it.
+            let _ = offers_tx.send(LaneResult::RepoOffers(offers.clone(), complete));
             let arch = pacman::repo_arch(runner, &offers);
-            let _ = offers_tx.send(LaneResult::RepoOffers(offers, complete, arch));
+            let _ = offers_tx.send(LaneResult::RepoArch(arch));
         });
 
         let cargo_tx = tx.clone();
@@ -423,8 +426,8 @@ pub(super) fn assemble(
                 LaneResult::Simple(i, pkgs, ups) => {
                     parts.simple.insert(i, (pkgs, ups));
                 }
-                LaneResult::RepoOffers(offers, complete, arch) => {
-                    parts.repo_arch = arch;
+                LaneResult::RepoArch(arch) => parts.repo_arch = arch,
+                LaneResult::RepoOffers(offers, complete) => {
                     parts.offers = Some(offers);
                     parts.offers_complete = complete;
                 }

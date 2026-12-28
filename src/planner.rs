@@ -771,24 +771,30 @@ pub fn plan_removal(
     graph: &DepGraph,
     depth: u32,
 ) -> Result<ActionPlan, String> {
-    let side = match report.direction {
-        Direction::ToFlatpak => candidate.native_package.as_ref(),
-        Direction::ToNative => candidate.flatpak_app.as_ref(),
-    };
-    let pkg = side
-        .and_then(|side| {
-            scan.packages.iter().find(|p| {
-                p.name == side.name
-                    && p.source_id == side.source_id
-                    && p.installation == side.installation
-                    && p.flatpak_ref == side.flatpak_ref
-            })
-        })
-        .ok_or("the source side is not installed")?;
+    let pkg = source_side(report, candidate, scan).ok_or("the source side is not installed")?;
     match why_package(scan, graph, pkg, depth) {
         WhyReport::Found(why) => plan_remove(&why, pkg),
         WhyReport::NotFound { .. } => Err(format!("{} is not installed", pkg.name)),
     }
+}
+
+/// The install a migration copied from, as the scan has it now.
+pub fn source_side<'a>(
+    report: &MigrationReport,
+    candidate: &OverlapCandidate,
+    scan: &'a ScanResult,
+) -> Option<&'a Package> {
+    let side = match report.direction {
+        Direction::ToFlatpak => candidate.native_package.as_ref(),
+        Direction::ToNative => candidate.flatpak_app.as_ref(),
+    };
+    let side = side?;
+    scan.packages.iter().find(|p| {
+        p.name == side.name
+            && p.source_id == side.source_id
+            && p.installation == side.installation
+            && p.flatpak_ref == side.flatpak_ref
+    })
 }
 
 /// Where a migration's backups land:

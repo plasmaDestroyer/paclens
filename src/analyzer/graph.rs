@@ -48,8 +48,19 @@ impl DepGraph {
                 alias.entry(provided.as_str()).or_default().push(pkg);
             }
         }
-        // A name that is itself installed is never treated as an alias.
+        // A name that is itself installed comes before an alias, unless pacman
+        // says the version there does not satisfy this package.
         let installed: HashSet<&str> = scan.packages.iter().map(|p| p.name.as_str()).collect();
+        let holds: HashSet<(&str, &str)> = scan
+            .packages
+            .iter()
+            .filter(|p| has_dep_graph(scan, &p.source_id))
+            .flat_map(|p| {
+                p.required_by
+                    .iter()
+                    .map(|by| (p.name.as_str(), by.as_str()))
+            })
+            .collect();
 
         let mut dep_graph = DepGraph {
             graph: DiGraph::new(),
@@ -61,23 +72,28 @@ impl DepGraph {
             for dep in &pkg.depends_on {
                 // Resolve a virtual dep to its real provider (libalpm only).
                 let mut targets = vec![dep.as_str()];
+                let mut confidence = Confidence::Confirmed;
                 if alpm
-                    && !installed.contains(dep.as_str())
+                    && !holds.contains(&(dep.as_str(), pkg.name.as_str()))
                     && let Some(providers) = alias.get(dep.as_str())
                 {
-                    targets = providers
+                    let held: Vec<&str> = providers
                         .iter()
-                        .filter(|p| p.required_by.contains(&pkg.name))
                         .map(|p| p.name.as_str())
+                        .filter(|name| holds.contains(&(name, pkg.name.as_str())))
                         .collect();
-                    if targets.is_empty() {
-                        targets.extend(providers.first().map(|p| p.name.as_str()));
+                    if !held.is_empty() {
+                        targets = held;
+                    } else if !installed.contains(dep.as_str()) {
+                        // pacman names none of them: which one is a guess.
+                        targets = providers.iter().map(|p| p.name.as_str()).take(1).collect();
+                        confidence = Confidence::Unknown;
                     }
                 }
                 let edge = if alpm {
                     DependencyEdge {
                         kind: EdgeKind::Real,
-                        confidence: Confidence::Confirmed,
+                        confidence,
                     }
                 } else {
                     // flatpak's runtime column is authoritative for "uses",
@@ -729,5 +745,31 @@ mod tests {
         assert_eq!(DepGraph::build(&s).sizes(&s)[0].1, Some(20));
         s.packages[3].required_by.push("unresolved".into());
         assert_eq!(DepGraph::build(&s).sizes(&s)[0].1, None);
+    }
+
+    #[test]
+    fn an_installed_name_too_old_for_the_dep_leaves_it_to_the_provider() {
+        let mut s = scan();
+        let mut alt = pkg("foo-alt", InstallReason::Dependency, &[], &["foo"]);
+        alt.required_by = vec!["app".into()];
+        s.packages.extend([
+            pkg("foo", InstallReason::Dependency, &[], &[]),
+            alt,
+            pkg("app", InstallReason::Explicit, &["foo"], &[]),
+        ]);
+        let g = DepGraph::build(&s);
+        assert_eq!(g.required_by("foo-alt"), ["app"]);
+        assert!(g.required_by("foo").is_empty());
+    }
+
+    #[test]
+    fn a_provider_pacman_does_not_name_is_a_guess() {
+        let mut s = scan();
+        s.packages.extend([
+            pkg("jre8", InstallReason::Dependency, &[], &["java"]),
+            pkg("app", InstallReason::Explicit, &["java"], &[]),
+        ]);
+        let edges = DepGraph::build(&s).required_by_edges("jre8");
+        assert_eq!(edges, [("app".to_string(), Confidence::Unknown)]);
     }
 }

@@ -147,12 +147,17 @@ impl<'a> Session<'a> {
             }
             // Scrolling is not a key press: what a key showed stays.
             if let Action::Wheel(delta, x, y) = action {
-                self.wheel(mode, area, delta, x, y);
+                if self.app.armed.is_none() {
+                    self.wheel(mode, area, delta, x, y);
+                }
                 continue;
             }
             // A key press dismisses any flash; handlers set fresh ones below.
-            self.app.clear_flash();
-            self.want_update = false;
+            // One that means nothing here leaves a queued `u` alone.
+            if action != Action::Ignore || !self.want_update {
+                self.app.clear_flash();
+                self.want_update = false;
+            }
             let seen = Seen {
                 mode,
                 area,
@@ -168,6 +173,13 @@ impl<'a> Session<'a> {
                 Action::Ignore | Action::ExecKey(_) | Action::ExecDismiss | Action::HideExec
             ) {
                 self.app.note_activity();
+            }
+            // Commands were on screen: any key but theirs only puts them away.
+            if seen.armed.is_some()
+                && !input::answers(&action)
+                && input::reviews(&action) != Some(seen.key)
+            {
+                continue;
             }
             if action == Action::Quit && !self.app.exec_hidden() {
                 return Ok(());
@@ -233,6 +245,7 @@ impl<'a> Session<'a> {
             if again {
                 self.scan();
             } else if std::mem::take(&mut self.want_update)
+                && !self.app.check_failed()
                 && self.app.input_mode() == InputMode::Dashboard
             {
                 self.app.clear_flash();
@@ -389,13 +402,17 @@ impl<'a> Session<'a> {
     }
 
     /// Nothing is removed, cleaned or copied on numbers a running scan is
-    /// about to replace.
+    /// about to replace, or a failed one left behind.
     fn unsettled(&mut self) -> bool {
-        if !self.app.scan_settled() {
-            self.app
-                .set_flash("still checking - try again when it is done");
-        }
-        !self.app.scan_settled()
+        let why = if !self.app.scan_settled() {
+            "still checking - try again when it is done"
+        } else if self.app.check_failed() {
+            "the last check failed - r on the dashboard tries again"
+        } else {
+            return false;
+        };
+        self.app.set_flash(why);
+        true
     }
 
     /// Why `plan` cannot start now, said on screen.
@@ -538,9 +555,8 @@ impl<'a> Session<'a> {
                 }
             }
             // The commands were on screen: back to the results.
-            Action::Back
-                if self.app.screen() == app::Screen::Search
-                    && (seen.armed.is_some() || seen.checking.is_some()) => {}
+            Action::Back if self.app.screen() == app::Screen::Search && seen.checking.is_some() => {
+            }
             Action::Back => match self.app.screen() {
                 app::Screen::Search => self.app.close_search(),
                 app::Screen::Dashboard => self.app.focus_sources(),
@@ -854,6 +870,9 @@ impl<'a> Session<'a> {
                 .set_flash("still checking - the commands open when it is done");
             return;
         }
+        if self.unsettled() {
+            return;
+        }
         let plan = self.app.update_plan();
         let shown = seen.as_ref().is_some_and(|s| s.reviewed("u", &plan));
         if !shown
@@ -913,6 +932,7 @@ impl<'a> Session<'a> {
                 .set_flash("nothing to copy — the source side has no data");
         }
         let removal = self.app.removal_after(&report, c);
+        let candidate = c.clone();
         if !seen.reviewed("x", &plan) {
             self.copy_dir = Some(backup);
             self.app.review_key = "x";
@@ -920,19 +940,22 @@ impl<'a> Session<'a> {
             return;
         }
         self.app
-            .stage_removal(Some(removal.map(|plan| app::StagedRemoval {
-                plan,
+            .stage_removal(Some(removal.map(|_| app::StagedRemoval {
                 backup:
                     planner::migration_has_backup(&report).then(|| backup.display().to_string()),
+                report,
+                candidate,
             })));
         self.start(plan, app::ExecKind::Migrate, Default::default(), seen.area);
     }
 
     fn remove_source(&mut self, seen: Seen) {
-        let Some(plan) = self.app.armed_removal().map(|s| s.plan.clone()) else {
-            return self
-                .app
-                .set_flash("nothing to remove — run a migration first (x)");
+        if self.unsettled() {
+            return;
+        }
+        let plan = match self.app.removal_now() {
+            Ok(plan) => plan,
+            Err(why) => return self.app.set_flash(why),
         };
         if plan.requires_sudo() && self.app.privilege_tool().is_none() {
             self.app

@@ -510,15 +510,18 @@ impl App {
         let (Some(pkg), Some(WhyReport::Found(why))) = (pkg, report) else {
             return Err("no package selected".into());
         };
-        // An unfinished or failed scan can miss the package that needs it.
-        let failed = |s: &Source| s.id == pkg.source_id && s.scan_error.is_some();
-        if !self.scan_settled()
-            || !self.source_counted(&pkg.source_id)
-            || self.scan.sources.iter().any(failed)
+        self.removal_ready(&pkg.source_id)?;
+        crate::planner::plan_remove(&why, pkg)
+    }
+
+    /// An unfinished or failed scan can miss the package that needs it.
+    pub(super) fn removal_ready(&self, id: &SourceId) -> Result<(), String> {
+        let failed = |s: &Source| s.id == *id && s.scan_error.is_some();
+        if !self.scan_settled() || !self.source_counted(id) || self.scan.sources.iter().any(failed)
         {
             return Err("removal needs a finished scan (r on the dashboard)".into());
         }
-        crate::planner::plan_remove(&why, pkg)
+        Ok(())
     }
 
     pub fn selected_package(&self) -> Option<&Package> {

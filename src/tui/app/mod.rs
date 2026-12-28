@@ -277,6 +277,8 @@ pub struct App {
     /// A background scan is running; the dashboard shows it instead of the
     /// scan age.
     scanning: bool,
+    /// The last check never finished: what is shown is only to look at.
+    check_failed: bool,
     /// A finished scan is behind what is on screen, however old.
     whole: bool,
     /// Sources whose visible numbers came from the previous scan because
@@ -393,8 +395,12 @@ pub struct App {
 }
 
 /// The follow-up removal a successful migration stages.
+///
+/// Which app and which way, never a plan: that is made from the scan at hand
+/// when `R` is pressed.
 pub struct StagedRemoval {
-    pub plan: ActionPlan,
+    pub report: MigrationReport,
+    pub candidate: OverlapCandidate,
     /// Backup dir, for the "kept at" flash.
     pub backup: Option<String>,
 }
@@ -454,6 +460,7 @@ impl App {
             flash: None,
             db_lock: crate::analyzer::dblock::DbLock::Free,
             scanning: false,
+            check_failed: false,
             whole: !scan_is_empty,
             carried: std::collections::HashSet::new(),
             scan_started: None,

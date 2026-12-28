@@ -101,10 +101,12 @@ impl App {
             ));
             return;
         }
-        let name = self
-            .selected_overlap()
-            .map(|o| o.display_name.clone())
-            .unwrap_or_default();
+        let name = match &self.staged_removal {
+            Some(Ok(staged)) => Some(&staged.candidate),
+            _ => self.selected_overlap(),
+        }
+        .map(|o| o.display_name.clone())
+        .unwrap_or_default();
         self.removal_armed = matches!(self.staged_removal, Some(Ok(_)));
         self.flash = Some(match &self.staged_removal {
             Some(Ok(_)) => format!(
@@ -115,9 +117,32 @@ impl App {
         });
     }
 
-    /// The armed removal plan, if a successful migration staged one.
-    pub fn armed_removal(&self) -> Option<&StagedRemoval> {
-        self.selected_overlap()?;
+    /// What `R` runs after a clean copy, from the scan at hand. An error is
+    /// why the source stays.
+    pub fn removal_now(&self) -> Result<ActionPlan, String> {
+        let staged = self
+            .armed_removal()
+            .ok_or("nothing to remove — run a migration first (x)")?;
+        // Without the other install, removing this one loses the app.
+        if !self.overlaps.iter().any(|o| o.same(&staged.candidate)) {
+            return Err("source stays: it is no longer installed twice".into());
+        }
+        if let Some(pkg) = planner::source_side(&staged.report, &staged.candidate, &self.scan) {
+            self.removal_ready(&pkg.source_id)?;
+        }
+        self.removal_after(&staged.report, &staged.candidate)
+    }
+
+    /// Why the source can go, for the review of [`Self::removal_now`].
+    pub fn removal_why(&self) -> Option<WhyReport> {
+        let staged = self.armed_removal()?;
+        let pkg = planner::source_side(&staged.report, &staged.candidate, &self.scan)?;
+        let depth = self.opts.why_depth;
+        Some(analyzer::why_package(&self.scan, &self.graph, pkg, depth))
+    }
+
+    /// The removal a successful migration staged.
+    fn armed_removal(&self) -> Option<&StagedRemoval> {
         self.staged_removal
             .as_ref()?
             .as_ref()

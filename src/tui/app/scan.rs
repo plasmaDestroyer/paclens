@@ -61,6 +61,10 @@ impl App {
         // What lands only with the finished scan is carried too, or the
         // findings blink out of the attention pane during a refresh.
         let old = &mut self.scan;
+        if self.whole {
+            // What is on screen is as old as its oldest numbers.
+            scan.scanned_at = old.scanned_at;
+        }
         scan.kernel = scan.kernel.or(old.kernel.take());
         scan.pacfiles = std::mem::take(&mut old.pacfiles);
         scan.pacfiles_checked = old.pacfiles_checked;
@@ -159,18 +163,42 @@ impl App {
     }
 
     pub(super) fn apply_scan(&mut self, scan: ScanResult) {
-        self.why_scroll = None;
+        // What is open stays on the thing it was opened for, wherever that is
+        // in the new list, and closes when it is gone.
+        let pkg = self
+            .selected_package()
+            .filter(|_| {
+                self.screen == Screen::Packages && self.pkg_cursor > 0 || self.why_scroll.is_some()
+            })
+            .cloned();
+        let orphan = self.selected_orphan().map(str::to_owned);
+        let overlap = self.selected_overlap().cloned();
+        let shadow = self
+            .selected_shadow()
+            .map(|_| self.overlap_cursor - self.overlaps.len());
         self.history.take();
         self.graph = DepGraph::build(&scan);
         (self.orphans, self.build_only) = orphans_of(&self.graph, &scan, &self.opts.orphan_ignore);
-        self.cleanup_cursor = self
-            .cleanup_cursor
-            .min(self.orphans.len().saturating_sub(1));
+        match self.orphans.iter().position(|o| Some(o) == orphan.as_ref()) {
+            Some(at) => self.cleanup_cursor = at,
+            None => {
+                self.cleanup_cursor = self
+                    .cleanup_cursor
+                    .min(self.orphans.len().saturating_sub(1));
+                self.cleanup_why = false;
+            }
+        }
         self.overlaps = derive_overlaps(&scan, &self.opts);
         let previous = self.dash_source().map(|s| s.id.clone());
         self.scan = scan;
-        self.overlap_cursor = self
-            .overlap_cursor
+        let at = overlap.and_then(|old| self.overlaps.iter().position(|o| o.same(&old)));
+        if at.is_none() {
+            self.overlap_migrate = false;
+            self.migrate_direction = None;
+        }
+        self.overlap_cursor = at
+            .or(shadow.map(|n| self.overlaps.len() + n))
+            .unwrap_or(self.overlap_cursor)
             .min(self.overlap_count().saturating_sub(1));
         if self.screen == Screen::Storage {
             self.open_storage();
@@ -207,7 +235,28 @@ impl App {
         self.scanning = false;
         self.carried.clear();
         self.scan_started = None;
+        self.check_failed = false;
+        if let Some(old) = pkg {
+            let id = |p: &Package| {
+                (
+                    p.source_id.clone(),
+                    p.name.clone(),
+                    p.installation.clone(),
+                    p.flatpak_ref.clone(),
+                )
+            };
+            let old = id(&old);
+            match self.visible_packages().iter().position(|p| id(p) == old) {
+                Some(at) => self.pkg_cursor = at,
+                None => self.why_scroll = None,
+            }
+        }
         self.clamp_pkg_cursor();
+    }
+
+    /// The last check gave up. Nothing may act on what it left behind.
+    pub fn check_failed(&self) -> bool {
+        self.check_failed
     }
 
     pub fn is_scanning(&self) -> bool {
@@ -226,6 +275,7 @@ impl App {
             self.aur_holds.clear();
         }
         self.review_pending = false;
+        self.check_failed = true;
         self.scanning = false;
         self.scan_started = None;
     }
