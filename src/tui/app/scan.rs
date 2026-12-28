@@ -1,0 +1,273 @@
+use super::*;
+
+impl App {
+    /// Swap in a fresh scan (after a refresh), keeping cursors valid.
+    /// Land a partial scan — the same swap, with the scan still running.
+    ///
+    /// Which rows are real is not a property of the scan as a whole: each
+    /// source's lane finishes when its own commands do (`checkupdates` at
+    /// ~1.1s here, `flatpak remote-ls` at ~1.3s, `paru -Qua` at ~1.6s), and a
+    /// source carries `last_scanned` once its numbers are in.
+    pub fn replace_scan_partial(&mut self, mut scan: ScanResult) {
+        // A lane that has not reported has not deleted anything either. With
+        // the `last` placeholder, carry the previous scan's packages for it so
+        // the row keeps showing what was true last time — a real measurement,
+        // marked as an old one.
+        let mut carried = std::collections::HashSet::new();
+        {
+            let pending: Vec<SourceId> = scan
+                .sources
+                .iter()
+                .filter(|s| s.last_scanned.is_none())
+                .map(|s| s.id.clone())
+                .collect();
+            // Half of a source's answer (the AUR's updates before its
+            // packages) is not shown, and must not pile up in what is carried.
+            scan.packages.retain(|p| !pending.contains(&p.source_id));
+            scan.updates.retain(|u| !pending.contains(&u.source_id));
+            for id in pending {
+                let previous: Vec<Package> = self
+                    .scan
+                    .packages
+                    .iter()
+                    .filter(|p| p.source_id == id)
+                    .cloned()
+                    .collect();
+                let previous_updates: Vec<PendingUpdate> = self
+                    .scan
+                    .updates
+                    .iter()
+                    .filter(|u| u.source_id == id)
+                    .cloned()
+                    .collect();
+                // A cold start has nothing to carry, and an empty cell is the
+                // honest answer there.
+                if previous.is_empty() && previous_updates.is_empty() {
+                    continue;
+                }
+                scan.packages.extend(previous);
+                scan.updates.extend(previous_updates);
+                carried.insert(id);
+            }
+        }
+        let started = self.scan_started;
+        let previous_kernel = self.scan.kernel.clone();
+        let previous_pacfiles = std::mem::take(&mut self.scan.pacfiles);
+        let previous_stale = std::mem::take(&mut self.scan.stale_processes);
+        self.apply_scan(scan);
+        // The attention findings land with the finished scan, not partway.
+        // Carrying the previous run's keeps them from blinking out of the
+        // system pane and back during a refresh.
+        if self.scan.kernel.is_none() {
+            self.scan.kernel = previous_kernel;
+        }
+        if self.scan.pacfiles.is_empty() {
+            self.scan.pacfiles = previous_pacfiles;
+        }
+        if self.scan.stale_processes.is_empty() {
+            self.scan.stale_processes = previous_stale;
+        }
+        self.carried = carried;
+        self.scanning = true;
+        // The clock belongs to the scan, not to each partial result that
+        // lands during it.
+        self.scan_started = started.or_else(|| Some(std::time::Instant::now()));
+    }
+
+    /// Move the session clock, so a spinner test need not sleep.
+    #[cfg(test)]
+    pub fn set_started(&mut self, at: std::time::Instant) {
+        self.started = at;
+    }
+
+    /// Are this source's numbers real yet? Everything is, once no scan is
+    /// running — that is the settled case every other screen assumes.
+    pub fn source_counted(&self, id: &SourceId) -> bool {
+        // A source still carrying the previous scan's numbers has not
+        // reported, whether the scan is still running or gave up.
+        if self.carried.contains(id) {
+            return false;
+        }
+        !self.scanning
+            || self
+                .scan
+                .sources
+                .iter()
+                .any(|s| &s.id == id && s.last_scanned.is_some())
+    }
+
+    /// Every source has reported. Toggling, planning, overlaps and cleanup
+    /// all need this: they read across sources, so half an answer is a wrong
+    /// one rather than a partial one.
+    pub fn scan_settled(&self) -> bool {
+        !self.scanning
+    }
+
+    pub fn replace_scan(&mut self, scan: ScanResult) {
+        self.aur_holds.retain(|name| {
+            if Self::can_hold(&scan, name) {
+                return true;
+            }
+            // Missing from a failed inventory is not the same as removed. A
+            // failed `-Qo` marks the source too, but sets no scan error.
+            let unread = scan.sources.iter().any(|s| {
+                (s.id == SourceId::pacman() || s.id == SourceId::aur())
+                    && s.scan_error.is_some()
+                    && scan.overlap_failures.contains(&s.id)
+            });
+            let still = scan.packages.iter().find(|p| {
+                p.name == *name
+                    && (p.source_id == SourceId::pacman() || p.source_id == SourceId::aur())
+            });
+            // Only a version read from a repo proves that pacman can take it
+            // over. Holding it there would be a partial upgrade (design §3).
+            let repo = still
+                .filter(|p| !unread && p.source_id == SourceId::pacman())
+                .and_then(|p| p.repo_version.as_ref());
+            if let Some((repo, _)) = repo {
+                self.aur_notice = Some(format!(
+                    "AUR off - now in {repo}, pacman manages it: {name}"
+                ));
+            } else if unread || still.is_some() {
+                self.aur_notice = Some(format!("AUR off - hold no longer verified: {name}"));
+            }
+            false
+        });
+        self.usual.extend(scan.check_ms.clone());
+        self.apply_scan(scan);
+    }
+
+    pub(super) fn apply_scan(&mut self, scan: ScanResult) {
+        self.why_scroll = None;
+        self.history.take();
+        self.graph = DepGraph::build(&scan);
+        (self.orphans, self.build_only) = orphans_of(&self.graph, &scan, &self.opts.orphan_ignore);
+        self.cleanup_cursor = self
+            .cleanup_cursor
+            .min(self.orphans.len().saturating_sub(1));
+        self.overlaps = derive_overlaps(&scan, &self.opts);
+        let previous = self.dash_source().map(|s| s.id.clone());
+        self.scan = scan;
+        self.overlap_cursor = self
+            .overlap_cursor
+            .min(self.overlap_count().saturating_sub(1));
+        if self.screen == Screen::Storage {
+            self.open_storage();
+        }
+        let kept = previous
+            .as_ref()
+            .and_then(|id| self.scan.visible_sources().position(|s| &s.id == id));
+        self.dash_selected = kept.or_else(|| {
+            self.scan
+                .visible_sources()
+                .count()
+                .checked_sub(1)
+                .map(|last| self.dash_selected.unwrap_or_default().min(last))
+        });
+        if kept.is_some() {
+            self.updates_scroll = self
+                .updates_scroll
+                .min(self.updates_pane_rows().saturating_sub(1));
+        } else {
+            self.updates_scroll = 0;
+            self.attention_scroll = 0;
+        }
+        // A toggle outlives a rescan: a partial result lands after each lane,
+        // and space works mid-scan, so a reset here undid it (#22).
+        let old = std::mem::take(&mut self.enabled);
+        self.enabled = default_toggles(&self.scan)
+            .into_iter()
+            .map(|(id, on)| {
+                let on = old.get(&id).copied().unwrap_or(on)
+                    && !(id == SourceId::aur() && self.aur_notice.is_some());
+                (id, on)
+            })
+            .collect();
+        self.scanning = false;
+        self.carried.clear();
+        self.scan_started = None;
+        self.clamp_pkg_cursor();
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.scanning
+    }
+
+    /// The scan died. Sources that never reported keep the previous scan's
+    /// numbers and stay marked as such — a failed scan must not leave old
+    /// counts wearing a green "ok" (design §3).
+    pub fn fail_scan(&mut self) {
+        // A partial scan cannot authorize --ignore. Avoid silently running
+        // the full AUR upgrade after losing the evidence for a hold.
+        if !self.aur_holds.is_empty() {
+            self.enabled.insert(SourceId::aur(), false);
+            self.aur_notice = Some("AUR off - scan failed, holds cleared".into());
+            self.aur_holds.clear();
+        }
+        self.review_pending = false;
+        self.scanning = false;
+        self.scan_started = None;
+    }
+
+    pub fn set_scanning(&mut self, scanning: bool) {
+        self.scanning = scanning;
+        self.phases.clear();
+    }
+
+    pub fn set_phase(&mut self, id: SourceId, phase: crate::scanner::Phase) {
+        self.phases.insert(id, (phase, std::time::Instant::now()));
+    }
+
+    /// How far a source still out has come, when both numbers are real.
+    pub fn phase_ratio(&self, id: &SourceId) -> Option<(usize, usize)> {
+        use crate::scanner::Phase;
+        match self.phases.get(id)?.0 {
+            Phase::Measuring(done, all) if done < all => Some((done, all)),
+            _ => None,
+        }
+    }
+
+    /// Packages `pacman -Qi` listed last time; the AUR's are among them.
+    pub(super) fn last_read(&self) -> usize {
+        let alpm = [SourceId::pacman(), SourceId::aur()];
+        let packages = self.scan.packages.iter();
+        packages.filter(|p| alpm.contains(&p.source_id)).count()
+    }
+
+    /// What a source still out is doing, in at most `width` columns. A number
+    /// that does not fit is left out, never cut short.
+    pub fn phase_label(&self, id: &SourceId, width: usize) -> String {
+        use crate::scanner::Phase;
+        let (phase, since) = match self.phases.get(id) {
+            Some((phase, at)) => (Some(phase), at.elapsed()),
+            None => (None, Default::default()),
+        };
+        let label = match phase {
+            Some(Phase::Reading(n)) => {
+                // The last scan's count is only a guide, so it goes once it
+                // is passed.
+                let last = self.last_read();
+                if *n <= last {
+                    format!("read {n}/{last}")
+                } else {
+                    format!("read {n}")
+                }
+            }
+            // About how long it took last time, until it takes longer than
+            // that: an estimate nobody is still inside says nothing (#62).
+            Some(Phase::Checking) => match self.usual.get(id.as_str()) {
+                Some(ms) if since.as_millis() < u128::from(*ms) => {
+                    format!("checking ~{}s", ms.div_ceil(1000))
+                }
+                _ => "checking".into(),
+            },
+            Some(Phase::Measuring(done, all)) => format!("sizes {done}/{all}"),
+            None => "scanning".into(),
+        };
+        if label.len() <= width {
+            label
+        } else {
+            "scanning".into()
+        }
+    }
+}
