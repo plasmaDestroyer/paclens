@@ -157,6 +157,18 @@ pub fn mute_eof(fd: std::os::fd::RawFd) -> bool {
     }
 }
 
+/// Is there something to read, or an end to see, within `ms`? An error counts:
+/// the read that follows reports it.
+pub fn readable(fd: std::os::fd::RawFd, ms: i32) -> bool {
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one live pollfd, as the count says.
+    unsafe { libc::poll(&mut poll, 1, ms) != 0 }
+}
+
 /// Give up the controlling terminal, for a child about to run in the
 /// background: with `/dev/tty` it could draw a question over the one that
 /// waits there, and full auto would answer it (#27). It stays in our process

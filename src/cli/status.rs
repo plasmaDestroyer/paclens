@@ -232,8 +232,8 @@ fn update_count(summary: &SourceSummary, failed: bool) -> Option<usize> {
 /// unknown (no cache, a source whose check failed or never ran, or one read
 /// against a cached index — #17), or an `--only`/`--disable` id the cache
 /// does not know (#30).
-pub fn check(filter: &SourceFilter) -> std::process::ExitCode {
-    let mut scan = scanner::cache::Cache::locate()
+pub fn check(config: &Config, filter: &SourceFilter) -> std::process::ExitCode {
+    let mut scan = scanner::cache::Cache::locate(config)
         .and_then(|c| c.read())
         .ok()
         .flatten()

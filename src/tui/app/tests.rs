@@ -1333,7 +1333,7 @@ fn successful_migration_arms_removal_on_the_overlap_screen() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
     app.toggle_why();
-    app.stage_removal(Some(staged()));
+    app.stage_removal(Some(Ok(staged())));
     assert!(!app.is_removal_armed(), "staged is not armed yet");
     app.start_exec(10, 40, ExecKind::Migrate);
     assert_eq!(app.exec_kind(), ExecKind::Migrate);
@@ -1353,7 +1353,7 @@ fn successful_migration_arms_removal_on_the_overlap_screen() {
 fn failed_migration_never_arms_removal() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
-    app.stage_removal(Some(staged()));
+    app.stage_removal(Some(Ok(staged())));
     app.finish_migration(&failed_report());
     assert!(!app.is_removal_armed());
     assert!(app.armed_removal().is_none());
@@ -1365,10 +1365,20 @@ fn failed_migration_never_arms_removal() {
 }
 
 #[test]
+fn a_source_that_stays_says_why() {
+    let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
+    app.open_overlaps();
+    app.stage_removal(Some(Err("x stays: needed by y".into())));
+    app.finish_migration(&sample_report());
+    assert!(app.armed_removal().is_none() && !app.is_removal_armed());
+    assert!(app.flash().unwrap().ends_with("x stays: needed by y"));
+}
+
+#[test]
 fn cancelled_migration_never_arms_removal() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
-    app.stage_removal(Some(staged()));
+    app.stage_removal(Some(Ok(staged())));
     let mut report = sample_report();
     report.steps[0].status = crate::executor::StepStatus::Skipped {
         reason: "cancelled".into(),
@@ -1381,7 +1391,7 @@ fn cancelled_migration_never_arms_removal() {
 fn esc_and_cursor_moves_disarm_and_keep_the_source() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
-    app.stage_removal(Some(staged()));
+    app.stage_removal(Some(Ok(staged())));
     app.finish_migration(&sample_report());
     assert!(app.is_removal_armed());
     // Esc keeps the source and names the backup.
@@ -1395,7 +1405,7 @@ fn esc_and_cursor_moves_disarm_and_keep_the_source() {
     );
 
     // Cursor movement disarms too — the removal was per-candidate.
-    app.stage_removal(Some(staged()));
+    app.stage_removal(Some(Ok(staged())));
     app.finish_migration(&sample_report());
     app.on_next();
     assert!(!app.is_removal_armed());
@@ -1405,7 +1415,7 @@ fn esc_and_cursor_moves_disarm_and_keep_the_source() {
 fn finish_removal_reports_and_clears_everything() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
-    app.stage_removal(Some(staged()));
+    app.stage_removal(Some(Ok(staged())));
     app.finish_migration(&sample_report());
     app.start_exec(10, 40, ExecKind::Removal);
     app.finish_removal(&sample_report());
@@ -1419,7 +1429,7 @@ fn finish_removal_reports_and_clears_everything() {
 
     // A failed removal reports honestly.
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
-    app.stage_removal(Some(staged()));
+    app.stage_removal(Some(Ok(staged())));
     app.finish_removal(&failed_report());
     assert!(
         app.flash().unwrap().contains("removal FAILED"),

@@ -388,7 +388,7 @@ pub struct App {
     exec_kind: ExecKind,
     /// Staged at migration start; armed (offered on `R`) only after the copy
     /// run succeeds and the user has been told to verify.
-    staged_removal: Option<StagedRemoval>,
+    staged_removal: Option<Result<StagedRemoval, String>>,
     removal_armed: bool,
 }
 

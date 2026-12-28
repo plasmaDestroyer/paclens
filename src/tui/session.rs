@@ -912,7 +912,7 @@ impl<'a> Session<'a> {
                 .app
                 .set_flash("nothing to copy — the source side has no data");
         }
-        let removal = planner::plan_removal(&report, c);
+        let removal = self.app.removal_after(&report, c);
         if !seen.reviewed("x", &plan) {
             self.copy_dir = Some(backup);
             self.app.review_key = "x";
@@ -920,11 +920,11 @@ impl<'a> Session<'a> {
             return;
         }
         self.app
-            .stage_removal(removal.map(|plan| app::StagedRemoval {
+            .stage_removal(Some(removal.map(|plan| app::StagedRemoval {
                 plan,
                 backup:
                     planner::migration_has_backup(&report).then(|| backup.display().to_string()),
-            }));
+            })));
         self.start(plan, app::ExecKind::Migrate, Default::default(), seen.area);
     }
 

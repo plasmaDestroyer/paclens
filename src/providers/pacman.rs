@@ -103,11 +103,11 @@ impl PacmanProvider<'_> {
                 program: PACMAN_BIN.to_string(),
                 source,
             })?;
-        // `pacman -Qu` exits 1 (with empty stdout) when there are no updates —
-        // that is not an error.
+        // `pacman -Qu` exits 1 without a word when there are no updates: that
+        // is not an error. One with something on stderr is.
         match out.exit_code {
             0 => Ok(parse_updates(&out.stdout)),
-            1 if out.stdout.trim().is_empty() => Ok(Vec::new()),
+            1 if out.stdout.trim().is_empty() && out.stderr.trim().is_empty() => Ok(Vec::new()),
             code => Err(ProviderError::CommandFailed {
                 program: format!("{PACMAN_BIN} -Qu"),
                 exit_code: code,
@@ -760,6 +760,12 @@ core binutils 2.47-4
     fn no_updates_exit_one_is_empty_not_error() {
         let runner = MockRunner::new().with("pacman -Qu", "", 1);
         assert_eq!(qu_provider(&runner).scan_updates().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn exit_one_with_a_reason_is_an_error() {
+        let runner = MockRunner::new().fails("pacman -Qu", "error: database is locked", 1);
+        assert!(qu_provider(&runner).scan_updates().is_err());
     }
 
     #[test]

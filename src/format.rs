@@ -20,14 +20,20 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
+/// `1 update`, `3 updates`.
+pub fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
 /// A coarse "N minutes ago" rendering of a past timestamp.
 pub fn relative_time(when: DateTime<Utc>) -> String {
     let secs = Utc::now().signed_duration_since(when).num_seconds().max(0);
+    let ago = |unit: i64, noun| format!("{} ago", count((secs / unit) as usize, noun));
     match secs {
         0..=59 => "just now".to_string(),
-        60..=3599 => format!("{} minutes ago", secs / 60),
-        3600..=86399 => format!("{} hours ago", secs / 3600),
-        _ => format!("{} days ago", secs / 86400),
+        60..=3599 => ago(60, "minute"),
+        3600..=86399 => ago(3600, "hour"),
+        _ => ago(86400, "day"),
     }
 }
 

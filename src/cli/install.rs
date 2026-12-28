@@ -154,7 +154,7 @@ pub fn run(
         "not authenticated — nothing ran"
     );
     let runner = ViewRunner {
-        opts: super::pacman::view_options(s, primed),
+        opts: super::pacman::view_options(config, s, primed),
     };
     let before = scanner::Before::now();
     let report = executor::execute(&plan, &runner, &mut UpdateLog::open_default()?, tool);

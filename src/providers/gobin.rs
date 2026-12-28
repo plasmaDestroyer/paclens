@@ -151,7 +151,7 @@ fn latest_versions(
 /// One fixed command, because `update` runs without a scan; a build without
 /// a checksum (`$4`) is skipped so a local checkout is never overwritten.
 pub fn update_command() -> Vec<String> {
-    let script = r#"d=$(go env GOBIN); go version -m "${d:-$(go env GOPATH)/bin}" | awk '$1=="path"{p=$2} $1=="mod"&&$4{print p"@latest"}' | xargs -rn1 go install"#;
+    let script = r#"d=$(go env GOBIN) && d=${d:-$(go env GOPATH)/bin} && l=$(go version -m "$d") || exit 1; printf '%s\n' "$l" | awk '$1=="path"{p=$2} $1=="mod"&&$4{print p"@latest"}' | xargs -rn1 go install"#;
     vec!["sh".to_string(), "-c".to_string(), script.to_string()]
 }
 
@@ -220,7 +220,7 @@ mod tests {
         let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
         let status = std::process::Command::new(&cmd[0])
             .args(&cmd[1..])
-            .env("PATH", path)
+            .env("PATH", &path)
             .status()
             .unwrap();
         let read = |f| std::fs::read_to_string(dir.join(f)).unwrap();
@@ -230,6 +230,14 @@ mod tests {
             !status.success(),
             "a failed install must not look like one that worked"
         );
+        // Not being able to read the builds is no "nothing to do".
+        std::fs::write(&go, "#!/bin/sh\n[ \"$1\" = version ] && exit 1\necho /a\n").unwrap();
+        let status = std::process::Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .env("PATH", &path)
+            .status()
+            .unwrap();
+        assert!(!status.success());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

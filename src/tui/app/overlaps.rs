@@ -71,9 +71,19 @@ impl App {
     }
 
     // --- migration execution ---
+    /// What removing the source side would run, or why it stays.
+    pub fn removal_after(
+        &self,
+        report: &MigrationReport,
+        candidate: &OverlapCandidate,
+    ) -> Result<ActionPlan, String> {
+        let depth = self.opts.why_depth;
+        crate::planner::plan_removal(report, candidate, &self.scan, &self.graph, depth)
+    }
+
     /// Stage the follow-up removal before the copy run starts; it is only
-    /// offered once the run succeeds.
-    pub fn stage_removal(&mut self, staged: Option<StagedRemoval>) {
+    /// offered once the run succeeds. An error is why the source stays.
+    pub fn stage_removal(&mut self, staged: Option<Result<StagedRemoval, String>>) {
         self.staged_removal = staged;
         self.removal_armed = false;
     }
@@ -95,20 +105,24 @@ impl App {
             .selected_overlap()
             .map(|o| o.display_name.clone())
             .unwrap_or_default();
-        if self.staged_removal.is_some() {
-            self.removal_armed = true;
-            self.flash = Some(format!(
+        self.removal_armed = matches!(self.staged_removal, Some(Ok(_)));
+        self.flash = Some(match &self.staged_removal {
+            Some(Ok(_)) => format!(
                 "copied — launch {name} and verify, then R removes the source (esc keeps it)"
-            ));
-        } else {
-            self.flash = Some(format!("copied — launch {name} and verify"));
-        }
+            ),
+            Some(Err(reason)) => format!("copied — launch {name} and verify; {reason}"),
+            None => format!("copied — launch {name} and verify"),
+        });
     }
 
     /// The armed removal plan, if a successful migration staged one.
     pub fn armed_removal(&self) -> Option<&StagedRemoval> {
         self.selected_overlap()?;
-        self.removal_armed.then_some(self.staged_removal.as_ref())?
+        self.staged_removal
+            .as_ref()?
+            .as_ref()
+            .ok()
+            .filter(|_| self.removal_armed)
     }
 
     pub fn is_removal_armed(&self) -> bool {
@@ -117,7 +131,7 @@ impl App {
 
     /// Keep the source side: disarm and say where the backup lives.
     pub fn disarm_removal(&mut self) {
-        if let Some(staged) = self.staged_removal.take() {
+        if let Some(Ok(staged)) = self.staged_removal.take() {
             self.removal_armed = false;
             self.flash = Some(staged.backup.map_or_else(
                 || "source kept".to_string(),
@@ -129,7 +143,7 @@ impl App {
     /// Dismissing a removal console: report and disarm; the caller rescans.
     pub fn finish_removal(&mut self, report: &ExecutionReport) {
         self.screen = Screen::Overlaps;
-        let backup = self.staged_removal.take().and_then(|s| s.backup);
+        let backup = self.staged_removal.take().and_then(|s| s.ok()?.backup);
         self.removal_armed = false;
         self.flash = Some(if report.failed() > 0 {
             "removal FAILED (L for the log) — nothing else was touched".to_string()

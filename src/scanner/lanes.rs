@@ -52,7 +52,7 @@ pub(super) enum LaneResult {
     Error(SourceId, String),
     Pacman(Vec<Package>, Vec<PendingUpdate>),
     /// What every configured repo offers — `pacman -Sl`, local and cheap.
-    RepoOffers(Vec<pacman::RepoOffer>, bool),
+    RepoOffers(Vec<pacman::RepoOffer>, bool, pacman::RepoArch),
     Cargo(Vec<Package>, Vec<PendingUpdate>),
     /// A row of the simple-source table has reported.
     Simple(usize, Vec<Package>, Vec<PendingUpdate>),
@@ -78,6 +78,7 @@ pub(super) struct Parts {
     pub(super) simple: std::collections::HashMap<usize, (Vec<Package>, Vec<PendingUpdate>)>,
     pub(super) offers: Option<Vec<pacman::RepoOffer>>,
     pub(super) offers_complete: bool,
+    pub(super) repo_arch: pacman::RepoArch,
     pub(super) sizes: Option<CacheSizes>,
     pub(super) foreign: Option<std::collections::HashSet<String>>,
     pub(super) aur_updates: Option<Vec<PendingUpdate>>,
@@ -185,10 +186,12 @@ pub(super) fn assemble(
     };
     partial(&parts);
 
-    let (news, mirror) = std::thread::scope(|s| {
+    let npm = lanes.simple & simple_mask(|s| s.kind == SourceKind::Npm) != 0;
+    let ((news, mirror), npm_prefix) = std::thread::scope(|s| {
         // Neither advisory needs the inventory. Keep it off the source
         // channel so it cannot delay a row or trigger another snapshot.
         let advisories = s.spawn(|| network(runner, config, lanes.pacman));
+        let npm_prefix = s.spawn(move || npm.then(|| crate::providers::npm::update_prefix(runner)));
         let (tx, rx) = std::sync::mpsc::channel::<LaneResult>();
 
         let pacman_tx = tx.clone();
@@ -258,7 +261,9 @@ pub(super) fn assemble(
                     (Vec::new(), false)
                 }
             };
-            let _ = offers_tx.send(LaneResult::RepoOffers(offers, complete));
+            // What each repo serves, against what pacman accepts (#78).
+            let arch = pacman::repo_arch(runner, &offers);
+            let _ = offers_tx.send(LaneResult::RepoOffers(offers, complete, arch));
         });
 
         let cargo_tx = tx.clone();
@@ -418,7 +423,8 @@ pub(super) fn assemble(
                 LaneResult::Simple(i, pkgs, ups) => {
                     parts.simple.insert(i, (pkgs, ups));
                 }
-                LaneResult::RepoOffers(offers, complete) => {
+                LaneResult::RepoOffers(offers, complete, arch) => {
+                    parts.repo_arch = arch;
                     parts.offers = Some(offers);
                     parts.offers_complete = complete;
                 }
@@ -428,7 +434,10 @@ pub(super) fn assemble(
             }
             partial(&parts);
         }
-        advisories.join().unwrap_or_default()
+        (
+            advisories.join().unwrap_or_default(),
+            npm_prefix.join().unwrap_or_default(),
+        )
     });
 
     let mut scan = compose(&parts, &input);
@@ -436,12 +445,11 @@ pub(super) fn assemble(
     (scan.pacfiles, scan.pacfiles_checked) = find_pacfiles(&config.cleanup.config_dirs);
     scan.news = news;
     scan.mirror = mirror;
-    // What each repo serves, against what pacman accepts (#78): one local
-    // `pacman -Si`, after the lanes, because it needs the repo list.
+    scan.npm_prefix = npm_prefix;
     if lanes.pacman
         && let Some(offers) = &parts.offers
     {
-        scan.repo_arch = pacman::repo_arch(runner, offers);
+        scan.repo_arch = parts.repo_arch.clone();
         if parts.offers_complete {
             // repo_version only records *different* versions. Even an equal
             // version must block a hold because paru forwards it to pacman.

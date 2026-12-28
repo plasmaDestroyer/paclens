@@ -189,10 +189,6 @@ pub fn update_prefix(runner: &dyn CommandRunner) -> Result<String, String> {
         .then(|| path.to_owned())
     };
     let prefix = query("prefix").ok_or("prefix unknown")?;
-    let root = query("root").ok_or("module path unknown")?;
-    if Path::new(&root) != Path::new(&prefix).join("lib/node_modules") {
-        return Err("module path differs".into());
-    }
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
     let check = |path: &Path| -> Result<(), String> {
@@ -225,7 +221,12 @@ pub fn update_prefix(runner: &dyn CommandRunner) -> Result<String, String> {
         Ok(())
     };
     let base = Path::new(&prefix);
+    // Before the second question: npm takes 0.1 s to answer.
     check(base)?;
+    let root = query("root").ok_or("module path unknown")?;
+    if Path::new(&root) != base.join("lib/node_modules") {
+        return Err("module path differs".into());
+    }
     check(&base.join("lib"))?;
     check(&base.join("bin"))?;
     check(Path::new(&root))?;
@@ -316,15 +317,18 @@ mod prefix_tests {
     #[test]
     fn npm_rejects_expansion_in_either_global_path() {
         let unsafe_path = "/home/test/${HOME}";
+        let own = std::env::temp_dir().join(format!("paclens-npm-{}", std::process::id()));
+        std::fs::create_dir_all(&own).unwrap();
         for (prefix, expected) in [
             (unsafe_path, "prefix unknown"),
-            ("/home/test", "module path unknown"),
+            (&own.to_string_lossy(), "module path unknown"),
         ] {
             let runner = crate::providers::test_support::MockRunner::new()
                 .with("npm prefix -g", prefix, 0)
                 .with("npm root -g", unsafe_path, 0);
             assert_eq!(update_prefix(&runner), Err(expected.into()));
         }
+        let _ = std::fs::remove_dir(&own);
     }
     #[test]
     fn private_prefix_requires_unowned_modules_and_no_links() -> std::io::Result<()> {

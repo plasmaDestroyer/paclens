@@ -38,13 +38,12 @@ pub struct Cache {
 
 impl Cache {
     /// Resolve `~/.cache/paclens/scan.toml`, create the directory (0700) if
-    /// absent. Readers never touch pending writes.
-    pub fn locate() -> anyhow::Result<Self> {
-        let dir = cache_dir()?;
-        let cache = Self {
-            path: dir.join(CACHE_FILENAME),
-        };
-        Ok(cache)
+    /// absent. Readers never touch pending writes. A config of its own asks
+    /// for other sources, so it keeps a scan of its own.
+    pub fn locate(config: &Config) -> anyhow::Result<Self> {
+        Ok(Self {
+            path: cache_dir()?.join(filename(config.file.as_deref())),
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -107,6 +106,16 @@ impl Cache {
         }
         Ok(())
     }
+}
+
+fn filename(other_config: Option<&str>) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let Some(file) = other_config else {
+        return CACHE_FILENAME.into();
+    };
+    let mut hash = DefaultHasher::new();
+    file.hash(&mut hash);
+    format!("scan-{:016x}.toml", hash.finish())
 }
 
 /// Why a cached scan is stale, or `None` if it is still usable. Gathers the
@@ -213,6 +222,14 @@ mod tests {
         assert_eq!(mode, 0o700);
         assert_eq!(private_dir(&dir).unwrap(), dir);
         fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_config_of_its_own_keeps_a_scan_of_its_own() {
+        assert_eq!(filename(None), CACHE_FILENAME);
+        let (a, b) = (filename(Some("/a.toml")), filename(Some("/b.toml")));
+        assert!(a != b && a != CACHE_FILENAME, "{a} {b}");
+        assert_eq!(a, filename(Some("/a.toml")));
     }
 
     fn sample_scan(scanned_at: DateTime<Utc>, schema: u32) -> ScanResult {

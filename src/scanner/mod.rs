@@ -69,7 +69,7 @@ pub fn load_shown(
     config: &Config,
     config_path: Option<&Path>,
 ) -> anyhow::Result<Option<(ScanResult, bool)>> {
-    let cache = cache::Cache::locate()?;
+    let cache = cache::Cache::locate(config)?;
     let Some(mut scan) = cache.read()? else {
         return Ok(None);
     };
@@ -126,9 +126,8 @@ fn scan_and_store_inner(
     config: &Config,
     progress: Option<&dyn Fn(Progress)>,
 ) -> anyhow::Result<ScanResult> {
-    let cache = cache::Cache::locate()?;
+    let cache = cache::Cache::locate(config)?;
     let mut scan = scan_inner(runner, config, progress);
-    check_npm(&mut scan, runner);
     if scan
         .packages
         .iter()
@@ -194,14 +193,6 @@ pub fn check_npm(scan: &mut ScanResult, runner: &dyn CommandRunner) {
 ///
 /// Reports partial results as each lane lands: the TUI opens on the dashboard
 /// and fills it in. CLI scans skip building intermediate snapshots.
-pub fn scan_with_progress(
-    runner: &dyn CommandRunner,
-    config: &Config,
-    progress: &dyn Fn(Progress),
-) -> ScanResult {
-    scan_inner(runner, config, Some(progress))
-}
-
 fn scan_inner(
     runner: &dyn CommandRunner,
     config: &Config,

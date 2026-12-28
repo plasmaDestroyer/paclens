@@ -431,7 +431,7 @@ pub fn run() -> ExitCode {
             check: true,
             filter,
             ..
-        } => status::check(&filter),
+        } => status::check(&config, &filter),
         Command::Status {
             check: false,
             filter,
@@ -613,7 +613,7 @@ pub fn run() -> ExitCode {
             report(result, &err_styles)
         }
         Command::Transcript { prompt: true } => {
-            let scan = crate::scanner::cache::Cache::locate().and_then(|c| c.read());
+            let scan = crate::scanner::cache::Cache::locate(&config).and_then(|c| c.read());
             report(
                 transcript::prompt(scan.ok().flatten().as_ref()).and_then(|text| {
                     let text = text.context("the last run did not fail")?;

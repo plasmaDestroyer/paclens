@@ -11,8 +11,9 @@
 //! itself is terminal noise (escape codes, progress redraws) and stays out.
 
 use std::io::{Read, Write};
-use std::sync::mpsc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use crate::executor::{
     self, ExecutionReport, StepReport, StepStatus, UpdateLog, full_auto, pty, skip_reason,
@@ -621,7 +622,14 @@ fn run_step<'a>(
 ) -> Result<(), String> {
     let mut pty = pty::spawn(argv, rows, cols).map_err(|err| format!("launch failed: {err:#}"))?;
     let reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
-    let pump = spawn_pump(reader, recorder, events.clone());
+    let done = Arc::new(AtomicBool::new(false));
+    let pump = spawn_pump(
+        reader,
+        pty.master_fd(),
+        done.clone(),
+        recorder,
+        events.clone(),
+    );
 
     // Drain forwarded keys into the pty while the child runs.
     let mut previous = None;
@@ -695,8 +703,10 @@ fn run_step<'a>(
             }
         }
     };
-    let _child = pty.close(); // closes the pty — unblocks the pump on EOF/EIO
+    // Before the pty closes: the pump watches its descriptor.
+    done.store(true, Ordering::Relaxed);
     let _ = pump.join();
+    drop(pty.close());
 
     // The status file distinguishes individual command failures from Ctrl-C.
     status
@@ -704,14 +714,32 @@ fn run_step<'a>(
         .map_err(|err| format!("wait failed: {err}"))
 }
 
+/// How long to go on reading once the command itself has ended.
+const DRAIN: Duration = Duration::from_secs(1);
+
+/// Until the pty ends, or until it is quiet after `done`: a service that a
+/// command left behind keeps the pty open for as long as it lives.
 fn spawn_pump(
     mut reader: Box<dyn Read + Send>,
+    fd: Option<std::os::fd::RawFd>,
+    done: Arc<AtomicBool>,
     mut recorder: Option<Recorder>,
     events: mpsc::Sender<ExecEvent>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
+        let mut deadline = None;
         loop {
+            let over = done.load(Ordering::Relaxed);
+            let ready = fd.is_none_or(|fd| pty::readable(fd, 50));
+            if over {
+                let end = *deadline.get_or_insert_with(|| Instant::now() + DRAIN);
+                if !ready || Instant::now() > end {
+                    break;
+                }
+            } else if !ready {
+                continue;
+            }
             match reader.read(&mut buf) {
                 // 0 = EOF; Err = pty closed (EIO on Linux) — both are done.
                 Ok(0) | Err(_) => break,
@@ -788,6 +816,25 @@ mod tests {
                 Err(err) => panic!("timed out: {err}; output so far: {text:?}"),
             }
         }
+    }
+
+    /// A service a command left behind holds the pty for as long as it lives.
+    #[test]
+    fn a_left_behind_process_does_not_hold_the_run() {
+        let started = Instant::now();
+        let dir = std::env::temp_dir().join(format!("paclens-exec-left-{}", std::process::id()));
+        let session = start(
+            plan_for("echo before; sleep 6 & echo after"),
+            None,
+            (24, 80),
+            Some(dir.clone()),
+            Default::default(),
+        );
+        let (text, report) = drain(&session, None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(report.succeeded(), 1);
+        assert!(text.contains("before") && text.contains("after"), "{text}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     /// The keepalive must not fire for a run that never escalates — a plan of

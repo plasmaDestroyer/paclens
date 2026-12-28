@@ -7,7 +7,7 @@
 //! names from `Provides` are resolved through an alias map so a dep on `sh`
 //! lands on `bash` (pacman only). All queries run in-memory.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use petgraph::Direction;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -37,15 +37,15 @@ impl DepGraph {
     /// (design §8). Pure — no IO.
     pub fn build(scan: &ScanResult) -> Self {
         // Provides alias map (pacman only — flatpaks have no provides):
-        // virtual name → real provider. First provider wins on the rare
-        // duplicate — good enough for lookup purposes.
-        let mut alias: HashMap<&str, &str> = HashMap::new();
+        // virtual name → real providers. With several, pacman's own Required
+        // By says which of them the dependency holds on to.
+        let mut alias: HashMap<&str, Vec<&Package>> = HashMap::new();
         for pkg in &scan.packages {
             if !has_dep_graph(scan, &pkg.source_id) {
                 continue;
             }
             for provided in &pkg.provides {
-                alias.entry(provided.as_str()).or_insert(pkg.name.as_str());
+                alias.entry(provided.as_str()).or_default().push(pkg);
             }
         }
         // A name that is itself installed is never treated as an alias.
@@ -60,12 +60,20 @@ impl DepGraph {
             let alpm = has_dep_graph(scan, &pkg.source_id);
             for dep in &pkg.depends_on {
                 // Resolve a virtual dep to its real provider (libalpm only).
-                let target = if !alpm || installed.contains(dep.as_str()) {
-                    dep.as_str()
-                } else {
-                    alias.get(dep.as_str()).copied().unwrap_or(dep.as_str())
-                };
-                let to = dep_graph.get_or_insert(target);
+                let mut targets = vec![dep.as_str()];
+                if alpm
+                    && !installed.contains(dep.as_str())
+                    && let Some(providers) = alias.get(dep.as_str())
+                {
+                    targets = providers
+                        .iter()
+                        .filter(|p| p.required_by.contains(&pkg.name))
+                        .map(|p| p.name.as_str())
+                        .collect();
+                    if targets.is_empty() {
+                        targets.extend(providers.first().map(|p| p.name.as_str()));
+                    }
+                }
                 let edge = if alpm {
                     DependencyEdge {
                         kind: EdgeKind::Real,
@@ -80,7 +88,10 @@ impl DepGraph {
                         confidence: Confidence::Inferred,
                     }
                 };
-                dep_graph.graph.add_edge(from, to, edge);
+                for target in targets {
+                    let to = dep_graph.get_or_insert(target);
+                    dep_graph.graph.add_edge(from, to, edge);
+                }
             }
         }
         dep_graph
@@ -146,20 +157,21 @@ impl DepGraph {
     }
 
     /// Everything that transitively requires `name` (full removal-impact set),
-    /// DFS over incoming edges, capped at `max_depth` hops. Cycle-safe.
+    /// nearest first over incoming edges, capped at `max_depth` hops, so no
+    /// longer way to a package can hide what lies behind it. Cycle-safe.
     pub fn transitive_required_by(&self, name: &str, max_depth: u32) -> Vec<String> {
         let Some(&start) = self.index.get(name) else {
             return Vec::new();
         };
         let mut seen: HashSet<NodeIndex> = HashSet::new();
-        let mut stack: Vec<(NodeIndex, u32)> = vec![(start, 0)];
-        while let Some((node, depth)) = stack.pop() {
+        let mut queue = VecDeque::from([(start, 0)]);
+        while let Some((node, depth)) = queue.pop_front() {
             if depth >= max_depth {
                 continue;
             }
             for parent in self.graph.neighbors_directed(node, Direction::Incoming) {
                 if parent != start && seen.insert(parent) {
-                    stack.push((parent, depth + 1));
+                    queue.push_back((parent, depth + 1));
                 }
             }
         }
@@ -514,6 +526,21 @@ mod tests {
     }
 
     #[test]
+    fn pacman_says_which_provider_a_virtual_dep_holds() {
+        let mut s = scan();
+        let mut jre = pkg("jre17", InstallReason::Dependency, &[], &["java"]);
+        jre.required_by = vec!["app".into()];
+        s.packages.extend([
+            pkg("jre8", InstallReason::Dependency, &[], &["java"]),
+            jre,
+            pkg("app", InstallReason::Explicit, &["java"], &[]),
+        ]);
+        let g = DepGraph::build(&s);
+        assert_eq!(g.required_by("jre17"), ["app"]);
+        assert!(g.required_by("jre8").is_empty());
+    }
+
+    #[test]
     fn installed_name_is_never_shadowed_by_an_alias() {
         // A package that both exists and is provided by another must resolve
         // to itself.
@@ -537,6 +564,23 @@ mod tests {
         let shallow = g.transitive_required_by("glibc", 1);
         assert!(shallow.contains(&"firefox".to_string()));
         assert!(!shallow.contains(&"bash".to_string()));
+    }
+
+    #[test]
+    fn a_longer_way_never_hides_what_a_shorter_one_reaches() {
+        let mut s = scan();
+        let dep = |name, deps: &[&str]| pkg(name, InstallReason::Dependency, deps, &[]);
+        // base ← mid ← top ← far, and base ← top directly; in both orders.
+        for order in [["base", "mid"], ["mid", "base"]] {
+            s.packages = vec![
+                dep("base", &[]),
+                dep("mid", &["base"]),
+                dep("top", &order),
+                dep("far", &["top"]),
+            ];
+            let up = DepGraph::build(&s).transitive_required_by("base", 2);
+            assert_eq!(up, ["far", "mid", "top"]);
+        }
     }
 
     #[test]

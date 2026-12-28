@@ -16,7 +16,9 @@ use crate::cli::style::Styles;
 use crate::config::Config;
 use crate::executor::{self, InteractiveRunner, UpdateLog};
 use crate::format::human_bytes;
-use crate::model::{ActionPlan, Direction, MigrationReport, OverlapCandidate, PathKind};
+use crate::model::{
+    ActionPlan, Direction, MigrationReport, OverlapCandidate, PathKind, ScanResult,
+};
 use crate::planner;
 use crate::providers::SystemCommandRunner;
 use crate::scanner;
@@ -60,7 +62,7 @@ pub fn run(
     if !execute {
         return Ok(());
     }
-    execute_flow(config, &report, candidate, stdin_is_tty, styles)
+    execute_flow(config, &scan, &report, candidate, stdin_is_tty, styles)
 }
 
 /// The execution half: plan → confirm → copy → rollback block → offer
@@ -68,6 +70,7 @@ pub fn run(
 /// exact commands print before anything runs.
 fn execute_flow(
     config: &Config,
+    scan: &ScanResult,
     report: &MigrationReport,
     candidate: &OverlapCandidate,
     stdin_is_tty: bool,
@@ -117,14 +120,9 @@ fn execute_flow(
         );
     }
 
-    print!("{}", render_rollback(report, &backup_dir, styles));
+    print!("{}", render_rollback(report, &home, &backup_dir, styles));
 
     // In-flow removal offer (roadmap: user confirms after verifying).
-    let Some(removal) = planner::plan_removal(report, candidate) else {
-        return Ok(());
-    };
-    let tool = executor::sudo::detect(config);
-    let removal_cmd = executor::effective_command(&removal.steps[0], tool).join(" ");
     println!(
         "\n{}",
         styles.summary_updates(&format!(
@@ -133,6 +131,19 @@ fn execute_flow(
             report.direction.target()
         ))
     );
+    let graph = analyzer::DepGraph::build(scan);
+    let depth = config.why.max_depth;
+    let removal = match planner::plan_removal(report, candidate, scan, &graph, depth) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            println!("{}", styles.dim(&reason));
+            return Ok(());
+        }
+    };
+    let tool = executor::sudo::detect(config);
+    let removal_cmd =
+        crate::format::display_command(&executor::effective_command(&removal.steps[0], tool));
+    println!("nothing else installed needs it");
     print!(
         "{} {} ",
         styles.warn(&format!("remove the source side (`{removal_cmd}`)?")),
@@ -197,13 +208,13 @@ fn render_exec_plan(plan: &ActionPlan, backup_dir: Option<&Path>, s: &Styles) ->
 }
 
 /// The rollback block shown after the copy run, pure for testing.
-fn render_rollback(report: &MigrationReport, backup_dir: &Path, s: &Styles) -> String {
+fn render_rollback(report: &MigrationReport, home: &Path, backup_dir: &Path, s: &Styles) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "{}\n",
         s.title("rollback (if anything looks wrong)")
     ));
-    for line in planner::rollback_lines(report, backup_dir) {
+    for line in planner::rollback_lines(report, home, backup_dir) {
         out.push_str(&format!("  $ {line}\n"));
     }
     out
@@ -551,11 +562,11 @@ mod tests {
             Some(500),
             Confidence::Confirmed,
         )]);
-        let text = render_rollback(&r, Path::new("/b"), &plain());
+        let text = render_rollback(&r, Path::new("/h"), Path::new("/b"), &plain());
         assert!(text.contains("rollback"), "{text}");
         assert!(
             text.contains(
-                "$ rm -rf ~/.var/app/org.mozilla.firefox/.mozilla && cp -aT /b/0-.mozilla ~/.var/app/org.mozilla.firefox/.mozilla"
+                "$ rm -rf /h/.var/app/org.mozilla.firefox/.mozilla && cp -aT /b/0-.mozilla /h/.var/app/org.mozilla.firefox/.mozilla"
             ),
             "{text}"
         );

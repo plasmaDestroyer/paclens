@@ -2570,10 +2570,10 @@ fn migrate_footer_offers_run_then_remove() {
     assert!(!text.contains("R remove source"), "{text}");
 
     // A successful copy run arms R.
-    app.stage_removal(Some(crate::tui::app::StagedRemoval {
+    app.stage_removal(Some(Ok(crate::tui::app::StagedRemoval {
         plan: crate::model::ActionPlan { steps: Vec::new() },
         backup: Some("/b".to_string()),
-    }));
+    })));
     app.start_exec(10, 40, ExecKind::Migrate);
     app.exec_finish(report());
     let report = app.take_exec_report().expect("report");

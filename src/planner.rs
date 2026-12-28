@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use crate::analyzer::{Verdict, WhyDetail};
+use crate::analyzer::{DepGraph, Verdict, WhyDetail, WhyReport, why_package};
 use crate::model::{
     ActionKind, ActionPlan, ActionStep, Confidence, Direction, FlatpakScope, MigrationReport,
     OverlapCandidate, Package, PathKind, PathMapping, ScanResult, SourceId, SourceKind,
@@ -454,21 +454,24 @@ pub fn plan_migration(
 
 /// The rollback instructions for a migration plan: shown after
 /// the run and never executed by paclens. Targets that were backed up restore
-/// from the backup; targets the run created fresh just get removed.
-pub fn rollback_lines(report: &MigrationReport, backup_dir: &Path) -> Vec<String> {
-    let backup = backup_dir.display();
+/// from the backup; targets the run created fresh just get removed. Quoted,
+/// since these are pasted into a shell.
+pub fn rollback_lines(report: &MigrationReport, home: &Path, backup_dir: &Path) -> Vec<String> {
+    let line = |argv: &[&str]| {
+        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+        crate::format::display_command(&argv)
+    };
     actionable(report)
         .iter()
         .map(|(i, m)| {
             let (_, _, to, to_bytes) = m.endpoints(report.direction);
-            if to_bytes.is_some() {
-                format!(
-                    "rm -rf {to} && cp -aT {backup}/{} {to}",
-                    backup_leaf(*i, to)
-                )
-            } else {
-                format!("rm -rf {to}")
+            let target = expand(home, to);
+            let remove = line(&["rm", "-rf", &target]);
+            if to_bytes.is_none() {
+                return remove;
             }
+            let saved = backup_dir.join(backup_leaf(*i, to)).display().to_string();
+            format!("{remove} && {}", line(&["cp", "-aT", &saved, &target]))
         })
         .collect()
 }
@@ -758,52 +761,34 @@ pub fn plan_restart(units: &[crate::analyzer::StaleUnit], system: bool) -> Actio
     ActionPlan { steps }
 }
 
-/// The source side's removal plan — built only after the user
-/// verified the target works, and always behind its own confirmation. `None`
-/// when the candidate is missing that side.
-pub fn plan_removal(report: &MigrationReport, candidate: &OverlapCandidate) -> Option<ActionPlan> {
-    let (source_id, targets, command, requires_sudo) = match report.direction {
-        // Migrating to flatpak → the native package goes. pacman does the
-        // removing even for AUR packages, so the step is pacman's (and sudo's).
-        Direction::ToFlatpak => {
-            let p = candidate.native_package.as_ref()?;
-            (
-                SourceId::pacman(),
-                vec![p.name.clone()],
-                vec!["pacman".to_string(), "-Rns".to_string(), p.name.clone()],
-                true,
-            )
-        }
-        // Migrating to native → the flatpak goes; the scope flag follows the
-        // package, not the source. flatpak prompts for confirmation itself
-        // (no -y).
-        Direction::ToNative => {
-            let app = candidate.flatpak_app.as_ref()?;
-            let (command, target, privileged) = flatpak_uninstall(
-                &app.name,
-                app.scope,
-                app.installation.as_deref(),
-                app.flatpak_ref.as_deref(),
-            )?;
-            (app.source_id.clone(), vec![target], command, privileged)
-        }
+/// The source side's removal plan: offered only after the user verified the
+/// target works, always behind its own confirmation, and held to the same
+/// verdict as any other removal ([`plan_remove`]).
+pub fn plan_removal(
+    report: &MigrationReport,
+    candidate: &OverlapCandidate,
+    scan: &ScanResult,
+    graph: &DepGraph,
+    depth: u32,
+) -> Result<ActionPlan, String> {
+    let side = match report.direction {
+        Direction::ToFlatpak => candidate.native_package.as_ref(),
+        Direction::ToNative => candidate.flatpak_app.as_ref(),
     };
-    Some(ActionPlan {
-        steps: vec![ActionStep {
-            label: source_id.to_string(),
-            source_id,
-            kind: ActionKind::Remove,
-            targets,
-            command,
-            privileged: requires_sudo,
-            // `pacman -Rns` and `flatpak uninstall` both ask first — neither
-            // command carries a "yes to everything" flag, deliberately.
-            interactive: true,
-            // pacman removes the native side; flatpak's uninstall takes no lock.
-            pacman_db: report.direction == Direction::ToFlatpak,
-            after: None,
-        }],
-    })
+    let pkg = side
+        .and_then(|side| {
+            scan.packages.iter().find(|p| {
+                p.name == side.name
+                    && p.source_id == side.source_id
+                    && p.installation == side.installation
+                    && p.flatpak_ref == side.flatpak_ref
+            })
+        })
+        .ok_or("the source side is not installed")?;
+    match why_package(scan, graph, pkg, depth) {
+        WhyReport::Found(why) => plan_remove(&why, pkg),
+        WhyReport::NotFound { .. } => Err(format!("{} is not installed", pkg.name)),
+    }
 }
 
 /// Where a migration's backups land:
@@ -1802,16 +1787,20 @@ mod tests {
                 ),
             ],
         );
-        let lines = rollback_lines(&r, Path::new("/backups/ff/1"));
+        let lines = rollback_lines(&r, Path::new("/h/me"), Path::new("/backups/ff/1"));
         assert_eq!(
             lines,
             vec![
-                "rm -rf ~/.var/app/org.mozilla.firefox/.mozilla && \
-                 cp -aT /backups/ff/1/0-.mozilla ~/.var/app/org.mozilla.firefox/.mozilla",
-                "rm -rf ~/.var/app/org.mozilla.firefox/config/firefox",
+                "rm -rf /h/me/.var/app/org.mozilla.firefox/.mozilla && \
+                 cp -aT /backups/ff/1/0-.mozilla /h/me/.var/app/org.mozilla.firefox/.mozilla",
+                "rm -rf /h/me/.var/app/org.mozilla.firefox/config/firefox",
             ],
             "{lines:?}"
         );
+        let spaced = mapping(PathKind::Config, "~/a", "~/.config/Foo Bar", Some(1), None);
+        let r = report(Direction::ToFlatpak, vec![spaced]);
+        let lines = rollback_lines(&r, Path::new("/h/me"), Path::new("/b"));
+        assert_eq!(lines, ["rm -rf '/h/me/.config/Foo Bar'"]);
     }
 
     fn found(source: SourceId, name: &str, repo: &str) -> crate::providers::search::Hit {
@@ -1920,10 +1909,53 @@ mod tests {
         }
     }
 
+    /// [`plan_removal`] on a scan that holds both sides of `c`.
+    fn removal(r: &MigrationReport, c: &OverlapCandidate) -> Result<ActionPlan, String> {
+        removal_with(r, c, |_| {})
+    }
+
+    fn removal_with(
+        r: &MigrationReport,
+        c: &OverlapCandidate,
+        change: impl FnOnce(&mut ScanResult),
+    ) -> Result<ActionPlan, String> {
+        let mut scan = scan();
+        scan.packages = [&c.native_package, &c.flatpak_app]
+            .into_iter()
+            .flatten()
+            .map(|side| {
+                let mut p = flatpak_pkg(&side.name, FlatpakScope::User);
+                p.source_id = side.source_id.clone();
+                p.scope = side.scope;
+                p.installation = side.installation.clone();
+                p.flatpak_ref = side.flatpak_ref.clone();
+                p.install_reason = crate::model::InstallReason::Explicit;
+                p
+            })
+            .collect();
+        change(&mut scan);
+        plan_removal(r, c, &scan, &DepGraph::build(&scan), 5)
+    }
+
+    #[test]
+    fn a_source_side_something_needs_stays() {
+        let r = report(Direction::ToFlatpak, Vec::new());
+        let err = removal_with(&r, &candidate(), |scan| {
+            let mut user = scan.packages[0].clone();
+            user.name = "firefox-theme".into();
+            user.depends_on = vec!["firefox".into()];
+            scan.packages.push(user);
+        })
+        .unwrap_err();
+        assert_eq!(err, "firefox stays: needed by firefox-theme");
+        let gone = removal_with(&r, &candidate(), |scan| scan.packages.clear());
+        assert!(gone.is_err());
+    }
+
     #[test]
     fn removal_plan_to_flatpak_removes_native_via_sudo_pacman() {
         let r = report(Direction::ToFlatpak, Vec::new());
-        let plan = plan_removal(&r, &candidate()).expect("plan");
+        let plan = removal(&r, &candidate()).expect("plan");
         assert!(plan.requires_sudo());
         let step = &plan.steps[0];
         assert_eq!(step.kind, ActionKind::Remove);
@@ -1936,7 +1968,7 @@ mod tests {
     #[test]
     fn removal_plan_to_native_uninstalls_the_flatpak_unprivileged() {
         let r = report(Direction::ToNative, Vec::new());
-        let plan = plan_removal(&r, &candidate()).expect("plan");
+        let plan = removal(&r, &candidate()).expect("plan");
         assert!(!plan.requires_sudo());
         let step = &plan.steps[0];
         assert_eq!(step.source_id, SourceId::flatpak());
@@ -1961,20 +1993,20 @@ mod tests {
         app.scope = Some(FlatpakScope::System);
         app.installation = Some("system".into());
         let r = report(Direction::ToNative, Vec::new());
-        let plan = plan_removal(&r, &c).expect("plan");
+        let plan = removal(&r, &c).expect("plan");
         assert!(plan.requires_sudo());
         assert!(plan.steps[0].privileged);
         assert_eq!(plan.steps[0].command[2], "--system");
         c.flatpak_app.as_mut().unwrap().installation = Some("office".into());
         assert_eq!(
-            plan_removal(&r, &c).unwrap().steps[0].command[2],
+            removal(&r, &c).unwrap().steps[0].command[2],
             "--installation=office"
         );
         c.flatpak_app.as_mut().unwrap().installation = None;
-        assert!(plan_removal(&r, &c).is_none());
+        assert!(removal(&r, &c).is_err());
         c = candidate();
         c.flatpak_app.as_mut().unwrap().flatpak_ref = None;
-        assert!(plan_removal(&r, &c).is_none());
+        assert!(removal(&r, &c).is_err());
     }
 
     #[test]
@@ -1982,7 +2014,7 @@ mod tests {
         let mut c = candidate();
         c.native_package = None;
         let r = report(Direction::ToFlatpak, Vec::new());
-        assert!(plan_removal(&r, &c).is_none());
+        assert!(removal(&r, &c).is_err());
     }
 
     /// The split `--parallel` runs on, declared per step and never read out

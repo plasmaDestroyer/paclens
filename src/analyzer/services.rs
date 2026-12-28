@@ -263,7 +263,7 @@ pub fn stale_units(processes: &[StaleProcess]) -> Vec<StaleUnit> {
         let (Some(unit), Some(scope)) = (p.unit.as_ref(), p.scope) else {
             continue;
         };
-        match out.iter_mut().find(|u| &u.unit == unit) {
+        match out.iter_mut().find(|u| &u.unit == unit && u.scope == scope) {
             Some(existing) => {
                 if !existing.processes.contains(&p.comm) {
                     existing.processes.push(p.comm.clone());
@@ -388,6 +388,20 @@ mod tests {
             units[1].restart_command(),
             Some("sudo systemctl restart nginx.service".to_string())
         );
+    }
+
+    #[test]
+    fn the_same_name_for_user_and_system_is_two_units() {
+        let units = stale_units(&[
+            proc(1, "a", "0::/system.slice/sync.service"),
+            proc(
+                2,
+                "b",
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/sync.service",
+            ),
+        ]);
+        assert_eq!(units.len(), 2);
+        assert_ne!(units[0].scope, units[1].scope);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::cli::style::Styles;
 use crate::config::Config;
 use crate::executor::{self, StepStatus, UpdateLog};
 use crate::model::{ActionKind, ActionPlan, ActionStep, Package, SourceId};
+use crate::providers::SystemCommandRunner;
 use crate::scanner::cache::{Cache, cache_dir};
 use crate::update_view::live::{ViewOptions, ViewRunner};
 
@@ -23,11 +24,14 @@ pub fn run(
     stdin_is_tty: bool,
     styles: &Styles,
 ) -> anyhow::Result<()> {
-    if let Err(reason) = check(args) {
-        anyhow::bail!("refused: {reason} — run pacman directly for this");
-    }
+    let upgrades = check(args)
+        .map_err(|reason| anyhow::anyhow!("refused: {reason} — run pacman directly for this"))?;
     if !stdin_is_tty {
         anyhow::bail!("pacman needs a terminal for its own prompts");
+    }
+    if !upgrades {
+        let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
+        whole_system(crate::providers::pacman::pending(&runner)?)?;
     }
     let plan = ActionPlan {
         steps: vec![ActionStep {
@@ -47,7 +51,7 @@ pub fn run(
     let report = executor::execute(
         &plan,
         &ViewRunner {
-            opts: view_options(styles, false),
+            opts: view_options(config, styles, false),
         },
         &mut UpdateLog::open_default()?,
         executor::sudo::detect(config),
@@ -55,14 +59,24 @@ pub fn run(
     outcome(report.steps.first().map(|s| &s.status))
 }
 
+/// Design §3: nothing goes in ahead of the rest of the system.
+fn whole_system(pending: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        pending == 0,
+        "refused: {} pending, so -S alone is a partial upgrade (design §3) — use -Syu",
+        crate::format::count(pending, "update")
+    );
+    Ok(())
+}
+
 /// How the view runs here and in `update`. `primed`: a `sudo -v` on this
 /// terminal came first (see [`ViewOptions::primed`]).
-pub(crate) fn view_options(styles: &Styles, primed: bool) -> ViewOptions {
+pub(crate) fn view_options(config: &Config, styles: &Styles, primed: bool) -> ViewOptions {
     ViewOptions {
         styles: styles.clone(),
         live: std::io::stdout().is_terminal(),
         keys: true,
-        installed: installed(),
+        installed: installed(config),
         log: PathBuf::from(PACMAN_LOG),
         log_from: crate::scanner::pacman_log_mark(),
         transcript_dir: cache_dir().ok(),
@@ -84,8 +98,8 @@ fn outcome(status: Option<&StepStatus>) -> anyhow::Result<()> {
 
 /// name → version from the scan cache, for the old version in the plan;
 /// empty when there is no cache.
-fn installed() -> HashMap<String, String> {
-    let scan = Cache::locate().and_then(|c| c.read()).ok().flatten();
+fn installed(config: &Config) -> HashMap<String, String> {
+    let scan = Cache::locate(config).and_then(|c| c.read()).ok().flatten();
     scan.map(|s| pacman_versions(s.packages))
         .unwrap_or_default()
 }
@@ -147,18 +161,18 @@ fn resolve(name: &str) -> Option<(&'static str, bool)> {
 
 /// `Err(reason)` when pacman would run with arguments the passthrough refuses.
 /// The rules apply in a fixed order, so the reason is the first one that holds.
+/// `Ok` says whether the whole system is upgraded along with it.
 ///
 /// getopt_long reads options anywhere by default, but with `POSIXLY_CORRECT`
 /// set it stops at the first target, so `-Sy foo -u` is a partial upgrade
 /// there. Both readings must pass; the permuting one reports first.
-pub fn check(args: &[String]) -> Result<(), &'static str> {
-    rules(args, false)?;
-    rules(args, true)
+pub fn check(args: &[String]) -> Result<bool, &'static str> {
+    Ok(rules(args, false)? & rules(args, true)?)
 }
 
 /// Parses `args` as getopt_long does (stopping at the first target when
 /// `posix`) and applies the refusal rules to what it found.
-fn rules(args: &[String], posix: bool) -> Result<(), &'static str> {
+fn rules(args: &[String], posix: bool) -> Result<bool, &'static str> {
     let mut longs: Vec<&str> = Vec::new();
     let mut shorts = String::new();
     let mut it = args.iter();
@@ -244,10 +258,11 @@ fn rules(args: &[String], posix: bool) -> Result<(), &'static str> {
     {
         return Err("only installs and upgrades (-S)");
     }
-    if (short('y') || long("refresh")) && !(short('u') || long("sysupgrade")) {
+    let upgrades = short('u') || long("sysupgrade");
+    if (short('y') || long("refresh")) && !upgrades {
         return Err("-y without -u is a partial upgrade (design §3)");
     }
-    Ok(())
+    Ok(upgrades)
 }
 
 #[cfg(test)]
@@ -298,7 +313,22 @@ mod tests {
         assert!(outcome(Some(&StepStatus::Succeeded)).is_ok());
     }
 
-    fn c(args: &[&str]) -> Result<(), &'static str> {
+    #[test]
+    fn a_plain_install_waits_for_pending_updates() {
+        assert_eq!(c(&["-S", "foo"]), Ok(false));
+        assert_eq!(c(&["-Su", "foo"]), Ok(true));
+        assert_eq!(c(&["-S", "--sysupgrade", "foo"]), Ok(true));
+        // With POSIXLY_CORRECT this -u is a target.
+        assert_eq!(c(&["-S", "foo", "-u"]), Ok(false));
+        assert!(whole_system(0).is_ok());
+        let err = whole_system(1).unwrap_err().to_string();
+        assert!(
+            err.contains("1 update pending") && err.contains("-Syu"),
+            "{err}"
+        );
+    }
+
+    fn c(args: &[&str]) -> Result<bool, &'static str> {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         check(&args)
     }
@@ -489,45 +519,45 @@ mod tests {
 
     #[test]
     fn allows_option_after_a_target_when_both_readings_pass() {
-        assert_eq!(c(&["-S", "foo", "--needed"]), Ok(()));
-        assert_eq!(c(&["-Syu", "foo"]), Ok(()));
+        assert_eq!(c(&["-S", "foo", "--needed"]), Ok(false));
+        assert_eq!(c(&["-Syu", "foo"]), Ok(true));
     }
 
     #[test]
     fn allows_sysupgrade() {
-        assert_eq!(c(&["-Syu"]), Ok(()));
-        assert_eq!(c(&["-Syyu"]), Ok(()));
+        assert_eq!(c(&["-Syu"]), Ok(true));
+        assert_eq!(c(&["-Syyu"]), Ok(true));
     }
 
     #[test]
     fn allows_install() {
-        assert_eq!(c(&["-S", "foo"]), Ok(()));
-        assert_eq!(c(&["-S", "--needed", "foo", "bar"]), Ok(()));
+        assert_eq!(c(&["-S", "foo"]), Ok(false));
+        assert_eq!(c(&["-S", "--needed", "foo", "bar"]), Ok(false));
     }
 
     #[test]
     fn allows_ignore_with_value() {
-        assert_eq!(c(&["-Syu", "--ignore", "linux"]), Ok(()));
+        assert_eq!(c(&["-Syu", "--ignore", "linux"]), Ok(true));
     }
 
     #[test]
     fn allows_split_shorts() {
-        assert_eq!(c(&["-S", "-y", "-u"]), Ok(()));
+        assert_eq!(c(&["-S", "-y", "-u"]), Ok(true));
     }
 
     #[test]
     fn allows_color_inline_value() {
-        assert_eq!(c(&["-Su", "--color=always"]), Ok(()));
+        assert_eq!(c(&["-Su", "--color=always"]), Ok(true));
     }
 
     #[test]
     fn allows_long_operation_and_prefix() {
-        assert_eq!(c(&["--sync", "--refresh", "--sysupg"]), Ok(()));
+        assert_eq!(c(&["--sync", "--refresh", "--sysupg"]), Ok(true));
     }
 
     #[test]
     fn args_after_double_dash_are_targets() {
-        assert_eq!(c(&["-S", "--", "--noconfirm"]), Ok(()));
+        assert_eq!(c(&["-S", "--", "--noconfirm"]), Ok(false));
     }
 
     #[test]
