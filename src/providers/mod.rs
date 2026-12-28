@@ -103,7 +103,10 @@ impl CommandRunner for SystemCommandRunner {
         // Drain the pipes on threads so a chatty child can't deadlock on a
         // full pipe while we wait.
         let records = std::sync::Arc::new(AtomicUsize::new(0));
-        let drain = |reader: Option<Box<dyn Read + Send>>| {
+        // Each reader holds a sender until EOF. The last one wakes the
+        // caller immediately, even for commands shorter than a progress tick.
+        let (tx, pipes) = std::sync::mpsc::channel::<()>();
+        let drain = |reader: Option<Box<dyn Read + Send>>, done| {
             let records = records.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
@@ -115,21 +118,30 @@ impl CommandRunner for SystemCommandRunner {
                         }
                     }
                 }
+                drop(done);
                 buf
             })
         };
-        let stdout = drain(child.stdout.take().map(|s| Box::new(s) as _));
-        let stderr = drain(child.stderr.take().map(|s| Box::new(s) as _));
+        let stdout = drain(child.stdout.take().map(|s| Box::new(s) as _), tx.clone());
+        let stderr = drain(child.stderr.take().map(|s| Box::new(s) as _), tx);
 
         let started = std::time::Instant::now();
         let mut reported = 0;
+        let mut exited = None;
+        let mut drained = false;
+        let mut retry_ms = 1;
         let status = loop {
             let count = records.load(Ordering::Relaxed);
             if count > reported {
                 reported = count;
                 seen(count);
             }
-            if let Some(status) = child.try_wait()? {
+            if exited.is_none() {
+                exited = child.try_wait()?;
+            }
+            // A helper can exit while a descendant still holds its pipes.
+            // Keep the timeout in force until joining both readers is safe.
+            if drained && let Some(status) = exited {
                 break status;
             }
             if !self.timeout.is_zero() && started.elapsed() > self.timeout {
@@ -143,7 +155,16 @@ impl CommandRunner for SystemCommandRunner {
                     ),
                 ));
             }
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            if drained {
+                // A process may close both streams before it exits.
+                std::thread::sleep(std::time::Duration::from_millis(retry_ms));
+                retry_ms = (retry_ms * 2).min(15);
+            } else {
+                drained = matches!(
+                    pipes.recv_timeout(std::time::Duration::from_millis(15)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+                );
+            }
         };
 
         let stdout = stdout.join().unwrap_or_default();
@@ -346,6 +367,17 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(5),
             "did not kill promptly"
         );
+    }
+
+    #[test]
+    fn provider_timeout_covers_pipes_inherited_after_exit() {
+        let runner = SystemCommandRunner {
+            timeout: std::time::Duration::from_millis(100),
+        };
+        let err = runner
+            .run("sh", &["-c", "sleep 0.4 &"])
+            .expect_err("pipe still open");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]

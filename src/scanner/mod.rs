@@ -613,7 +613,7 @@ pub fn load_cached(
 /// is logged but non-fatal — the in-memory result is still returned
 /// (design §11 recovery table).
 pub fn scan_and_store(runner: &dyn CommandRunner, config: &Config) -> anyhow::Result<ScanResult> {
-    scan_and_store_with(runner, config, &|_| {})
+    scan_and_store_inner(runner, config, None)
 }
 
 /// What a running scan tells its caller.
@@ -642,8 +642,16 @@ pub fn scan_and_store_with(
     config: &Config,
     progress: &dyn Fn(Progress),
 ) -> anyhow::Result<ScanResult> {
+    scan_and_store_inner(runner, config, Some(progress))
+}
+
+fn scan_and_store_inner(
+    runner: &dyn CommandRunner,
+    config: &Config,
+    progress: Option<&dyn Fn(Progress)>,
+) -> anyhow::Result<ScanResult> {
     let cache = cache::Cache::locate()?;
-    let mut scan = scan_with_progress(runner, config, progress);
+    let mut scan = scan_inner(runner, config, progress);
     check_npm(&mut scan, runner);
     if scan
         .packages
@@ -787,12 +795,19 @@ pub fn check_npm(scan: &mut ScanResult, runner: &dyn CommandRunner) {
 /// Detects provider availability on PATH, then delegates to [`assemble`].
 ///
 /// Reports partial results as each lane lands: the TUI opens on the dashboard
-/// and fills it in, so it wants every partial; the CLI wants the answer and
-/// passes a sink that drops them.
+/// and fills it in. CLI scans skip building intermediate snapshots.
 pub fn scan_with_progress(
     runner: &dyn CommandRunner,
     config: &Config,
     progress: &dyn Fn(Progress),
+) -> ScanResult {
+    scan_inner(runner, config, Some(progress))
+}
+
+fn scan_inner(
+    runner: &dyn CommandRunner,
+    config: &Config,
+    progress: Option<&dyn Fn(Progress)>,
 ) -> ScanResult {
     let pacman_available = PacmanProvider::new(runner).is_available();
     let flatpak_available = FlatpakProvider::new(runner).is_available();
@@ -970,7 +985,7 @@ fn assemble(
     found: Availability,
     aur_helper: aur::HelperChoice,
     home_dir: Option<&Path>,
-    progress: &dyn Fn(Progress),
+    progress: Option<&dyn Fn(Progress)>,
 ) -> ScanResult {
     let Availability {
         pacman: pacman_available,
@@ -1002,23 +1017,28 @@ fn assemble(
     let mut check_ms = std::collections::BTreeMap::new();
     // The sources exist from the moment their binaries are found: the first
     // frame the user sees is a dashboard with rows, not a splash.
-    let partial = |scan| progress(Progress::Partial(Box::new(scan)));
-    partial(compose(
-        &parts,
-        &ComposeInput {
-            now,
-            config,
-            lanes,
-            pacman_available,
-            flatpak_available,
-            checkupdates_available,
-            cargo_available,
-            simple_available,
-            aur_helper: &aur_helper,
-        },
-    ));
+    let input = ComposeInput {
+        now,
+        config,
+        lanes,
+        pacman_available,
+        flatpak_available,
+        checkupdates_available,
+        cargo_available,
+        simple_available,
+        aur_helper: &aur_helper,
+    };
+    let partial = |parts: &Parts| {
+        if let Some(report) = progress {
+            report(Progress::Partial(Box::new(compose(parts, &input))));
+        }
+    };
+    partial(&parts);
 
-    std::thread::scope(|s| {
+    let (news, mirror) = std::thread::scope(|s| {
+        // Neither advisory needs the inventory. Keep it off the source
+        // channel so it cannot delay a row or trigger another snapshot.
+        let advisories = s.spawn(|| network(runner, config, lanes.pacman));
         let (tx, rx) = std::sync::mpsc::channel::<LaneResult>();
 
         let pacman_tx = tx.clone();
@@ -1230,7 +1250,9 @@ fn assemble(
                     if phase == Phase::Checking {
                         checking.insert(id.clone(), std::time::Instant::now());
                     }
-                    progress(Progress::Phase(id, phase));
+                    if let Some(report) = progress {
+                        report(Progress::Phase(id, phase));
+                    }
                     continue;
                 }
                 LaneResult::InventoryError(id, error) => {
@@ -1254,44 +1276,16 @@ fn assemble(
                 LaneResult::AurForeign(names) => parts.foreign = Some(names),
                 LaneResult::AurUpdates(ups) => parts.aur_updates = Some(ups),
             }
-            partial(compose(
-                &parts,
-                &ComposeInput {
-                    now,
-                    config,
-                    lanes,
-                    pacman_available,
-                    flatpak_available,
-                    checkupdates_available,
-                    cargo_available,
-                    simple_available,
-                    aur_helper: &aur_helper,
-                },
-            ));
+            partial(&parts);
         }
+        advisories.join().unwrap_or_default()
     });
 
-    let mut scan = compose(
-        &parts,
-        &ComposeInput {
-            now,
-            config,
-            lanes,
-            pacman_available,
-            flatpak_available,
-            checkupdates_available,
-            cargo_available,
-            simple_available,
-            aur_helper: &aur_helper,
-        },
-    );
-    // The rest of the scan is local and quick, and none of it belongs to a
-    // source row, so it lands with the finished result rather than partway.
+    let mut scan = compose(&parts, &input);
     scan.kernel = read_running_kernel();
     (scan.pacfiles, scan.pacfiles_checked) = find_pacfiles(&config.cleanup.config_dirs);
-    // Network round trips, so they run after the lanes rather than holding a
-    // row: nothing on the source table waits for them.
-    (scan.news, scan.mirror) = network(runner, config, lanes.pacman);
+    scan.news = news;
+    scan.mirror = mirror;
     // What each repo serves, against what pacman accepts (#78): one local
     // `pacman -Si`, after the lanes, because it needs the repo list.
     if lanes.pacman
@@ -1879,6 +1873,57 @@ mod tests {
     }
 
     #[test]
+    fn news_can_start_before_the_update_check_finishes() {
+        use std::sync::{Mutex, mpsc};
+        struct Runner {
+            news: mpsc::Sender<()>,
+            started: Mutex<mpsc::Receiver<()>>,
+        }
+        impl CommandRunner for Runner {
+            fn run(
+                &self,
+                bin: &str,
+                args: &[&str],
+            ) -> std::io::Result<crate::providers::CommandOutput> {
+                if bin == "curl" && args.contains(&crate::providers::news::FEED) {
+                    self.news.send(()).unwrap();
+                }
+                if bin == "checkupdates" {
+                    self.started
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_secs(3))
+                        .expect("news should not wait for checkupdates");
+                }
+                full_runner().run(bin, args)
+            }
+        }
+        let (news, started) = mpsc::channel();
+        let mut config = Config::default();
+        config.scan.mirror_check = false;
+        config.scan.arch_news = true;
+        config.scan.stale_services = false;
+        let scan = assemble(
+            &Runner {
+                news,
+                started: Mutex::new(started),
+            },
+            &config,
+            Availability {
+                pacman: true,
+                flatpak: false,
+                checkupdates: true,
+                cargo: false,
+                simple: 0,
+            },
+            HC::None,
+            None,
+            None,
+        );
+        assert!(!scan.updates.is_empty());
+    }
+
+    #[test]
     fn the_mirror_check_runs_only_with_its_knob_and_pacman() {
         use crate::providers::test_support::MockRunner;
         let runner = MockRunner::new().with(
@@ -2145,7 +2190,7 @@ mod tests {
             },
             HC::None,
             Some(Path::new("/home/t")),
-            &|_| {},
+            None,
         );
         assert_eq!(
             scan.flatpak_profile_sizes.get("org.mozilla.firefox"),
@@ -2205,7 +2250,7 @@ mod tests {
             },
             HC::None,
             Some(Path::new("/home/t")),
-            &|_| {},
+            None,
         );
         assert_eq!(scan.profile_dir_sizes.get("~/.mozilla"), Some(&1200));
         assert_eq!(
@@ -2237,7 +2282,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         assert!(scan.profile_dir_sizes.is_empty());
 
@@ -2254,7 +2299,7 @@ mod tests {
             },
             HC::None,
             Some(Path::new("/home/t")),
-            &|_| {},
+            None,
         );
         assert!(scan.profile_dir_sizes.is_empty());
     }
@@ -2273,7 +2318,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         assert!(scan.flatpak_profile_sizes.is_empty());
     }
@@ -2327,7 +2372,7 @@ mod tests {
                 },
                 HC::Detected(aur::AurHelper::Paru),
                 None,
-                &|_| {},
+                None,
             );
             assert_eq!(scan.aur_only.contains("antigravity"), allowed, "{list}");
         }
@@ -2353,7 +2398,7 @@ mod tests {
             },
             HC::Detected(aur::AurHelper::Paru),
             None,
-            &|_| {},
+            None,
         );
         let local = scan
             .packages
@@ -2409,7 +2454,7 @@ mod tests {
             },
             HC::Detected(aur::AurHelper::Yay),
             None,
-            &|_| {},
+            None,
         );
         assert_eq!(scan.aur_helper.helper(), Some(aur::AurHelper::Yay));
         assert!(
@@ -2436,7 +2481,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         assert_eq!(scan.aur_helper.helper(), None);
         let aur_source = scan
@@ -2465,7 +2510,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         let local = scan
             .packages
@@ -2503,7 +2548,7 @@ mod tests {
             },
             HC::Detected(aur::AurHelper::Paru),
             None,
-            &|_| {},
+            None,
         );
         let bash = scan.packages.iter().find(|p| p.name == "bash").unwrap();
         assert_eq!(bash.source_id, SourceId::pacman());
@@ -2528,7 +2573,7 @@ mod tests {
             },
             HC::Detected(aur::AurHelper::Paru),
             None,
-            &|_| {},
+            None,
         );
         // None of the live foreign names exist in QI_SMALL — no relabels,
         // but the updates still land under aur.
@@ -2577,11 +2622,11 @@ mod tests {
             },
             HC::None,
             Some(Path::new("/home/u")),
-            &|event| {
+            Some(&|event| {
                 if let Progress::Phase(id, phase) = event {
                     seen.lock().expect("lock").push((id, phase));
                 }
-            },
+            }),
         );
         let seen = seen.into_inner().expect("lock");
         let of = |id: SourceId| -> Vec<Phase> {
@@ -2621,11 +2666,11 @@ mod tests {
             },
             HC::None,
             None,
-            &|event| {
+            Some(&|event| {
                 if let Progress::Partial(scan) = event {
                     seen.lock().expect("lock").push(scan);
                 }
-            },
+            }),
         );
         let seen = seen.into_inner().expect("lock");
         let first = seen.first().expect("a partial before any lane lands");
@@ -2732,7 +2777,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         // pacman + aur + flatpak + cargo, plus one row per simple source.
         // Flatpak is one source: one tool updates both installations.
@@ -2787,7 +2832,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         let brew = scan
             .sources
@@ -2834,7 +2879,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         let brew = scan
             .sources
@@ -2868,7 +2913,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         let pacman = with
             .sources
@@ -2889,7 +2934,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         let pacman = without
             .sources
@@ -2928,7 +2973,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         assert!(scan.sources.iter().all(|s| s.id != SourceId::pacman()));
         assert!(
@@ -2958,7 +3003,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         assert!(
             scan.sources.iter().any(|s| s.id == SourceId::flatpak()),
@@ -3008,7 +3053,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         assert!(
             scan.sources
@@ -3047,7 +3092,7 @@ mod tests {
             },
             HC::None,
             None,
-            &|_| {},
+            None,
         );
         assert!(scan.packages.is_empty());
         assert!(scan.updates.is_empty());
@@ -3122,7 +3167,7 @@ mod tests {
             },
             HC::Detected(aur::AurHelper::Paru),
             Some(Path::new("/home/t")),
-            &|_| {},
+            None,
         );
         assert_eq!(
             scan.cache_sizes.pacman_cache_reclaimable_bytes,
@@ -3143,7 +3188,7 @@ mod tests {
             },
             HC::Detected(aur::AurHelper::Paru),
             None,
-            &|_| {},
+            None,
         );
         assert_eq!(scan.cache_sizes.pacman_cache_reclaimable_bytes, None);
         assert_eq!(scan.cache_sizes.aur_cache_bytes, None);
@@ -3173,7 +3218,7 @@ mod tests {
             },
             HC::Detected(aur::AurHelper::Yay),
             Some(Path::new("/home/t")),
-            &|_| {},
+            None,
         );
         assert_eq!(scan.cache_sizes.aur_cache_bytes, Some(700));
     }
@@ -3200,7 +3245,7 @@ mod tests {
             },
             HC::None,
             Some(Path::new("/home/t")),
-            &|_| {},
+            None,
         );
         assert_eq!(scan.cache_sizes.aur_cache_bytes, None);
     }

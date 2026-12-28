@@ -28,7 +28,6 @@ use crate::scanner;
 const CUT_AT: usize = 20;
 
 struct Answer {
-    scan: ScanResult,
     found: Result<Found, String>,
     facts: HashMap<String, Vec<(String, String)>>,
 }
@@ -81,6 +80,10 @@ impl SearchView {
         }
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.job.is_some() || self.check.is_some()
+    }
+
     /// Make the commands for what is picked; false when nothing is.
     pub fn prepare<R: CommandRunner>(
         &mut self,
@@ -89,13 +92,16 @@ impl SearchView {
         tool: Option<String>,
         run: bool,
     ) -> bool {
-        let (picks, scan) = (self.picks(), self.scan.clone());
+        let (picks, mut scan) = (self.picks(), self.scan.clone());
         if picks.is_empty() {
             return false;
         }
         let (tx, made) = mpsc::channel();
         std::thread::spawn(move || {
             let runner = runner();
+            if picks.iter().any(|hit| hit.source == SourceId::npm()) {
+                scanner::check_npm(&mut scan, &runner);
+            }
             let made = prepare(&runner, &scan, &picks, false, &update, tool.as_deref());
             // A mark can be older than the settings of its tool. Asked last:
             // pacman can take a while, and they can change meanwhile.
@@ -163,12 +169,9 @@ impl SearchView {
         self.typing = false;
         self.error = None;
         let (tx, rx) = mpsc::channel();
-        let (words, mut scan) = (self.asked.clone(), self.scan.clone());
+        let (words, scan) = (self.asked.clone(), self.scan.clone());
         std::thread::spawn(move || {
             let runner = runner();
-            if scan.sources.iter().any(|s| s.id == SourceId::npm()) {
-                scanner::check_npm(&mut scan, &runner);
-            }
             let found =
                 look(&runner, &scan, &Default::default(), &words).map_err(|e| format!("{e:#}"));
             let facts = found
@@ -176,7 +179,7 @@ impl SearchView {
                 .map(|f| search::facts(&runner, &f.hits))
                 .unwrap_or_default();
             // Nobody listens any more when a newer search replaced this one.
-            let _ = tx.send(Answer { scan, found, facts });
+            let _ = tx.send(Answer { found, facts });
         });
         self.job = Some(rx);
     }
@@ -190,7 +193,6 @@ impl SearchView {
                 self.error = Some("the search stopped, try again".into());
             }
             Ok(answer) => {
-                self.scan = answer.scan;
                 self.facts = answer.facts;
                 (self.source, self.cursor) = (0, 0);
                 match answer.found {
@@ -817,8 +819,7 @@ mod tests {
     fn answer(view: &mut SearchView, found: Result<Found, String>) {
         let (tx, rx) = mpsc::channel();
         let facts = HashMap::new();
-        let scan = view.scan.clone();
-        tx.send(Answer { scan, found, facts }).ok();
+        tx.send(Answer { found, facts }).ok();
         view.asked = "helix".into();
         view.typing = false;
         view.job = Some(rx);

@@ -72,12 +72,9 @@ pub fn run(
     );
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     let mut scan = sources(&runner, config);
-    if scan.sources.iter().any(|s| s.id == SourceId::npm()) {
-        scanner::check_npm(&mut scan, &runner);
-    }
     let (mut picks, mut installed) = (Vec::new(), Vec::new());
     for package in packages {
-        match choose(&runner, &scan, package, !dry_run, s)? {
+        match choose(&runner, &mut scan, package, !dry_run, s)? {
             Pick::Take(hit) if !picks.contains(&hit) => picks.push(hit),
             Pick::Have(hit) => installed.push(hit),
             Pick::Take(_) | Pick::Skip => {}
@@ -265,8 +262,8 @@ enum Pick {
 
 /// The package `target` names. `person`: somebody is there to choose.
 fn choose(
-    runner: &SystemCommandRunner,
-    scan: &ScanResult,
+    runner: &dyn CommandRunner,
+    scan: &mut ScanResult,
     target: &str,
     person: bool,
     s: &Styles,
@@ -281,6 +278,10 @@ fn choose(
     };
     let mut found = look(runner, scan, &filter, name)?;
     warn_failed(&found, s);
+    // An unrelated install need not start npm or inspect its global tree.
+    if scan.npm_prefix.is_none() && found.hits.iter().any(|h| h.source == SourceId::npm()) {
+        scanner::check_npm(scan, runner);
+    }
     if !named && !matches!(scan.npm_prefix, Some(Ok(_))) {
         // No answer where it cannot install, unless it was asked for.
         found.hits.retain(|h| h.source != SourceId::npm());
