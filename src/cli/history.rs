@@ -44,12 +44,17 @@ pub fn run(package: Option<&str>, limit: usize, styles: &Styles) -> Result<()> {
     let transactions = history::parse(&text);
     // Only a tail that really cut the log can have cut a session's row off.
     let cut = std::fs::metadata(PACMAN_LOG).is_ok_and(|m| m.len() > TAIL_BYTES);
-    let boot = std::fs::read_to_string("/proc/stat")
-        .ok()
-        .and_then(|t| crate::analyzer::kernel::boot_time(&t));
-    let sessions = crate::executor::UpdateLog::default_dir()
-        .map(|dir| read_sessions(&dir, boot))
-        .unwrap_or_default();
+    // A package report reads only ALPM events. Session logs belong to runs.
+    let sessions = if package.is_none() {
+        let boot = std::fs::read_to_string("/proc/stat")
+            .ok()
+            .and_then(|t| crate::analyzer::kernel::boot_time(&t));
+        crate::executor::UpdateLog::default_dir()
+            .map(|dir| read_sessions(&dir, boot))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     print!(
         "{}",
         render(&transactions, &sessions, cut, package, limit, styles)
@@ -129,8 +134,15 @@ fn render(
     s: &Styles,
 ) -> String {
     let mut out = String::new();
+    if cut {
+        out.push_str(&s.dim(&format!(
+            "Showing only the last {} MiB of pacman.log. Older events may be missing.\n",
+            TAIL_BYTES / (1024 * 1024)
+        )));
+    }
     if let Some(name) = package {
-        return render_package(transactions, name, s);
+        out.push_str(&render_package(transactions, name, s));
+        return out;
     }
 
     // Grouped into runs: an AUR helper installs each package it builds with
@@ -236,7 +248,7 @@ fn render(
     out
 }
 
-/// One package's history: every line the log has about it, newest first.
+/// One package's events in the available log tail, newest first.
 fn render_package(transactions: &[Transaction], name: &str, s: &Styles) -> String {
     let events = history::package_history(transactions, name);
     if events.is_empty() {
@@ -322,6 +334,16 @@ mod tests {
         assert!(out.contains("2 upgraded"), "{out}");
         // The grouping is inferred, so the row says what it grouped.
         assert!(out.contains("(2 transactions)"), "{out}");
+    }
+
+    #[test]
+    fn truncated_logs_label_both_runs_and_package_history() {
+        let txs = history::parse(LOG);
+        for package in [None, Some("firefox")] {
+            let show = |cut| render(&txs, &[], cut, package, 10, &ascii());
+            assert!(show(true).contains("last 4 MiB"));
+            assert!(!show(false).contains("Older events"));
+        }
     }
 
     #[test]
