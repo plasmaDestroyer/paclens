@@ -46,7 +46,10 @@ if ! out=$(cargo clippy --all-targets -- -D warnings -D clippy::unwrap_used 2>&1
 fi
 
 # --- tests ----------------------------------------------------------------
-if ! out=$(cargo test --quiet 2>&1); then
+# Their sandboxes go in a folder of their own, so /tmp (RAM) does not fill up.
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+if ! out=$(TMPDIR=$tmp cargo test --quiet 2>&1); then
   fail "tests failed — commit aborted"
   printf '%s\n' "$out" | grep -E '^(test result|error|FAILED|---- |thread)' -A3 | head -40 >&2
   exit 1

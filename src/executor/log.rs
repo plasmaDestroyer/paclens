@@ -52,6 +52,10 @@ impl UpdateLog {
 
     /// Where [`UpdateLog::open_default`] writes.
     pub fn default_dir() -> Option<PathBuf> {
+        // A test must never write into the log of the machine it runs on.
+        if cfg!(test) {
+            return Some(std::env::temp_dir().join("paclens-test-logs"));
+        }
         Some(
             ProjectDirs::from("", "", "paclens")?
                 .data_dir()
