@@ -53,24 +53,36 @@ pub fn load_or_scan(
     scan_and_store(runner, config)
 }
 
-/// The instant half: a fresh cache hit or `None`. Never runs a subprocess, so
-/// the TUI can open on it immediately and scan in the background.
+/// The instant half: a fresh cache hit or `None`. Never runs a subprocess.
 pub fn load_cached(
     config: &Config,
     config_path: Option<&Path>,
 ) -> anyhow::Result<Option<ScanResult>> {
+    Ok(load_shown(config, config_path)?
+        .filter(|(_, stale)| !stale)
+        .map(|(scan, _)| scan))
+}
+
+/// The last scan and whether it is stale, for a screen that shows old numbers
+/// while a new scan runs. Nothing from another schema.
+pub fn load_shown(
+    config: &Config,
+    config_path: Option<&Path>,
+) -> anyhow::Result<Option<(ScanResult, bool)>> {
     let cache = cache::Cache::locate()?;
-    if let Some(mut scan) = cache.read()? {
-        match cache::staleness(&scan, cache.path(), config, config_path) {
-            None => {
-                tracing::info!("using cached scan");
-                crate::analyzer::shadows::resolve(&mut scan.shadows, &reader_path(), executable_in);
-                return Ok(Some(scan));
-            }
-            Some(reason) => tracing::info!(reason, "cache stale; re-scanning"),
-        }
+    let Some(mut scan) = cache.read()? else {
+        return Ok(None);
+    };
+    let stale = cache::staleness(&scan, cache.path(), config, config_path);
+    match stale {
+        None => tracing::info!("using cached scan"),
+        Some(reason) => tracing::info!(reason, "cache stale; re-scanning"),
     }
-    Ok(None)
+    if stale == Some(cache::OTHER_SCHEMA) {
+        return Ok(None);
+    }
+    crate::analyzer::shadows::resolve(&mut scan.shadows, &reader_path(), executable_in);
+    Ok(Some((scan, stale.is_some())))
 }
 
 /// The slow half: run the providers and write the cache. A failed cache write

@@ -2244,3 +2244,25 @@ fn finished_scan_invalidates_package_history() {
     a.replace_scan(a.scan().clone());
     assert!(a.history_runs().is_empty());
 }
+
+/// The cache is an hour old: the old numbers are on screen while a scan runs,
+/// marked, and nothing acts on them.
+#[test]
+fn an_old_scan_shows_at_once_and_is_marked_until_replaced() {
+    let mut app = app();
+    app.set_scanning(true);
+    assert!(app.whole() && !app.scan_settled());
+    let rows = app.rows();
+    assert!(rows.iter().any(|r| r.installed.is_some()));
+    assert!(
+        rows.iter()
+            .filter(|r| r.installed.is_some())
+            .all(|r| r.stale)
+    );
+    app.replace_scan(scan_with_sources(three_sources()));
+    assert!(app.rows().iter().all(|r| !r.stale));
+
+    let mut cold = App::new(ScanResult::empty(), Theme::none(), AppOptions::test());
+    cold.set_scanning(true);
+    assert!(!cold.whole());
+}

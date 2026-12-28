@@ -767,14 +767,20 @@ pub(super) fn summary_line(app: &App) -> Line<'static> {
     let sep = theme.glyphs.bullet;
     let update_word = if updates == 1 { "update" } else { "updates" };
     if !app.scan_settled() {
-        Line::from(Span::styled(
+        let mut line = Line::default();
+        if app.whole() && updates > 0 {
+            let last = format!("{updates} {update_word} last time {sep} ");
+            line.push_span(Span::styled(last, theme.dim));
+        }
+        line.push_span(Span::styled(
             format!(
                 "{} checking for updates{}",
                 app.spinner(),
                 theme.glyphs.ellipsis
             ),
             theme.accent,
-        ))
+        ));
+        line
     } else if failed > 0 {
         let scan_word = if failed == 1 { "scan" } else { "scans" };
         Line::from(Span::styled(

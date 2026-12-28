@@ -17,6 +17,9 @@ use crate::model::{SCHEMA_VERSION, ScanResult};
 
 const CACHE_FILENAME: &str = "scan.toml";
 
+/// The one kind of old scan that is not worth showing.
+pub const OTHER_SCHEMA: &str = "schema version changed";
+
 const PACMAN_DB_DIR: &str = "/var/lib/pacman/local/";
 const MIRROR_FILES: [&str; 2] = ["/etc/pacman.conf", "/etc/pacman.d/mirrorlist"];
 
@@ -147,7 +150,7 @@ fn staleness_with(
     cache_mtime: Option<SystemTime>,
 ) -> Option<&'static str> {
     if scan.schema_version != SCHEMA_VERSION {
-        return Some("schema version changed");
+        return Some(OTHER_SCHEMA);
     }
     if let Some(t) = pacman_db_mtime
         && DateTime::<Utc>::from(t) > scan.scanned_at

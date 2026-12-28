@@ -277,6 +277,8 @@ pub struct App {
     /// A background scan is running; the dashboard shows it instead of the
     /// scan age.
     scanning: bool,
+    /// A finished scan is behind what is on screen, however old.
+    whole: bool,
     /// Sources whose visible numbers came from the previous scan because
     /// their lane has not reported yet.
     carried: std::collections::HashSet<SourceId>,
@@ -438,6 +440,7 @@ impl App {
         let (orphans, build_only) = orphans_of(&graph, &scan, &opts.orphan_ignore);
         let overlaps = derive_overlaps(&scan, &opts);
         let usual = scan.check_ms.clone();
+        let scan_is_empty = scan.sources.is_empty();
         App {
             scan,
             graph,
@@ -451,6 +454,7 @@ impl App {
             flash: None,
             db_lock: crate::analyzer::dblock::DbLock::Free,
             scanning: false,
+            whole: !scan_is_empty,
             carried: std::collections::HashSet::new(),
             scan_started: None,
             phases: Default::default(),

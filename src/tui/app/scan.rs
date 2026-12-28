@@ -1,7 +1,6 @@
 use super::*;
 
 impl App {
-    /// Swap in a fresh scan (after a refresh), keeping cursors valid.
     /// Land a partial scan — the same swap, with the scan still running.
     ///
     /// Which rows are real is not a property of the scan as a whole: each
@@ -43,6 +42,14 @@ impl App {
                 // A cold start has nothing to carry, and an empty cell is the
                 // honest answer there.
                 if previous.is_empty() && previous_updates.is_empty() {
+                    // An empty source stays out of the table until it has
+                    // something to say, rather than coming and going.
+                    let seen = self.scan.sources.iter().find(|s| s.id == id);
+                    if let Some(at) = seen.and_then(|s| s.last_scanned)
+                        && let Some(s) = scan.sources.iter_mut().find(|s| s.id == id)
+                    {
+                        s.last_scanned = Some(at);
+                    }
                     continue;
                 }
                 scan.packages.extend(previous);
@@ -51,22 +58,28 @@ impl App {
             }
         }
         let started = self.scan_started;
-        let previous_kernel = self.scan.kernel.clone();
-        let previous_pacfiles = std::mem::take(&mut self.scan.pacfiles);
-        let previous_stale = std::mem::take(&mut self.scan.stale_processes);
+        // What lands only with the finished scan is carried too, or the
+        // findings blink out of the attention pane during a refresh.
+        let old = &mut self.scan;
+        scan.kernel = scan.kernel.or(old.kernel.take());
+        scan.pacfiles = std::mem::take(&mut old.pacfiles);
+        scan.pacfiles_checked = old.pacfiles_checked;
+        scan.stale_processes = std::mem::take(&mut old.stale_processes);
+        scan.services_checked = old.services_checked;
+        scan.news = std::mem::take(&mut old.news);
+        scan.mirror = old.mirror.take();
+        scan.shadows = std::mem::take(&mut old.shadows);
+        scan.repo_arch = std::mem::take(&mut old.repo_arch);
+        scan.build_deps = std::mem::take(&mut old.build_deps);
+        scan.aur_only = std::mem::take(&mut old.aur_only);
+        scan.profile_dir_sizes = std::mem::take(&mut old.profile_dir_sizes);
+        scan.cached_archives = old.cached_archives.take();
+        scan.pacman_estimate = old.pacman_estimate.take();
+        scan.npm_prefix = old.npm_prefix.take();
+        if scan.cache_sizes == Default::default() {
+            scan.cache_sizes = std::mem::take(&mut old.cache_sizes);
+        }
         self.apply_scan(scan);
-        // The attention findings land with the finished scan, not partway.
-        // Carrying the previous run's keeps them from blinking out of the
-        // system pane and back during a refresh.
-        if self.scan.kernel.is_none() {
-            self.scan.kernel = previous_kernel;
-        }
-        if self.scan.pacfiles.is_empty() {
-            self.scan.pacfiles = previous_pacfiles;
-        }
-        if self.scan.stale_processes.is_empty() {
-            self.scan.stale_processes = previous_stale;
-        }
         self.carried = carried;
         self.scanning = true;
         // The clock belongs to the scan, not to each partial result that
@@ -103,6 +116,13 @@ impl App {
         !self.scanning
     }
 
+    /// Every source has numbers, this scan's or the last one's: enough to
+    /// look at, not to act on ([`Self::scan_settled`]).
+    pub fn whole(&self) -> bool {
+        self.whole
+    }
+
+    /// Swap in a fresh scan (after a refresh), keeping cursors valid.
     pub fn replace_scan(&mut self, scan: ScanResult) {
         self.aur_holds.retain(|name| {
             if Self::can_hold(&scan, name) {
@@ -134,6 +154,7 @@ impl App {
             false
         });
         self.usual.extend(scan.check_ms.clone());
+        self.whole = true;
         self.apply_scan(scan);
     }
 
@@ -212,6 +233,9 @@ impl App {
     pub fn set_scanning(&mut self, scanning: bool) {
         self.scanning = scanning;
         self.phases.clear();
+        if scanning && self.whole {
+            self.carried = self.scan.sources.iter().map(|s| s.id.clone()).collect();
+        }
     }
 
     pub fn set_phase(&mut self, id: SourceId, phase: crate::scanner::Phase) {

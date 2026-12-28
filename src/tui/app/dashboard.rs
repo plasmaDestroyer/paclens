@@ -191,7 +191,7 @@ impl App {
                 // count to show, and "0" there reads as "none pending"
                 // (design §3). What it *has* installed is still known.
                 let updates = (known && s.available && !failed).then_some(summary.updates);
-                let enabled = (s.available && !failed && counted && !self.scan.reports_only(&s.id))
+                let enabled = (s.available && !failed && known && !self.scan.reports_only(&s.id))
                     .then(|| self.is_enabled(&s.id));
                 SourceRow {
                     id: s.id.to_string(),

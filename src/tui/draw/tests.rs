@@ -3240,6 +3240,7 @@ fn mid_scan_after(landed: &[SourceId], big: bool) -> App {
     full.packages = if big {
         (0..1840)
             .map(|i| pkg(&format!("pkg{i}"), SourceId::pacman()))
+            .chain([pkg("org.gnome.Calculator", SourceId::flatpak())])
             .collect()
     } else {
         vec![
