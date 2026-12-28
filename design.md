@@ -235,27 +235,32 @@ several real sources and someone has a concrete thing they cannot do without it.
 ```
 src/
 ├── main.rs              entry point
-├── cli/                 clap definitions (mod.rs) and one file per subcommand:
-│                        status, update, why, overlaps, migrate, cleanup,
-│                        history; style.rs holds CLI colours
+├── cli/                 clap definitions (mod.rs), one file per subcommand,
+│                        style.rs = CLI colours
 ├── tui/
-│   ├── mod.rs           terminal setup, event loop, background scan
-│   ├── app.rs           all screen state (the only mutator is the loop)
-│   ├── draw.rs          every screen's rendering (takes &App)
+│   ├── mod.rs           terminal setup and the scan thread
+│   ├── session.rs       the event loop: what lands, what each key does
+│   ├── app/             screen state, one file per screen
+│   ├── draw/            rendering (takes &App), one file per screen;
+│   │                    chrome.rs = the frame, panes and popups they share
 │   ├── input.rs         key → Action, one pure map per screen
+│   ├── search.rs        search and install
 │   ├── exec.rs          the pty session a plan runs in
-│   ├── dashboard.rs     live step status, pacman observations and input focus
+│   ├── live.rs          the same run with nothing drawn, for the desktop app
+│   ├── dashboard.rs     live step status of a run
 │   └── theme.rs         styles, borders, glyph set
+├── update_view/         the live view over pacman's own output
 ├── model/               the data types every module shares
-├── providers/           pacman, aur, flatpak, cargo + CommandRunner
-├── scanner/             lanes on scoped threads; cache.rs = scan cache
-├── analyzer/            pure: graph, why, overlap, migrate, history,
-│                        kernel, pacfiles, services, provenance, outranked,
-│                        version
+├── providers/           one file per tool, plus news, mirror, search and the
+│                        CommandRunner
+├── scanner/             lanes.rs = scoped threads, compose.rs = lanes →
+│                        ScanResult, cache.rs = scan cache, host.rs = kernel,
+│                        services and logs, sizes.rs = du, lock.rs = db lock
+├── analyzer/            pure: scan in, answer out
 ├── planner.rs           ScanResult + selection → ActionPlan
 ├── executor/            runs plans; sudo.rs = privilege tool, log.rs = log
 ├── config/              schema + loading
-└── format.rs, fuzzy.rs, glyphs.rs, logging.rs
+└── format.rs, fuzzy.rs, glyphs.rs, logging.rs, skin.rs
 ```
 
 ---
@@ -309,7 +314,8 @@ The executor:
 4. detect available providers (check PATH for pacman, flatpak)
 5. load scan cache
    5a. cache valid → proceed with cached ScanResult
-   5b. cache invalid/absent/stale → spawn scan (async)
+   5b. cache invalid/absent/stale → scan (the TUI on a thread behind the
+       dashboard, everything else before it prints)
 6. build dep graph from ScanResult
 7. detect overlaps from ScanResult
 8. compute orphan list from dep graph
@@ -319,7 +325,10 @@ The executor:
    - `update` → either print dry-run or execute
 ```
 
-If dispatching to TUI: open the frame immediately (step 9). Show a loading state. Steps 5-8 can run async, with results pushed to the TUI via channel. The user sees the dashboard populate as data arrives.
+The TUI does not wait for steps 5–8. It opens on the last scan at once, says
+how old it is, and checks behind it. Old numbers never start anything: `u`
+pressed early waits for the check. With no usable cache the dashboard fills in
+as sources report.
 
 ---
 
@@ -334,6 +343,7 @@ part that is *not* obvious from the types.
 
 ```
 ~/.cache/paclens/scan.toml
+~/.cache/paclens/scan-<hash>.toml   with --config, one per file
 ```
 
 Resolved via `directories::ProjectDirs`. Create directory with `0700` permissions if absent.
@@ -3162,6 +3172,30 @@ YYYY-MM-DD | no --noconfirm for pacman
            | exclusively at execution. Both executors keep the steps serial.
            | A cancelled or failed copy cannot arm removal. Only a complete
            | run gets rollback commands, since a partial backup may be unusable.
+
+2026-12-28 | One pass over the whole program (user request)
+           | The TUI opens on the last scan, stale or not, and checks behind
+           | it. Numbers older than the check are dimmed and dated, and no
+           | plan is built from them: an early `u` is kept until the check is
+           | over. Another schema is still never shown.
+           | Every screen has one frame: wordmark and facts, bordered panes,
+           | a key line. Reviews and settings are popups over a dimmed page.
+           | `draw`, `app` and the scanner are split by screen and by lane.
+           | `status --refresh` went from 4.1 to 1.8 s here: the
+           | slow lookups run beside each other.
+
+2026-12-28 | What an audit of the rules found (Sol)
+           | `paclens pacman -S x` is refused while updates are pending: it
+           | was a partial upgrade. Every removal, also `R`, asks `why` first
+           | on the scan it is planned from. Virtual packages use pacman's own
+           | Required By. Rollback lines are absolute and quoted. A `pacman
+           | -Qu` that fails with a message is an error, not "nothing". A run
+           | ends when its step does, even if a child keeps the terminal.
+           | Each `--config` file has its own scan cache.
+
+2026-12-28 | go is a step only where go installed something
+           | Its step is a shell loop over the bin directory, which put a
+           | wall of text in every plan. A missing directory is success.
 ```
 
 ---

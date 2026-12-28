@@ -6,9 +6,9 @@ paclens is a front end, **not** a package manager of its own: it also searches a
 
 ## Status
 
-**0.6.2 — working tool, daily-driveable.** ~19k lines of Rust across `src/`. 930 tests green; `cargo fmt --check` and `clippy -D warnings -D clippy::unwrap_used` clean.
+**0.6.2 — working tool, daily-driveable.** ~66k lines of Rust across `src/`, tests included. ~1470 tests green; `cargo fmt --check` and `clippy -D warnings -D clippy::unwrap_used` clean.
 
-Shipped: the full TUI (dashboard, package list, overlap screen, cleanup screen, history screen, pty exec console, log viewer), pacman + AUR + Flatpak + cargo providers, the scan cache, the dependency graph, `why`, overlap detection, migration advisory **and** execution, and the cleanup report. The dashboard opens before the first scan finishes and fills in as each source reports.
+Shipped: the full TUI (dashboard, packages, overlaps, cleanup, storage, history, search and install, log, real terminal), providers for pacman, AUR, Flatpak, cargo, rustup, uv, pipx, npm, go, Homebrew and fwupd, the scan cache, the dependency graph, `why`, overlap detection, migration advisory **and** execution, and the cleanup report. The dashboard opens on the last scan at once and checks behind it.
 
 Shipped milestones are **history, not a plan** — see "What shipped" below. All open work lives in GitHub issues; there is no roadmap file.
 

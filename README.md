@@ -73,9 +73,8 @@ needs it, and only one at a time.
   one action at a time before running it.
 - **Honest confidence** — every inference is labeled `confirmed`, `inferred`,
   or `unknown`. paclens never presents a guess as a fact.
-- **Startup** — the TUI opens on a fresh cache when available. Otherwise
-  the dashboard fills in as providers finish. News and mirror checks run
-  alongside the providers. Press `r` to refresh.
+- **Startup** — the TUI opens on the last scan at once, says how old it is, and
+  checks behind it. Nothing runs on old numbers: `u` waits for the check.
 
 ## Install
 
@@ -200,18 +199,21 @@ paclens restart           # pick stale services to restart
 paclens why firefox       # why is this installed, what breaks without it
 paclens overlaps          # Flatpak/native duplicates with tradeoffs
 paclens migrate firefox         # where both sides keep data + the steps
+paclens migrate firefox --to flatpak   # pick the direction
 paclens migrate firefox --run   # run the copy: plan, y/N, backup, rollback block
 paclens history                 # what past upgrades changed, newest first
 paclens history --package firefox   # one package in the last 4 MiB of pacman.log
+paclens history --limit 5       # only the last five
 paclens pacman -Syu             # pacman under the live view; installs and upgrades (-S) only
-paclens transcript              # the last pacman run under the view (`pacman` or `update`), as printed
+paclens transcript              # the last pacman run under the view (`pacman` or `update`), as printed; plain lines in a pipe
 paclens transcript --prompt     # the last failed run as a prompt for an AI chat (| wl-copy)
 ```
 
 (Or press `c` on the dashboard for the same report in the TUI.)
 
 `--refresh` forces a re-scan, `--no-color` gives plain ASCII output,
-`--config <path>` uses an alternate config.
+`--config <path>` uses an alternate config, `--debug` logs more. `search --limit`
+and every other flag: `paclens <command> --help`.
 
 ## Configuration
 
