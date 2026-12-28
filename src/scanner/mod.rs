@@ -159,7 +159,11 @@ pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult
         aur: config.sources.aur && config.sources.pacman && pacman_available,
         cargo: config.sources.cargo
             && crate::providers::binary_on_path(crate::providers::cargo::CARGO_BIN),
-        simple: simple_mask(|s| (s.enabled)(config) && binary_on_path(s.bin)),
+        simple: simple_mask(|s| {
+            (s.enabled)(config)
+                && binary_on_path(s.bin)
+                && (s.kind != SourceKind::GoBin || crate::providers::gobin::present(runner))
+        }),
     };
     compose(
         &Parts::default(),

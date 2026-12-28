@@ -463,7 +463,7 @@ fn compact_report(c: CompactInput, s: &Styles) -> String {
     let row = match (total, c.cache.pacman_cache_reclaimable_bytes) {
         (total, Some(r)) if r > 0 => Some((
             format!(
-                "{} {} {} free",
+                "{} {} {} to free",
                 total.as_deref().unwrap_or("size unknown"),
                 s.bullet(),
                 human_bytes(r)
@@ -1097,7 +1097,7 @@ mod tests {
             },
         );
         let out = render_cleanup_with(&s, &DepGraph::build(&s), &ascii(), "", &[], false);
-        assert!(out.contains("size unknown - 500 B free"), "{out}");
+        assert!(out.contains("size unknown - 500 B to free"), "{out}");
         assert!(out.contains("paccache -rk1 && paccache -ruk0"), "{out}");
     }
 

@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Context;
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 
 use crate::config;
 use crate::config::ColorTheme;
@@ -43,7 +43,7 @@ use style::Styles;
     // description also serves the crates.io listing, where it has to say that
     // this is a binary and not a library — a sentence that means nothing in
     // `--help`.
-    about = "A TUI-first pacman + AUR + Flatpak inspection and update tool for Arch Linux.",
+    about = "See and update everything installed on Arch Linux, from one place.",
     long_about = None,
     disable_version_flag = true
 )]
@@ -76,8 +76,7 @@ pub struct Cli {
 pub enum Command {
     /// Open the TUI (default when no subcommand is given).
     Ui,
-    /// Refresh scan cache once and apply desktop notification preferences.
-    /// What the timer runs.
+    /// Check once and notify, as the timer does.
     Background {
         /// Also install updates that need no password and ask nothing.
         #[arg(long)]
@@ -90,7 +89,7 @@ pub enum Command {
         #[command(subcommand)]
         action: timer::TimerCommand,
     },
-    /// Print a dashboard summary to stdout.
+    /// Print what is installed and what has updates.
     Status {
         /// One line for status bars: the cached update count. Exit 0 up to
         /// date, 1 updates pending, 2 unknown. Never scans.
@@ -131,7 +130,7 @@ pub enum Command {
         #[arg(long, hide = true, value_name = "FILE")]
         auto_session: Option<std::path::PathBuf>,
     },
-    /// Look for packages in every source at once.
+    /// Look for packages in every source.
     Search {
         /// What to look for: a name, or words from the description.
         #[arg(required = true, value_name = "WORD")]
@@ -161,15 +160,16 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text, requires = "dry_run")]
         format: OutputFormat,
     },
-    /// Build installed AUR packages again at the same version, for when a
-    /// library they use changed under them.
+    /// Build AUR packages again, after a library they use changed.
     Rebuild {
         /// The packages to rebuild.
         #[arg(required = true, value_name = "PACKAGE")]
         packages: Vec<String>,
     },
-    /// Restart services that still run files an upgrade replaced. Lists them
-    /// and asks which; the ones that would end your session are left out.
+    /// Restart services that still run files an upgrade replaced.
+    ///
+    /// Lists them and asks which. The ones that would end your session are
+    /// left out.
     Restart {
         /// Restart just these, without asking.
         #[arg(value_name = "UNIT")]
@@ -187,13 +187,13 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// List detected Flatpak/native overlaps.
+    /// List what is installed twice.
     Overlaps {
         /// Output format (JSON implies --no-color).
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
     },
-    /// Show the migration advisory report for one overlap; --run executes it.
+    /// Move an app's data between its native and Flatpak install.
     Migrate {
         /// The overlap to report on: display name, package name, or app id.
         package: String,
@@ -204,7 +204,7 @@ pub enum Command {
         #[arg(long)]
         run: bool,
     },
-    /// Print an orphan and cache summary (advisory only).
+    /// List orphans, caches and leftovers. Removes nothing.
     Cleanup {
         /// List every orphan, runtime and file instead of the largest few.
         #[arg(long)]
@@ -215,10 +215,10 @@ pub enum Command {
     },
     /// What past upgrades changed, from pacman's own log.
     History {
-        /// One package's history instead of the transaction list.
+        /// One package's history instead of the runs.
         #[arg(long, value_name = "NAME")]
         package: Option<String>,
-        /// How many transactions to list.
+        /// How many runs to list.
         #[arg(long, default_value_t = 15)]
         limit: usize,
     },
@@ -229,8 +229,10 @@ pub enum Command {
         #[arg(long)]
         prompt: bool,
     },
-    /// Run pacman under the live view: installs and upgrades (-S) only.
-    /// Everything after `pacman` goes to pacman untouched.
+    /// Run `pacman -S…` under the live view.
+    ///
+    /// Installs and upgrades only. Everything after `pacman` goes to pacman
+    /// untouched.
     #[command(disable_help_flag = true)]
     Pacman,
 }
@@ -603,6 +605,14 @@ pub fn run() -> ExitCode {
             let args: Result<Vec<String>, _> =
                 pacman_args.into_iter().map(OsString::into_string).collect();
             let result = match args {
+                Ok(args) if matches!(args.as_slice(), [a] if a == "-h" || a == "--help") => {
+                    let mut cli = Cli::command();
+                    cli.build();
+                    match cli.find_subcommand_mut("pacman") {
+                        Some(pacman) => pacman.print_long_help().map_err(Into::into),
+                        None => Ok(()),
+                    }
+                }
                 Ok(args) => {
                     pacman::run(&config, &args, std::io::stdin().is_terminal(), &out_styles)
                 }
@@ -624,8 +634,10 @@ pub fn run() -> ExitCode {
             )
         }
         Command::Transcript { prompt: false } => report(
-            crate::scanner::cache::cache_dir()
-                .and_then(|dir| transcript::run(&dir, &mut std::io::stdout().lock())),
+            crate::scanner::cache::cache_dir().and_then(|dir| {
+                let mut out = std::io::stdout();
+                transcript::run(&dir, out.is_terminal(), &mut out)
+            }),
             &err_styles,
         ),
     }
@@ -671,7 +683,6 @@ fn report(result: anyhow::Result<()>, styles: &Styles) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
 
     #[test]
     fn wants_json_only_for_the_four_json_commands() {

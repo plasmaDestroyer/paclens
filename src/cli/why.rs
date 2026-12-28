@@ -49,7 +49,7 @@ pub fn run(
                 Some(s) => format!(" — did you mean {s:?}?"),
                 None => String::new(),
             };
-            anyhow::bail!("no installed package named {package:?}{hint}");
+            anyhow::bail!("no installed package is called {package:?}{hint}");
         }
         WhyReport::Found(detail) => {
             if format == OutputFormat::Json {

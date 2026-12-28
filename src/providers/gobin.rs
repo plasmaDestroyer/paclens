@@ -87,6 +87,13 @@ fn bin_dir(runner: &dyn CommandRunner) -> Result<String, ProviderError> {
     })
 }
 
+/// Has `go install` put anything here? Having go is not having such binaries.
+pub fn present(runner: &dyn CommandRunner) -> bool {
+    bin_dir(runner)
+        .map(|dir| std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()))
+        .unwrap_or(true)
+}
+
 pub fn scan(
     runner: &dyn CommandRunner,
 ) -> Result<(Vec<Package>, Vec<PendingUpdate>), ProviderError> {
@@ -151,7 +158,7 @@ fn latest_versions(
 /// One fixed command, because `update` runs without a scan; a build without
 /// a checksum (`$4`) is skipped so a local checkout is never overwritten.
 pub fn update_command() -> Vec<String> {
-    let script = r#"d=$(go env GOBIN) && d=${d:-$(go env GOPATH)/bin} && l=$(go version -m "$d") || exit 1; printf '%s\n' "$l" | awk '$1=="path"{p=$2} $1=="mod"&&$4{print p"@latest"}' | xargs -rn1 go install"#;
+    let script = r#"d=$(go env GOBIN) && d=${d:-$(go env GOPATH)/bin} || exit 1; [ -d "$d" ] || exit 0; l=$(go version -m "$d") || exit 1; printf '%s\n' "$l" | awk '$1=="path"{p=$2} $1=="mod"&&$4{print p"@latest"}' | xargs -rn1 go install"#;
     vec!["sh".to_string(), "-c".to_string(), script.to_string()]
 }
 
@@ -206,12 +213,14 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("paclens-gorun-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let own = dir.join("a b/bin");
+        std::fs::create_dir_all(&own).unwrap();
         let list = VERSION_M.replace("(devel)", "v0.0.0-2026-abc");
         std::fs::write(dir.join("list"), list).unwrap();
         let go = dir.join("go");
         std::fs::write(
             &go,
-            "#!/bin/sh\ncd \"${0%/*}\"\ncase \"$1 $2\" in\n'env GOBIN') ;;\n'env GOPATH') echo '/a b';;\n\
+            "#!/bin/sh\ncd \"${0%/*}\"\ncase \"$1 $2\" in\n'env GOBIN') ;;\n'env GOPATH') echo \"$PWD/a b\";;\n\
              'version -m') echo \"$3\" >dir; cat list;;\n*) echo \"$*\" >>ran; exit 1;;\nesac\n",
         )
         .unwrap();
@@ -224,20 +233,33 @@ mod tests {
             .status()
             .unwrap();
         let read = |f| std::fs::read_to_string(dir.join(f)).unwrap();
-        assert_eq!(read("dir"), "/a b/bin\n");
+        assert_eq!(read("dir"), format!("{}\n", own.display()));
         assert_eq!(read("ran"), "install github.com/Bahaaio/pomo@latest\n");
         assert!(
             !status.success(),
             "a failed install must not look like one that worked"
         );
         // Not being able to read the builds is no "nothing to do".
-        std::fs::write(&go, "#!/bin/sh\n[ \"$1\" = version ] && exit 1\necho /a\n").unwrap();
+        std::fs::write(
+            &go,
+            "#!/bin/sh\n[ \"$1\" = version ] && exit 1\necho \"${0%/*}\"\n",
+        )
+        .unwrap();
         let status = std::process::Command::new(&cmd[0])
             .args(&cmd[1..])
             .env("PATH", &path)
             .status()
             .unwrap();
         assert!(!status.success());
+        // go without a single `go install` is no failure either.
+        std::fs::write(
+            &go,
+            "#!/bin/sh\n[ \"$1\" = version ] && exit 1\necho /nowhere\n",
+        )
+        .unwrap();
+        let mut run = std::process::Command::new(&cmd[0]);
+        let status = run.args(&cmd[1..]).env("PATH", &path).status();
+        assert!(status.unwrap().success());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

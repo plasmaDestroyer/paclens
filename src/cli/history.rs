@@ -182,6 +182,12 @@ fn render(
             Placement::Alone | Placement::Undetermined => alone.push(session),
         }
     }
+    // One of these is a question; twenty are noise.
+    let open = |x: &&Session| x.overlapped || x.ended.is_none();
+    let unknown = alone.iter().filter(|x| open(x)).count();
+    if unknown > 3 {
+        alone.retain(|x| !open(x));
+    }
     // Newest first, like the runs; a lone session prints before the first run
     // older than it.
     alone.sort_by_key(|a| std::cmp::Reverse(a.started));
@@ -239,6 +245,10 @@ fn render(
         }
     }
 
+    if unknown > 3 {
+        let sessions = crate::format::count(unknown, "paclens session");
+        out.push_str(&s.dim(&format!("\n  {sessions} left no clear end in the log\n")));
+    }
     if runs.len() > limit {
         out.push_str(&s.dim(&format!(
             "\n  {} more — paclens history --limit N\n",
@@ -441,6 +451,28 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("succeeded"), "{out}");
+    }
+
+    #[test]
+    fn many_sessions_without_an_end_are_one_line() {
+        let open = "\
+[2026-07-02T13:00:00Z INFO] update session started
+[2026-07-02T13:00:01Z INFO] update session started
+";
+        let txs = crate::analyzer::history::parse(LOG);
+        let out = render(
+            &txs,
+            &sessions_of(&open.repeat(2)),
+            false,
+            None,
+            10,
+            &ascii(),
+        );
+        assert!(!out.contains("outcome Unknown"), "{out}");
+        assert!(
+            out.contains("4 paclens sessions left no clear end"),
+            "{out}"
+        );
     }
 
     #[test]

@@ -15,8 +15,9 @@ use crate::update_view::replay;
 use crate::update_view::screen::Settler;
 
 /// Copy the last run's transcript to `out`, minus the `Script started …`
-/// header line. Bytes go out raw so the terminal renders pacman's colours.
-pub fn run(dir: &Path, out: &mut impl Write) -> Result<()> {
+/// header line. A terminal gets the raw bytes and renders pacman's colours;
+/// a file or a pipe gets the lines as they ended up on the screen.
+pub fn run(dir: &Path, terminal: bool, out: &mut impl Write) -> Result<()> {
     let path = dir.join(TRANSCRIPT);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -25,7 +26,13 @@ pub fn run(dir: &Path, out: &mut impl Write) -> Result<()> {
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
-    out.write_all(body(&bytes))?;
+    if terminal {
+        out.write_all(body(&bytes))?;
+    } else {
+        for line in settled(&bytes) {
+            writeln!(out, "{line}")?;
+        }
+    }
     out.flush()?;
     Ok(())
 }
@@ -63,6 +70,11 @@ fn lines_of(transcript: &[u8], session: &Session) -> Option<Vec<String>> {
     if start < session.started || session.ended.is_some_and(|end| start > end) {
         return None;
     }
+    Some(settled(transcript))
+}
+
+/// What was left on the screen, line by line, without colours or redraws.
+fn settled(transcript: &[u8]) -> Vec<String> {
     let cols = replay::header_field(transcript, "COLUMNS").and_then(|c| c.parse().ok());
     let mut settler = Settler::new(cols.unwrap_or(200));
     let mut lines = settler.feed(body(transcript));
@@ -70,7 +82,7 @@ fn lines_of(transcript: &[u8], session: &Session) -> Option<Vec<String>> {
     while lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
-    Some(lines)
+    lines
 }
 
 /// Everything after the `Script started …` header line.
@@ -104,8 +116,11 @@ mod tests {
         )
         .unwrap();
         let mut out = Vec::new();
-        run(&dir, &mut out).unwrap();
+        run(&dir, true, &mut out).unwrap();
         assert_eq!(out, b"\x1b[1m:: Synchronizing\x1b[0m\r\nend");
+        out.clear();
+        run(&dir, false, &mut out).unwrap();
+        assert_eq!(out, b":: Synchronizing\nend\n");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -220,7 +235,7 @@ pacman began to refresh its package databases and completed no transaction after
     #[test]
     fn missing_transcript_says_no_run_recorded() {
         let dir = temp_dir("missing");
-        let err = run(&dir, &mut Vec::new()).unwrap_err();
+        let err = run(&dir, true, &mut Vec::new()).unwrap_err();
         assert_eq!(err.to_string(), "no pacman run recorded yet");
         let _ = fs::remove_dir_all(&dir);
     }

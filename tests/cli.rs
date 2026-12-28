@@ -104,7 +104,7 @@ fn why_unknown_package_errors_cleanly() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("no installed package named"),
+        stderr.contains("no installed package is called"),
         "stderr was: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&home);
@@ -625,7 +625,7 @@ fn json_commands_emit_one_plain_object_and_keep_errors_off_stdout() {
     );
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no installed package named"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no installed package is called"));
     let out = run(&home, &["status", "--check", "--format", "json"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
