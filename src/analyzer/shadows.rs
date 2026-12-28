@@ -271,9 +271,9 @@ pub fn summary(shadows: &[Shadow]) -> Option<String> {
     let groups = groups(shadows).len();
     (groups > 0).then(|| {
         format!(
-            "{} commands installed twice or more, in {groups} group{}: paclens overlaps",
+            "{} commands installed twice or more, in {}: paclens overlaps",
             shadows.len(),
-            if groups == 1 { "" } else { "s" }
+            crate::format::count(groups, "group")
         )
     })
 }

@@ -351,7 +351,7 @@ fn render_plan(
     let summary = if plan.is_empty() {
         s.summary_ok("no source can be updated")
     } else {
-        let commands = format!("{n} command{}", if n == 1 { "" } else { "s" });
+        let commands = crate::format::count(n, "command");
         s.summary_updates(&if dry_run {
             format!("would run {commands}")
         } else {
@@ -403,9 +403,9 @@ fn render_report(
         );
     }
     let executed = report.executed();
-    let src_word = if executed == 1 { "source" } else { "sources" };
     let counts = format!(
-        "{executed} {src_word} ran {b} {} succeeded",
+        "{} ran {b} {} succeeded",
+        crate::format::count(executed, "source"),
         report.succeeded(),
         b = s.bullet()
     );

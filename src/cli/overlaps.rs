@@ -128,10 +128,7 @@ fn render_overlaps(
         }
     } else {
         let n = shown.len();
-        s.summary_updates(&format!(
-            "{n} overlap{} detected",
-            if n == 1 { "" } else { "s" }
-        ))
+        s.summary_updates(&format!("{} detected", crate::format::count(n, "overlap")))
     };
     out.push_str(&format!("{}\n", headline));
 
@@ -149,8 +146,8 @@ fn render_overlaps(
     let n = scan.shadows.len();
     if n > 0 {
         let summary = format!(
-            "{n} command{} with multiple copies",
-            if n == 1 { "" } else { "s" }
+            "{} with multiple copies",
+            crate::format::count(n, "command")
         );
         out.push_str(&format!("\n{}\n", s.title(&summary)));
     }

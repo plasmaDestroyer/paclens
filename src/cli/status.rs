@@ -310,15 +310,16 @@ fn render_status_since(
         .filter(|s| s.counts_floor())
         .map(|s| s.id.as_str())
         .collect();
-    let update_word = if total == 1 { "update" } else { "updates" };
     let summary = if failed > 0 {
-        let scan_word = if failed == 1 { "scan" } else { "scans" };
         s.summary_updates(&format!(
-            "{total} {update_word} found · {failed} {scan_word} failed"
+            "{} found · {} failed",
+            crate::format::count(total, "update"),
+            crate::format::count(failed, "scan")
         ))
     } else if !unchecked.is_empty() {
         s.summary_updates(&format!(
-            "{total} {update_word} found · {} unchecked",
+            "{} found · {} unchecked",
+            crate::format::count(total, "update"),
             unchecked.join(", ")
         ))
     } else if !cached.is_empty() {
@@ -326,7 +327,10 @@ fn render_status_since(
         let found = if total == 0 {
             "no updates found".to_string()
         } else {
-            format!("{total}+ {update_word} found")
+            format!(
+                "{total}+ {} found",
+                if total == 1 { "update" } else { "updates" }
+            )
         };
         s.summary_updates(&format!(
             "{found} · {} from a cached index",
@@ -335,8 +339,10 @@ fn render_status_since(
     } else if total == 0 {
         s.summary_ok("up to date")
     } else {
-        let plural = if total == 1 { "" } else { "s" };
-        s.summary_updates(&format!("{total} update{plural} available"))
+        s.summary_updates(&format!(
+            "{} available",
+            crate::format::count(total, "update")
+        ))
     };
 
     let mut out = String::new();

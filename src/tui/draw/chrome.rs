@@ -298,10 +298,6 @@ pub(in crate::tui) fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<L
     rows
 }
 
-pub(super) fn plural(n: u32) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
 // ---------------------------------------------------------------------------
 // Confirm modal
 // ---------------------------------------------------------------------------

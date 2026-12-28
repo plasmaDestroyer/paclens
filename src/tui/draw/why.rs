@@ -89,7 +89,9 @@ pub(super) fn why_pane_lines(
                 match p.reason {
                     InstallReason::Explicit => "explicit".to_string(),
                     InstallReason::Dependency => match p.depth_from_explicit {
-                        Some(d) => format!("dependency · {d} hop{}", plural(d)),
+                        Some(d) => {
+                            format!("dependency · {}", crate::format::count(d as usize, "hop"))
+                        }
                         None => "dependency".to_string(),
                     },
                     InstallReason::Unknown => "unknown".to_string(),

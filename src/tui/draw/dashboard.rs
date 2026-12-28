@@ -28,7 +28,7 @@ pub(super) fn draw_dashboard(
         "blocked by pacman db".into()
     } else if app.rows().iter().any(|r| r.enabled == Some(false)) {
         let n = plan.source_count();
-        format!("{n} source{} selected", if n == 1 { "" } else { "s" })
+        format!("{} selected", crate::format::count(n, "source"))
     } else {
         String::new()
     };
@@ -451,10 +451,9 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     }
     let commands = app.scan().shadows.len();
     if commands > 0 {
-        let unit = if commands == 1 { "command" } else { "commands" };
         found.push(kv(
             "duplicates",
-            format!("{commands} {unit}"),
+            crate::format::count(commands, "command"),
             theme.primary,
         ));
         open(&mut found, "o");
@@ -481,7 +480,7 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
         (0, 0) => {}
         (0, apps) => found.push(kv(
             "services",
-            format!("{apps} app{} to reopen", if apps == 1 { "" } else { "s" }),
+            format!("{} to reopen", crate::format::count(apps, "app")),
             theme.dim,
         )),
         (services, _) => {

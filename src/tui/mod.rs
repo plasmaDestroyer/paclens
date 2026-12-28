@@ -271,8 +271,8 @@ fn after_update(app: &mut App, before: &scanner::Before, update: &crate::config:
         say(
             33,
             format!(
-                "{services} stale service{}: S to restart",
-                if services == 1 { "" } else { "s" }
+                "{}: S to restart",
+                crate::format::count(services, "stale service")
             ),
         );
         app.restart_ready = true;

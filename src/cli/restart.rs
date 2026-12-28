@@ -271,7 +271,7 @@ fn groups(units: &[StaleUnit]) -> [(&'static str, Vec<&StaleUnit>); 2] {
 }
 
 fn heading(n: usize, s: &Styles) -> String {
-    let n = format!("{n} stale service{}", if n == 1 { "" } else { "s" });
+    let n = crate::format::count(n, "stale service");
     format!("{} {}", s.warn("!"), s.title(&n))
 }
 

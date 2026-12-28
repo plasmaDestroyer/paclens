@@ -431,10 +431,7 @@ fn render_cleanup_with(
     let headline = if findings == 0 {
         s.summary_ok("nothing to clean up")
     } else {
-        s.summary_updates(&format!(
-            "{findings} finding{}",
-            if findings == 1 { "" } else { "s" }
-        ))
+        s.summary_updates(&crate::format::count(findings, "finding"))
     };
     format!("{}\n{out}", headline)
 }
@@ -521,7 +518,7 @@ fn compact_report(c: CompactInput, s: &Styles) -> String {
             .count();
         let cmd = match restartable {
             0 => "log out and back in".to_string(),
-            n => format!("{n} restart{} in --all", if n == 1 { "" } else { "s" }),
+            n => format!("{} in --all", crate::format::count(n, "restart")),
         };
         rows.push(("services".into(), format!("{} stale", c.stale.len()), cmd));
     }

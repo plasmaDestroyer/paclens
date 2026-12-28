@@ -518,7 +518,7 @@ fn draw_right(frame: &mut Frame, area: Rect, app: &App, view: &SearchView) {
     let t = &app.theme;
     if let Some(plan) = &app.armed {
         let n = view.picks().len();
-        let what = format!(" Install {n} package{} ", if n == 1 { "" } else { "s" });
+        let what = format!(" Install {} ", crate::format::count(n, "package"));
         let pane = focus_pane(t, what, true);
         let inner = pane.inner(area);
         frame.render_widget(pane, area);

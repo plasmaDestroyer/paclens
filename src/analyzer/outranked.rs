@@ -120,9 +120,8 @@ pub fn summary(stranded: &[Outranked]) -> Option<String> {
         String::new()
     };
     Some(format!(
-        "{} package{} no configured repo can reach: {who}{tail}",
-        stranded.len(),
-        if stranded.len() == 1 { "" } else { "s" },
+        "{} no configured repo can reach: {who}{tail}",
+        crate::format::count(stranded.len(), "package"),
     ))
 }
 

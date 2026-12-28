@@ -51,11 +51,6 @@ impl Settler {
         lines
     }
 
-    /// The unfinished line, with its colours.
-    pub fn partial_styled(&self) -> String {
-        self.cursor_line_styled()
-    }
-
     /// [`Self::cursor_line`] with SGR codes for the cells' colours and
     /// weight, ending in a reset; trailing blanks dropped.
     fn cursor_line_styled(&self) -> String {
