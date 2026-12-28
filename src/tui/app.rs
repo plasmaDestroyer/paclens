@@ -641,7 +641,7 @@ pub struct App {
 pub struct StagedRemoval {
     pub plan: ActionPlan,
     /// Backup dir, for the "kept at" flash.
-    pub backup: String,
+    pub backup: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2257,12 +2257,12 @@ impl App {
     /// arms `R` (roadmap: user confirms removal only after verifying).
     pub fn finish_migration(&mut self, report: &ExecutionReport) {
         self.screen = Screen::Overlaps;
-        if report.failed() > 0 {
-            self.staged_removal = None;
+        if report.steps.is_empty() || report.succeeded() != report.steps.len() {
+            self.stage_removal(None);
             self.flash = Some(format!(
-                "migration: {} of {} steps FAILED (L for the log) — source data untouched",
-                report.failed(),
-                report.executed()
+                "migration stopped after {} of {} steps (L for the log) — source data untouched",
+                report.succeeded(),
+                report.steps.len()
             ));
             return;
         }
@@ -2291,22 +2291,23 @@ impl App {
     pub fn disarm_removal(&mut self) {
         if let Some(staged) = self.staged_removal.take() {
             self.removal_armed = false;
-            self.flash = Some(format!("source kept — backup at {}", staged.backup));
+            self.flash = Some(staged.backup.map_or_else(
+                || "source kept".to_string(),
+                |dir| format!("source kept — backup at {dir}"),
+            ));
         }
     }
     /// Dismissing a removal console: report and disarm; the caller rescans.
     pub fn finish_removal(&mut self, report: &ExecutionReport) {
         self.screen = Screen::Overlaps;
-        let backup = self
-            .staged_removal
-            .take()
-            .map(|s| s.backup)
-            .unwrap_or_default();
+        let backup = self.staged_removal.take().and_then(|s| s.backup);
         self.removal_armed = false;
         self.flash = Some(if report.failed() > 0 {
             "removal FAILED (L for the log) — nothing else was touched".to_string()
-        } else {
+        } else if let Some(backup) = backup {
             format!("migration complete — backup kept at {backup}")
+        } else {
+            "migration complete".into()
         });
     }
 
@@ -2567,9 +2568,9 @@ impl App {
 
     /// The table-row index of the cursor's package (accounts for the header
     /// rows above it) — feeds the table selection and the scrolloff math.
-    pub fn pkg_row_index(&self) -> usize {
+    pub fn pkg_row_index(&self, rows: &[PkgRow<'_>]) -> usize {
         let mut pkgs_seen = 0;
-        for (i, row) in self.pkg_rows().iter().enumerate() {
+        for (i, row) in rows.iter().enumerate() {
             if let PkgRow::Pkg(_) = row {
                 if pkgs_seen == self.pkg_cursor {
                     return i;
@@ -2742,7 +2743,10 @@ impl App {
 
     /// The why report for the row under the cursor (feeds the side pane).
     pub fn why_report(&self) -> Option<WhyReport> {
-        let pkg = self.selected_package()?;
+        Some(self.why_for(self.selected_package()?))
+    }
+
+    pub(super) fn why_for(&self, pkg: &Package) -> WhyReport {
         let mut report = analyzer::why_package(&self.scan, &self.graph, pkg, self.opts.why_depth);
         if self.scan.capabilities(&pkg.source_id).dependency_graph {
             analyzer::cached::annotate(
@@ -2752,7 +2756,7 @@ impl App {
                 self.privilege_tool(),
             );
         }
-        Some(report)
+        report
     }
 
     /// One line of install history for `name`: when it arrived, how often it
@@ -2798,10 +2802,11 @@ impl App {
 
     fn sync_pkg_offset(&mut self) {
         // Row space, not package space — header rows scroll like any other.
+        let rows = self.pkg_rows();
         self.pkg_offset = scrolloff(
             self.pkg_offset,
-            self.pkg_row_index(),
-            self.pkg_rows().len(),
+            self.pkg_row_index(&rows),
+            rows.len(),
             self.pkg_viewport,
         );
     }
@@ -4240,7 +4245,7 @@ mod tests {
     fn staged() -> StagedRemoval {
         StagedRemoval {
             plan: crate::model::ActionPlan { steps: Vec::new() },
-            backup: "/b/firefox/1".to_string(),
+            backup: Some("/b/firefox/1".to_string()),
         }
     }
 
@@ -4278,6 +4283,19 @@ mod tests {
             "{:?}",
             app.flash()
         );
+    }
+
+    #[test]
+    fn cancelled_migration_never_arms_removal() {
+        let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
+        app.open_overlaps();
+        app.stage_removal(Some(staged()));
+        let mut report = sample_report();
+        report.steps[0].status = crate::executor::StepStatus::Skipped {
+            reason: "cancelled".into(),
+        };
+        app.finish_migration(&report);
+        assert!(!app.is_removal_armed());
     }
 
     #[test]
@@ -4582,7 +4600,7 @@ mod tests {
             .map(|p| p.name.as_str())
             .collect();
         assert_eq!(names, vec!["a", "b", "c"]);
-        assert_eq!(app.pkg_row_index(), 1); // cursor 0 = "a", under a header
+        assert_eq!(app.pkg_row_index(&app.pkg_rows()), 1); // cursor 0 = "a", under a header
         assert!(app.pkg_pending("a"));
         assert!(!app.pkg_pending("b"));
     }
@@ -4701,7 +4719,7 @@ mod tests {
         app.set_pkg_viewport(10);
         assert_eq!(app.pkg_rows().len(), 52);
         app.pkg_move(20); // cursor pkg 20 → row 22
-        assert_eq!(app.pkg_row_index(), 22);
+        assert_eq!(app.pkg_row_index(&app.pkg_rows()), 22);
         // Row 22 must sit 4 rows above the bottom: offset 22-(10-1-4) = 17.
         assert_eq!(app.pkg_offset(), 17);
     }

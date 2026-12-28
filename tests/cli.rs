@@ -2159,6 +2159,18 @@ fn install_asks_before_your_own_hooks_run() -> anyhow::Result<()> {
 
 /// A package ahead of the rest of the system is a partial upgrade.
 #[test]
+fn named_pacman_install_does_not_probe_npm() -> anyhow::Result<()> {
+    let home = sandbox("install-no-npm");
+    install_stubs(&home, "")?;
+    stubs(&home, &[("npm", r#"echo "$*" >> "$HOME/npm-called""#)])?;
+    let out = run_isolated(&home, &["install", "pacman:demo", "--dry-run"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!home.join("npm-called").exists());
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
 fn install_updates_the_system_first_while_updates_are_pending() -> anyhow::Result<()> {
     let home = sandbox("install-pending");
     install_stubs(&home, "a 1-1 -> 2-1\\n")?;

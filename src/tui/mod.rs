@@ -40,10 +40,6 @@ use input::{
 };
 use theme::Theme;
 
-/// How long the loop waits for a key before ticking the spinner and checking
-/// the scan channel. Also the spinner's frame rate.
-const TICK: Duration = Duration::from_millis(120);
-
 /// What a scan reports back as it runs.
 enum ScanEvent {
     Progress(scanner::Progress),
@@ -108,8 +104,7 @@ pub fn run(
     }));
     wheel_reports(true);
     let result = (|| {
-        // Warm cache → open on it instantly. Cold or --refresh → open on a
-        // splash and let the background scan fill it in.
+        // A cold dashboard fills in as each source reports.
         let cached = if refresh {
             None
         } else {
@@ -284,42 +279,6 @@ fn run_loop(
     // Rebuild the copy plan on confirmation with the timestamp we showed.
     let mut copy_dir = None;
     loop {
-        // The scrolloff math needs the package table's viewport; only the
-        // loop may mutate, so it feeds the size in before every draw.
-        if let Ok(size) = terminal.size() {
-            if app.screen() == app::Screen::Packages {
-                app.set_pkg_viewport(draw::pkg_body_rows(
-                    app,
-                    Rect::from((Position::ORIGIN, size)),
-                ));
-            }
-            if app.attention_scroll > 0 {
-                let limit = draw::attention_limit(Rect::from((Position::ORIGIN, size)), app);
-                app.attention_scroll = app.attention_scroll.min(limit);
-            }
-        }
-        // Yield immediately when a worker opens a real prompt during preview.
-        if app.picker.is_some()
-            && matches!(
-                app.underlying_mode(),
-                InputMode::Live(Focus::Password | Focus::Proceed | Focus::Ask | Focus::Terminal)
-                    | InputMode::Exec
-            )
-            && let Some(mut picker) = app.picker.take()
-        {
-            picker.handle(input::ThemeKey::Cancel, &mut app.theme, None);
-        }
-        // Before the draw: a key only ever acts on results that were shown.
-        if let Some(view) = &mut app.search {
-            view.land();
-        }
-        let drawn_mode = app.input_mode();
-        let mut displayed = None;
-        let area = terminal
-            .draw(|frame| displayed = draw::draw(frame, app))
-            .context("failed to draw the terminal frame")?
-            .area;
-
         // A lock that appeared, went, or whose holder exited: "wait for it"
         // must not outlive the pacman that held it (#5).
         if let Some(lock) = scanner::recheck_db_lock(app.db_lock()) {
@@ -373,6 +332,42 @@ fn run_loop(
             }
         }
 
+        // The scrolloff math needs the package table's viewport; only the
+        // loop may mutate, so it feeds the size in before every draw.
+        if let Ok(size) = terminal.size() {
+            if app.screen() == app::Screen::Packages {
+                app.set_pkg_viewport(draw::pkg_body_rows(
+                    app,
+                    Rect::from((Position::ORIGIN, size)),
+                ));
+            }
+            if app.attention_scroll > 0 {
+                let limit = draw::attention_limit(Rect::from((Position::ORIGIN, size)), app);
+                app.attention_scroll = app.attention_scroll.min(limit);
+            }
+        }
+        // Yield immediately when a worker opens a real prompt during preview.
+        if app.picker.is_some()
+            && matches!(
+                app.underlying_mode(),
+                InputMode::Live(Focus::Password | Focus::Proceed | Focus::Ask | Focus::Terminal)
+                    | InputMode::Exec
+            )
+            && let Some(mut picker) = app.picker.take()
+        {
+            picker.handle(input::ThemeKey::Cancel, &mut app.theme, None);
+        }
+        // Before the draw: a key only ever acts on results that were shown.
+        if let Some(view) = &mut app.search {
+            view.land();
+        }
+        let drawn_mode = app.input_mode();
+        let mut displayed = None;
+        let area = terminal
+            .draw(|frame| displayed = draw::draw(frame, app))
+            .context("failed to draw the terminal frame")?
+            .area;
+
         // The commands of an install were made: show them, or run them if
         // they are still the ones on screen.
         if let Some((made, run)) = app.search.as_mut().and_then(|v| v.checked()) {
@@ -424,6 +419,7 @@ fn run_loop(
             continue;
         }
 
+        let executing = exec_session.is_some();
         // Land streamed execution output, if a session is running.
         if let Some(session) = &exec_session {
             loop {
@@ -507,11 +503,15 @@ fn run_loop(
 
         // A mode switch (especially passthrough) must be visible before
         // reading keys under its new rules.
-        if app.input_mode() != drawn_mode {
+        if app.input_mode() != drawn_mode || (executing && exec_session.is_none()) {
             continue;
         }
-        // Wait for a key with a timeout so the spinner keeps animating.
-        let tick = TICK;
+        // Input wakes poll immediately. Only a worker can change the screen
+        // faster than the idle clock and lock check.
+        let busy = job.is_some()
+            || exec_session.is_some()
+            || app.search.as_ref().is_some_and(search::SearchView::busy);
+        let tick = Duration::from_millis(if busy { 30 } else { 1000 });
         if !event::poll(tick).context("failed to poll for terminal events")? {
             app.tick();
             continue;
@@ -966,9 +966,12 @@ fn run_loop(
                                 app.armed = Some(plan);
                                 continue;
                             }
-                            app.stage_removal(removal.map(|plan| app::StagedRemoval {
-                                plan,
-                                backup: backup.display().to_string(),
+                            app.stage_removal(removal.map(|plan| {
+                                app::StagedRemoval {
+                                    plan,
+                                    backup: planner::migration_has_backup(&report)
+                                        .then(|| backup.display().to_string()),
+                                }
                             }));
                             let (rows, cols) = terminal
                                 .size()

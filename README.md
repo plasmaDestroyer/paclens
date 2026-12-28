@@ -60,7 +60,9 @@ needs it, and only one at a time.
   keep their config/data/cache (curated map at full confidence, XDG-convention
   guesses labeled as such), which direction consolidation would go, and the
   exact steps. Press `x` to review and `x` again to copy. The plan backs up
-  existing targets first and contains no `rm`. After a clean copy, launch
+  existing targets first and contains no `rm`. A backup name collision, an
+  unexpected new target or a failed step stops the run. Inspect any partial
+  copies before retrying. After a clean copy, launch
   the new installation and verify it works. Press `R` to review source
   removal and `R` again to confirm.
 - **Cleanup report** — orphan candidates derived from the dependency graph
@@ -71,8 +73,9 @@ needs it, and only one at a time.
   one action at a time before running it.
 - **Honest confidence** — every inference is labeled `confirmed`, `inferred`,
   or `unknown`. paclens never presents a guess as a fact.
-- **Fast** — providers scan in parallel; the TUI opens instantly on the
-  cached scan and refreshes in the background.
+- **Startup** — the TUI opens on a fresh cache when available. Otherwise
+  the dashboard fills in as providers finish. News and mirror checks run
+  alongside the providers. Press `r` to refresh.
 
 ## Install
 
@@ -199,7 +202,7 @@ paclens overlaps          # Flatpak/native duplicates with tradeoffs
 paclens migrate firefox         # where both sides keep data + the steps
 paclens migrate firefox --run   # run the copy: plan, y/N, backup, rollback block
 paclens history                 # what past upgrades changed, newest first
-paclens history --package firefox   # one package: every line the log has
+paclens history --package firefox   # one package in the last 4 MiB of pacman.log
 paclens pacman -Syu             # pacman under the live view; installs and upgrades (-S) only
 paclens transcript              # the last pacman run under the view (`pacman` or `update`), as printed
 paclens transcript --prompt     # the last failed run as a prompt for an AI chat (| wl-copy)

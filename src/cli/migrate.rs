@@ -90,7 +90,8 @@ fn execute_flow(
         anyhow::bail!("`migrate --run` needs an interactive terminal");
     }
 
-    print!("{}", render_exec_plan(&plan, &backup_dir, styles));
+    let backup = planner::migration_has_backup(report).then_some(backup_dir.as_path());
+    print!("{}", render_exec_plan(&plan, backup, styles));
     print!(
         "{} {} ",
         styles.summary_updates("Run these commands?"),
@@ -107,15 +108,16 @@ fn execute_flow(
     // No privilege tool: migration copy steps never escalate.
     let exec = executor::execute(&plan, &InteractiveRunner, &mut log, None);
     println!();
-    print!("{}", render_rollback(report, &backup_dir, styles));
-    if exec.failed() > 0 {
+    if exec.succeeded() != plan.steps.len() {
         anyhow::bail!(
-            "{} of {} steps failed — nothing was deleted; see {}",
-            exec.failed(),
-            exec.executed(),
+            "migration stopped after {} of {} successful steps — check the target and backups before retrying. See {}",
+            exec.succeeded(),
+            plan.steps.len(),
             exec.log_path.display()
         );
     }
+
+    print!("{}", render_rollback(report, &backup_dir, styles));
 
     // In-flow removal offer (roadmap: user confirms after verifying).
     let Some(removal) = planner::plan_removal(report, candidate) else {
@@ -152,10 +154,11 @@ fn execute_flow(
     if exec.failed() > 0 {
         anyhow::bail!("removal failed — see {}", exec.log_path.display());
     }
-    println!(
-        "{}",
-        styles.success(&format!("done — backup kept at {}", backup_dir.display()))
+    let done = backup.map_or_else(
+        || "done".to_string(),
+        |dir| format!("done — backup kept at {}", dir.display()),
     );
+    println!("{}", styles.success(&done));
     Ok(())
 }
 
@@ -171,15 +174,20 @@ pub(super) fn accepts(answer: &str) -> bool {
 }
 
 /// The exact commands `--run` will execute (P1), pure for testing.
-fn render_exec_plan(plan: &ActionPlan, backup_dir: &Path, s: &Styles) -> String {
+fn render_exec_plan(plan: &ActionPlan, backup_dir: Option<&Path>, s: &Styles) -> String {
     let mut out = String::new();
     out.push_str(&format!("\n{}\n", s.title("execution plan")));
-    out.push_str(&format!(
-        "  {}\n",
-        s.dim(&format!("backups land in {}", backup_dir.display()))
-    ));
+    if let Some(dir) = backup_dir {
+        out.push_str(&format!(
+            "  {}\n",
+            s.dim(&format!("backups land in {}", dir.display()))
+        ));
+    }
     for step in &plan.steps {
-        out.push_str(&format!("  $ {}\n", step.command.join(" ")));
+        out.push_str(&format!(
+            "  $ {}\n",
+            crate::format::display_command(&step.command)
+        ));
     }
     out.push_str(&format!(
         "  {}\n",
@@ -299,7 +307,11 @@ fn render_report(
 
     out.push_str(&format!(
         "\n{}\n",
-        s.dim("--run copies these with a backup first, then offers the removal")
+        s.dim(if planner::migration_has_backup(r) {
+            "--run copies these with a backup first, then offers the removal"
+        } else {
+            "--run creates new profiles and stops if a target already exists"
+        })
     ));
     out
 }
@@ -436,7 +448,8 @@ mod tests {
         assert!(text.contains("! close Firefox"), "{text}");
         // The report never claims paclens copies nothing: --run does.
         assert!(!text.contains("advisory only"), "{text}");
-        assert!(text.contains("--run copies these with a backup"), "{text}");
+        assert!(text.contains("--run creates new profiles"), "{text}");
+        assert!(!text.contains("--run copies these with a backup"), "{text}");
 
         // Under --run the backed-up plan follows, so the manual copy is not
         // shown a second time — but the warnings still are.
@@ -458,6 +471,7 @@ mod tests {
         )]);
         let text = render_report(&r, &candidate(), false, &plain());
         assert!(text.contains("(exists, 286.10 MiB)"), "{text}");
+        assert!(text.contains("--run copies these with a backup"), "{text}");
     }
 
     #[test]
@@ -502,13 +516,16 @@ mod tests {
             Path::new("/home/t"),
             Path::new("/home/t/backups/ff/1"),
         );
-        let text = render_exec_plan(&plan, Path::new("/home/t/backups/ff/1"), &plain());
+        let text = render_exec_plan(&plan, Some(Path::new("/home/t/backups/ff/1")), &plain());
         assert!(text.contains("execution plan"), "{text}");
         assert!(
             text.contains("backups land in /home/t/backups/ff/1"),
             "{text}"
         );
-        assert!(text.contains("$ mkdir -p /home/t/backups/ff/1"), "{text}");
+        assert!(
+            text.contains("$ mkdir -m 700 /home/t/backups/ff/1"),
+            "{text}"
+        );
         assert!(
             text.contains(
                 "$ cp -aT /home/t/.var/app/org.mozilla.firefox/.mozilla /home/t/backups/ff/1/0-.mozilla"

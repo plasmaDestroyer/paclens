@@ -3,8 +3,8 @@
 //!
 //! Pure — path pairs are derived from names and the curated map; existence
 //! and sizes come from the scanner's probe (`ScanResult.profile_dir_sizes`).
-//! Nothing here reads the filesystem, and nothing downstream executes any of
-//! it: the report is "what you would need to do manually".
+//! The planner turns the measured paths into commands for review. Only a
+//! confirmed plan reaches the executor.
 
 use crate::config::ExtraMapping;
 use crate::model::{

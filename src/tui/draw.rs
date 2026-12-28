@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Padding, Paragraph, Row, Table, TableState};
 
 use crate::format::{human_bytes, relative_time};
-use crate::tui::app::{App, DashPane, MatchField as PkgMatchField, RestartView, Screen};
+use crate::tui::app::{App, DashPane, MatchField as PkgMatchField, PkgRow, RestartView, Screen};
 use crate::tui::theme::Theme;
 
 const MIN_WIDTH: u16 = 40;
@@ -676,7 +676,13 @@ fn draw_update(
         }
         // Then the end of their own output.
         let command = active.map_or("", |l| l.command.as_str());
-        let mut rows = output_rows(screen, command);
+        // Do not flash sudo's retry prompt as ordinary output while the
+        // dashboard is still ignoring keys. Show it with the input field.
+        let mut rows = if d.prime && !question && active.is_none() && !view.stalled() {
+            Vec::new()
+        } else {
+            output_rows(screen, command)
+        };
         if question {
             rows.pop();
             while rows.last().is_some_and(|l| l.width() == 0) {
@@ -4212,26 +4218,38 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
     // column ever could. A landscape terminal puts it beside the table; too
     // narrow for that and the split turns vertical, because a side pane there
     // would leave neither half readable.
+    let rows = app.pkg_rows();
+    let cursor = app.pkg_row_index(&rows);
+    let selected = match rows.get(cursor) {
+        Some(PkgRow::Pkg(p)) => Some(*p),
+        _ => None,
+    };
     if chunks[1].width >= SIDE_PANE_MIN_WIDTH {
         let geo = pkg_geometry(
             app,
+            &rows,
             chunks[1].width.saturating_sub(4),
             true,
             app.pane_bias(),
         );
         let panes = Layout::horizontal([Constraint::Length(geo.table_w + 2), Constraint::Min(20)])
             .split(chunks[1]);
-        render_package_table(frame, panes[0], app, &geo);
-        render_why_pane(frame, panes[1], app);
+        render_package_table(frame, panes[0], app, &geo, &rows, cursor);
+        render_why_pane(frame, panes[1], app, selected);
     } else {
         let stack = Layout::vertical([Constraint::Min(3), Constraint::Length(7)]).split(chunks[1]);
-        let geo = pkg_geometry(app, stack[0].width.saturating_sub(2), false, 0);
-        render_package_table(frame, stack[0], app, &geo);
-        render_why_pane(frame, stack[1], app);
+        let geo = pkg_geometry(app, &rows, stack[0].width.saturating_sub(2), false, 0);
+        render_package_table(frame, stack[0], app, &geo, &rows, cursor);
+        render_why_pane(frame, stack[1], app, selected);
     }
 
     if show_filter {
-        render_filter_line(frame, chunks[2], app);
+        render_filter_line(
+            frame,
+            chunks[2],
+            app,
+            rows.iter().filter(|r| matches!(r, PkgRow::Pkg(_))).count(),
+        );
     }
     if let Some(note) = note
         && (aur || !show_filter)
@@ -4283,14 +4301,12 @@ fn fixed_columns_width(kind_col: bool) -> u16 {
 /// NAME takes what its longest entry needs, up to `cap`. Group headers
 /// ("pending updates (12)") live in the NAME cell, so they set the floor too —
 /// a header cut in half is worse than a wide column.
-fn name_column_width(rows: &[crate::tui::app::PkgRow<'_>], cap: u16) -> u16 {
+fn name_column_width(rows: &[PkgRow<'_>], cap: u16) -> u16 {
     let longest = rows
         .iter()
         .map(|r| match r {
-            crate::tui::app::PkgRow::Pkg(p) => p.name.chars().count(),
-            crate::tui::app::PkgRow::Header(label, count) => {
-                label.chars().count() + count.to_string().len() + 5
-            }
+            PkgRow::Pkg(p) => p.name.chars().count(),
+            PkgRow::Header(label, count) => label.chars().count() + count.to_string().len() + 5,
         })
         .max()
         .unwrap_or(20) as u16;
@@ -4313,7 +4329,13 @@ struct PkgGeometry {
 /// `available` is the whole area the table and pane share. Stacked, the table
 /// takes all of it; side by side, the table takes what its columns need and
 /// the pane the rest, up to the pane's cap.
-fn pkg_geometry(app: &App, available: u16, pane: bool, bias: i16) -> PkgGeometry {
+fn pkg_geometry(
+    app: &App,
+    rows: &[PkgRow<'_>],
+    available: u16,
+    pane: bool,
+    bias: i16,
+) -> PkgGeometry {
     let kind_col = app.pkg_source_is_flatpak();
     let fixed = fixed_columns_width(kind_col) + app.theme.glyphs.pointer.chars().count() as u16;
     let narrow = fixed + 12 > if pane { available / 3 * 2 } else { available };
@@ -4326,7 +4348,7 @@ fn pkg_geometry(app: &App, available: u16, pane: bool, bias: i16) -> PkgGeometry
         };
     }
 
-    let name_w = name_column_width(&app.pkg_rows(), available.saturating_sub(fixed));
+    let name_w = name_column_width(rows, available.saturating_sub(fixed));
     let table_w = if pane {
         // The pane's share of what the columns leave, then the reader's own
         // nudge on top of it.
@@ -4348,14 +4370,20 @@ fn pkg_geometry(app: &App, available: u16, pane: bool, bias: i16) -> PkgGeometry
 /// because at that width they truncate into noise, and because a squeezed
 /// list is still answering "what do I have" — which the pane, always open,
 /// answers at length for the row under the cursor (#57).
-fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeometry) {
+fn render_package_table(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    geo: &PkgGeometry,
+    rows: &[PkgRow<'_>],
+    cursor: usize,
+) {
     let theme = &app.theme;
     let block =
         focus_pane(theme, " packages ", app.preview_scroll.is_none()).padding(Padding::ZERO);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let area = inner;
-    let rows = app.pkg_rows();
     let narrow = geo.narrow;
     // KIND only says something for Flatpak (app vs runtime); everywhere else
     // it is a column of em dashes (#55).
@@ -4397,15 +4425,23 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
     // compete with the match highlighting.
     let accent_pending = app.pkg_filter().is_empty();
     let largest = rows.iter().filter_map(|row| match row {
-        crate::tui::app::PkgRow::Pkg(p) => p.size_bytes,
-        crate::tui::app::PkgRow::Header(..) => None,
+        PkgRow::Pkg(p) => p.size_bytes,
+        PkgRow::Header(..) => None,
     });
     let largest = largest.max().unwrap_or(0);
-    let body: Vec<Row> = rows
+    // Width and size scale describe the full list. Only format cells for
+    // the viewport, including any group headers that scroll into it.
+    let height = usize::from(area.height.saturating_sub(1));
+    let offset = app
+        .pkg_offset()
+        .min(cursor)
+        .max((cursor + 1).saturating_sub(height));
+    let visible = &rows[offset..rows.len().min(offset + height)];
+    let body: Vec<Row> = visible
         .iter()
         .map(|row| {
             let p = match row {
-                crate::tui::app::PkgRow::Header(..) => {
+                PkgRow::Header(..) => {
                     // Painted over afterwards, full width: a table row cannot
                     // span columns, and a group header that stops at the NAME
                     // column reads as another row.
@@ -4414,7 +4450,7 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
                     cells.resize_with(width, || Cell::from(""));
                     return Row::new(cells);
                 }
-                crate::tui::app::PkgRow::Pkg(p) => p,
+                PkgRow::Pkg(p) => p,
             };
             let name = if p.source_id == crate::model::SourceId::aur()
                 && app.aur_holds.contains(&p.name)
@@ -4504,18 +4540,15 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
         .row_highlight_style(theme.selected)
         .highlight_symbol(theme.glyphs.pointer);
 
-    // Offset comes from the app's scrolloff math (row space); the selected
-    // row is always inside that window, so ratatui keeps the offset as-is.
-    let mut state = TableState::default().with_offset(app.pkg_offset());
-    state.select(Some(app.pkg_row_index()));
+    let mut state = TableState::default().with_selected(cursor.checked_sub(offset));
     frame.render_stateful_widget(table, area, &mut state);
 
-    for (i, row) in rows.iter().skip(state.offset()).enumerate() {
+    for (i, row) in visible.iter().enumerate() {
         let y = area.y + 1 + i as u16;
         if y >= area.y + area.height {
             break;
         }
-        let crate::tui::app::PkgRow::Header(label, count) = row else {
+        let PkgRow::Header(label, count) = row else {
             continue;
         };
         // Only the pending group carries the update colour.
@@ -4549,9 +4582,8 @@ fn render_package_table(frame: &mut Frame, area: Rect, app: &App, geo: &PkgGeome
     }
 }
 
-fn render_filter_line(frame: &mut Frame, area: Rect, app: &App) {
+fn render_filter_line(frame: &mut Frame, area: Rect, app: &App, shown: usize) {
     let theme = &app.theme;
-    let shown = app.visible_packages().len();
     let cursor = if app.is_filter_active() {
         theme.glyphs.cursor
     } else {
@@ -4587,54 +4619,58 @@ fn render_filter_line(frame: &mut Frame, area: Rect, app: &App) {
 /// The why side pane: the analyzer's report for the row under the cursor,
 /// live — same data the CLI prints (P5).
 /// The package screen's side pane: what the row is, then why it is here.
-fn render_why_pane(frame: &mut Frame, area: Rect, app: &App) {
+fn render_why_pane(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    selected: Option<&crate::model::Package>,
+) {
     let theme = &app.theme;
     let block = focus_pane(theme, " why ", app.preview_scroll.is_some());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let Some(report) = app.why_report() else {
+    let Some(p) = selected else {
         frame.render_widget(Paragraph::new("no selection").style(theme.dim), inner);
         return;
     };
     // The description leads: it is the one thing the table can no longer show.
     let mut lines = Vec::new();
-    if let Some(p) = app.selected_package() {
-        lines.push(Line::from(vec![
-            Span::styled(p.name.clone(), theme.accent),
-            Span::styled(format!("  {}", p.version), theme.dim),
-        ]));
-        if let crate::analyzer::WhyReport::Found(d) = &report
-            && !d.downgrades.is_empty()
-        {
-            lines.push(Line::styled(
-                format!(
-                    "{} older in cache at scan time - enter for details",
-                    d.downgrades.len()
-                ),
-                theme.accent,
-            ));
-        }
-        lines.push(Line::from(Span::styled(
-            p.description
-                .clone()
-                .unwrap_or("no description".to_string()),
-            theme.primary,
-        )));
-        if let Some(scope) = p.scope {
-            lines.push(Line::from(vec![
-                Span::styled(format!("{:10}", "where"), theme.dim),
-                Span::styled(
-                    format!(
-                        "{} installation",
-                        p.installation.as_deref().unwrap_or(scope.label())
-                    ),
-                    theme.primary,
-                ),
-            ]));
-        }
-        lines.push(Line::default());
+    let report = app.why_for(p);
+    lines.push(Line::from(vec![
+        Span::styled(p.name.clone(), theme.accent),
+        Span::styled(format!("  {}", p.version), theme.dim),
+    ]));
+    if let crate::analyzer::WhyReport::Found(d) = &report
+        && !d.downgrades.is_empty()
+    {
+        lines.push(Line::styled(
+            format!(
+                "{} older in cache at scan time - enter for details",
+                d.downgrades.len()
+            ),
+            theme.accent,
+        ));
     }
+    lines.push(Line::from(Span::styled(
+        p.description
+            .clone()
+            .unwrap_or("no description".to_string()),
+        theme.primary,
+    )));
+    if let Some(scope) = p.scope {
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:10}", "where"), theme.dim),
+            Span::styled(
+                format!(
+                    "{} installation",
+                    p.installation.as_deref().unwrap_or(scope.label())
+                ),
+                theme.primary,
+            ),
+        ]));
+    }
+    lines.push(Line::default());
     lines.extend(why_pane_lines(
         &report,
         theme,
@@ -6412,7 +6448,7 @@ mod tests {
 
     #[test]
     fn name_column_takes_what_it_needs_within_its_cap() {
-        use crate::tui::app::PkgRow;
+        use PkgRow;
         let scan = pkg_scan();
         let rows: Vec<PkgRow<'_>> = scan.packages.iter().map(PkgRow::Pkg).collect();
         // Short names sit on the floor; the cap never pushes below it.
@@ -7518,13 +7554,10 @@ mod tests {
         // A successful copy run arms R.
         app.stage_removal(Some(crate::tui::app::StagedRemoval {
             plan: crate::model::ActionPlan { steps: Vec::new() },
-            backup: "/b".to_string(),
+            backup: Some("/b".to_string()),
         }));
         app.start_exec(10, 40, ExecKind::Migrate);
-        app.exec_finish(crate::executor::ExecutionReport {
-            steps: Vec::new(),
-            log_path: std::path::PathBuf::from("/tmp/x.log"),
-        });
+        app.exec_finish(report());
         let report = app.take_exec_report().expect("report");
         app.finish_migration(&report);
         let text = render(&app, 110, 26);
@@ -8759,6 +8792,7 @@ mod tests {
         };
         app.dashboard_mut().unwrap().prime = true;
         app.exec_feed(b"[sudo] password for me: ");
+        assert!(!render(&app, 110, 30).contains("password for me:"));
         app.check_prompt(quiet());
         asked(&app, "sudo", "password for me:  ", "submit");
         let d = app.dashboard_mut().unwrap();

@@ -121,7 +121,10 @@ text you can read before you run them.
 
 **Migration never deletes.**
 A migration plan contains no `rm` anywhere — existing files are copied aside
-into a timestamped backup first, then the copy happens. Removing the source is
+into a timestamped backup first, then the copy happens. Execution creates the
+reviewed backup directory exclusively and stops on any failed step. A target
+that was absent at scan time must still be absent when its directory is created.
+A partial copy may need manual recovery. Removing the source is
 a separate plan that only arms after a clean copy that *you* verified.
 
 **Leftover download partials are reported, never removed.**
@@ -273,7 +276,8 @@ Every provider must:
 
 The scanner:
 - detects available providers (checks PATH)
-- runs providers concurrently on scoped threads (`std::thread::scope`)
+- runs providers, news and mirror checks concurrently on scoped threads (`std::thread::scope`)
+- builds intermediate snapshots only for callers following scan progress
 - assembles the combined `ScanResult`
 - writes the result to cache
 - never analyzes data — that is the analyzer's job
@@ -948,13 +952,15 @@ Required coverage:
 
 #### Integration tests
 
-Mock `CommandRunner` returns fixture data. Test the full scan → cache → analyzer pipeline end-to-end.
+Fixture runners exercise the scan, cache and analyzer. CLI tests run the
+binary with isolated XDG directories. PTY tests use stand-in tools to check
+input routing, confirmation and recovery. Rendering tests use test buffers.
 
 #### Not tested in CI
 
-- TUI rendering (manual)
+- visual checks in real terminal emulators
 - actual pacman/Flatpak execution (requires real system)
-- sudo behavior
+- real sudo authentication
 
 #### CI pipeline
 
@@ -3128,6 +3134,34 @@ YYYY-MM-DD | no --noconfirm for pacman
            | the plans, so both show the same thing. For that `lib.rs` makes
            | those modules public. It is no API promise: they change when
            | paclens needs it, and the app follows.
+
+2026-12-27 | Scan latency and package navigation
+           | Two independent 350 ms stand-ins for the update check and news
+           | took 757 ms together in release status. Starting them alongside
+           | each other cut that to 375 ms. Pipe closure wakes the runner
+           | between progress samples. The timeout covers inherited pipes too.
+           | Search defers global npm checks until an install needs them.
+           | The UI reads scan events before drawing, polls active jobs every
+           | 30 ms and checks the idle clock and lock once per second. Keys
+           | still wake it immediately. Package geometry, cursor and details
+           | use one ordering per frame. Only visible rows need styled cells.
+           | CLI history labels truncated logs. Package queries skip session logs.
+           | Release comparison against e2f14f8, isolated PATH and XDG dirs.
+           | A 145x40 no-color PTY replayed through vt100, seven-run medians.
+           | With qi_small_system.txt and empty update output, the first
+           | dashboard took 10 then 8 ms. The first populated pacman counts
+           | took 265 then 47 ms. A fresh copy of the local scan with 1547
+           | pacman packages opened in 25 ms in both builds. Sending 80 j
+           | keys in that list, Esc and q took 114 then 51 ms to exit.
+           | These are local fixture timings. Live network time varies.
+
+2026-12-27 | A migration stops at the first failure
+           | A second run could reuse the same timestamp, and a failed
+           | backup did not stop later copies. Only parent directories use
+           | mkdir -p. The reviewed backup and any new profile are created
+           | exclusively at execution. Both executors keep the steps serial.
+           | A cancelled or failed copy cannot arm removal. Only a complete
+           | run gets rollback commands, since a partial backup may be unusable.
 ```
 
 ---

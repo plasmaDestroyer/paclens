@@ -205,8 +205,9 @@ pub fn effective_command(step: &ActionStep, tool: Option<&str>) -> Vec<String> {
 
 /// Can this step run beside the others under `update --parallel`?
 ///
-/// Three conditions, and all three are the step's own declaration rather than
-/// anything read out of its id:
+/// Eligibility follows the step's own declaration.
+///
+/// - migration and pacman database steps stay in order,
 ///
 /// - it asks the user nothing (`interactive`), so taking its terminal away
 ///   costs only the live output;
@@ -221,7 +222,12 @@ pub fn effective_command(step: &ActionStep, tool: Option<&str>) -> Vec<String> {
 pub fn runs_in_background(step: &ActionStep, tool: Option<&str>) -> bool {
     // A step on pacman's db waits its turn: it shares the lock, and [`held_back`]
     // needs the one before it to have finished.
-    !step.interactive && !step.privileged && !step.pacman_db && skip_reason(step, tool).is_none()
+    // A migration is one ordered backup-and-copy sequence.
+    step.kind != ActionKind::Migrate
+        && !step.interactive
+        && !step.privileged
+        && !step.pacman_db
+        && skip_reason(step, tool).is_none()
 }
 
 /// The steps that run beside the others under `parallel`, as lanes: lanes
@@ -411,16 +417,22 @@ fn foreground_steps<'a>(
     tool: Option<&str>,
 ) -> Vec<(usize, StepOutcome)> {
     let mut done: Vec<(usize, &ActionStep, StepOutcome)> = Vec::new();
-    let mut aborted = false;
+    let mut aborted = None;
     for (i, step) in steps {
-        let outcome = if aborted {
-            skipped_step(step, "pre-hook failed")
+        let outcome = if let Some(reason) = aborted {
+            skipped_step(step, reason)
         } else if held_back(step, done.iter().map(|(_, s, o)| (*s, &o.status))) {
             skipped_step(step, DB_NOT_FINISHED)
         } else {
             foreground_step(step, runner, tool)
         };
-        aborted |= step.kind == ActionKind::PreHook && outcome.status != StepStatus::Succeeded;
+        if aborted.is_none() && outcome.status != StepStatus::Succeeded {
+            aborted = match step.kind {
+                ActionKind::PreHook => Some("pre-hook failed"),
+                ActionKind::Migrate => Some("migration stopped at an earlier step"),
+                _ => None,
+            };
+        }
         done.push((i, step, outcome));
     }
     done.into_iter().map(|(i, _, o)| (i, o)).collect()

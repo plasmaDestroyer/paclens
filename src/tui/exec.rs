@@ -21,6 +21,12 @@ use crate::format::{display_command, sh_quote};
 use crate::model::{ActionPlan, ActionStep};
 use crate::update_view::live::{RECORD, RECORD_END, Recorder, is_pacman_transaction};
 
+enum Guard {
+    None,
+    PacmanDb,
+    Migration,
+}
+
 /// What the worker streams back to the event loop.
 pub enum ExecEvent {
     Step(String),
@@ -131,7 +137,7 @@ fn run_session(
     // per terminal session, so a fresh pty per step asked again for pacman
     // and again for the AUR helper; one session asks once (2026-10-08).
     let mut steps: Vec<StepReport> = Vec::new();
-    let mut runnable: Vec<(usize, Vec<String>, bool)> = Vec::new();
+    let mut runnable: Vec<(usize, Vec<String>, Guard)> = Vec::new();
     // A step on pacman's db skipped before the run still holds back the
     // later ones (#85); one that runs is guarded inside the script.
     let mut db_skipped = false;
@@ -168,7 +174,14 @@ fn run_session(
             }
             None => {
                 let argv = executor::effective_command(step, tool);
-                runnable.push((i, argv, step.pacman_db));
+                let guard = if step.kind == crate::model::ActionKind::Migrate {
+                    Guard::Migration
+                } else if step.pacman_db {
+                    Guard::PacmanDb
+                } else {
+                    Guard::None
+                };
+                runnable.push((i, argv, guard));
             }
         }
     }
@@ -312,7 +325,11 @@ fn run_session(
         };
     }
 
-    let pre_failed = recorded.lines().any(|line| line == "pre-failed");
+    let stopped = recorded.lines().find_map(|line| match line {
+        "pre-failed" => Some("pre-hook failed"),
+        "migration-failed" => Some("migration stopped at an earlier step"),
+        _ => None,
+    });
     // A run cut short (Ctrl-C) never reached the later steps; the ones on
     // pacman's db behind a step that did not succeed were held back (#85),
     // which is what retry needs to know.
@@ -324,10 +341,12 @@ fn run_session(
             .iter()
             .zip(steps.iter().map(|s| &s.status))
             .take(i);
-        if pre_failed && matches!(steps[i].status, StepStatus::Skipped { .. }) {
-            log.line(&format!("{}: skipped — pre-hook failed", steps[i].label));
+        if let Some(reason) = stopped
+            && matches!(steps[i].status, StepStatus::Skipped { .. })
+        {
+            log.line(&format!("{}: skipped — {reason}", steps[i].label));
             steps[i].status = StepStatus::Skipped {
-                reason: "pre-hook failed".into(),
+                reason: reason.into(),
             };
         } else if never_started && executor::held_back(&plan.steps[i], earlier) {
             log.line(&format!(
@@ -381,7 +400,7 @@ pub(super) const LOCK: &str = "sudo -k";
 /// The shell script for one run: optionally one `sudo -v` (and a keepalive
 /// loop that dies with the script), then each step behind a `::` header,
 /// appending `<index> <exit code>` to `status_file` as it finishes. A step on
-/// pacman's db (the bool) runs only while every earlier one exited 0; else it
+/// pacman's db runs only while every earlier one exited 0; else it
 /// prints why and records `<index> held` (#85, design §3).
 ///
 /// Behind step `lock`, sudo is locked again and the loop ends.
@@ -394,7 +413,7 @@ pub(super) const LOCK: &str = "sudo -k";
 /// there, and full auto would answer it (#27). So ^C and a hangup have to be
 /// passed on.
 fn session_script(
-    steps: &[(usize, Vec<String>, bool)],
+    steps: &[(usize, Vec<String>, Guard)],
     lanes: &[Vec<usize>],
     updates: std::ops::Range<usize>,
     prime: bool,
@@ -458,7 +477,7 @@ fn session_script(
             "kill -0 $bg 2>/dev/null && printf ':: waiting for what runs in parallel\\n'\nwait $bg\nbg=\n",
         );
     }
-    for (i, argv, pacman_db) in steps {
+    for (i, argv, guard) in steps {
         if *i >= updates.start {
             script.push_str(&std::mem::take(&mut launch));
         }
@@ -478,14 +497,18 @@ fn session_script(
             "printf '\\033[1m:: %s\\033[0m\\n' {shown}\ncur={i}\necho \"{i} running\" >> {file}\nprintf %s {record}\n{}\nrc=$?\nprintf %s {end}\necho \"{i} $rc\" >> {file}\ncur=\n",
             quoted(argv)
         );
-        if *pacman_db {
+        if matches!(guard, Guard::PacmanDb) {
             script.push_str(&format!(
                 "if [ \"$db\" = 0 ]; then\n{run}[ \"$rc\" = 0 ] || db=1\nelse\nprintf ':: %s skipped — %s\\n' {shown} {}\necho \"{i} held\" >> {file}\nfi\n",
                 sh_quote(executor::DB_NOT_FINISHED)
             ));
         } else {
             script.push_str(&run);
-            if *i < updates.start {
+            if matches!(guard, Guard::Migration) {
+                script.push_str(
+                    "[ \"$rc\" = 0 ] || { echo migration-failed >> \"$f\"; exit \"$rc\"; }\n",
+                );
+            } else if *i < updates.start {
                 script
                     .push_str("[ \"$rc\" = 0 ] || { echo pre-failed >> \"$f\"; exit \"$rc\"; }\n");
             }
@@ -794,6 +817,31 @@ mod tests {
     }
 
     #[test]
+    fn migration_never_copies_after_a_failed_backup() {
+        let dir = std::env::temp_dir().join(format!("paclens-migrate-stop-{}", std::process::id()));
+        let mut plan = plan_for("exit 1");
+        plan.steps.extend(plan_for("echo unexpected-copy").steps);
+        for step in &mut plan.steps {
+            step.kind = ActionKind::Migrate;
+            step.interactive = false;
+        }
+        let session = start(
+            plan,
+            None,
+            (24, 80),
+            Some(dir.clone()),
+            crate::config::schema::Update {
+                parallel: true,
+                ..Default::default()
+            },
+        );
+        let (text, report) = drain(&session, None);
+        assert_eq!((report.failed(), report.skipped()), (1, 1));
+        assert!(!text.contains("unexpected-copy"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_step_knows_where_the_log_was_when_the_run_began() {
         let dir = std::env::temp_dir().join(format!("paclens-exec-from-{}", std::process::id()));
         let session = start(
@@ -821,7 +869,7 @@ mod tests {
         let shown = display_command(&args);
         assert_eq!(shown, r"printf %s 'it'\''s two words' '' '$HOME'");
         let script = session_script(
-            &[(0, args.to_vec(), false)],
+            &[(0, args.to_vec(), Guard::None)],
             &[],
             0..9,
             false,
@@ -1004,8 +1052,12 @@ mod tests {
     fn the_script_primes_once_and_records_every_step() {
         let script = session_script(
             &[
-                (0, vec!["sudo".into(), "pacman".into(), "-Syu".into()], true),
-                (2, vec!["paru".into(), "-Syu".into()], true),
+                (
+                    0,
+                    vec!["sudo".into(), "pacman".into(), "-Syu".into()],
+                    Guard::PacmanDb,
+                ),
+                (2, vec!["paru".into(), "-Syu".into()], Guard::PacmanDb),
             ],
             &[],
             0..9,
@@ -1030,7 +1082,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let said = |word: &str| vec!["echo".to_string(), word.to_string()];
         let script = session_script(
-            &[(0, said("pacman"), true), (1, said("cargo"), false)],
+            &[
+                (0, said("pacman"), Guard::PacmanDb),
+                (1, said("cargo"), Guard::None),
+            ],
             &[],
             0..2,
             true,
@@ -1052,7 +1107,7 @@ mod tests {
     #[test]
     fn the_keepalive_leaves_ctrl_c_stopping_the_run() {
         let script = session_script(
-            &[(0, vec!["true".into()], false)],
+            &[(0, vec!["true".into()], Guard::None)],
             &[],
             0..9,
             true,

@@ -363,6 +363,13 @@ fn expand(home: &Path, path: &str) -> String {
         .to_string()
 }
 
+/// A new profile has no previous contents to save.
+pub fn migration_has_backup(report: &MigrationReport) -> bool {
+    actionable(report)
+        .iter()
+        .any(|(_, m)| m.endpoints(report.direction).3.is_some())
+}
+
 /// Backup file name inside the backup dir: index-prefixed leaf, so two
 /// targets with the same last component cannot collide.
 fn backup_leaf(index: usize, to: &str) -> String {
@@ -400,15 +407,19 @@ pub fn plan_migration(
     let pairs = actionable(report);
     let mut steps = Vec::new();
 
-    let backups: Vec<&(usize, &PathMapping)> = pairs
-        .iter()
-        .filter(|(_, m)| m.endpoints(report.direction).3.is_some())
-        .collect();
-    if !backups.is_empty() {
+    if migration_has_backup(report) {
         let dir = backup_dir.display().to_string();
-        steps.push(step(vec![dir.clone()], argv(&["mkdir", "-p", &dir])));
-        for (i, m) in &backups {
-            let (_, _, to, _) = m.endpoints(report.direction);
+        if let Some(parent) = backup_dir.parent() {
+            let parent = parent.display().to_string();
+            steps.push(step(vec![parent.clone()], argv(&["mkdir", "-p", &parent])));
+        }
+        // Claim exactly the directory shown at review. A collision must
+        // stop the run before cp can merge two sets of backups.
+        steps.push(step(vec![dir.clone()], argv(&["mkdir", "-m", "700", &dir])));
+        for (i, m) in &pairs {
+            let (_, _, to, Some(_)) = m.endpoints(report.direction) else {
+                continue;
+            };
             let dest = backup_dir.join(backup_leaf(*i, to)).display().to_string();
             steps.push(step(
                 vec![to.to_string()],
@@ -418,11 +429,19 @@ pub fn plan_migration(
     }
 
     for (_, m) in &pairs {
-        let (from, _, to, _) = m.endpoints(report.direction);
+        let (from, _, to, existing) = m.endpoints(report.direction);
         let to_abs = expand(home, to);
         if let Some(parent) = Path::new(&to_abs).parent() {
             let parent = parent.display().to_string();
             steps.push(step(vec![to.to_string()], argv(&["mkdir", "-p", &parent])));
+        }
+        // A target absent at scan time has no backup. Refuse to merge
+        // into a profile created in the meantime.
+        if existing.is_none() {
+            steps.push(step(
+                vec![to.to_string()],
+                argv(&["mkdir", "-m", "700", &to_abs]),
+            ));
         }
         steps.push(step(
             vec![to.to_string()],
@@ -1518,7 +1537,8 @@ mod tests {
         assert_eq!(
             cmds,
             vec![
-                "mkdir -p /home/t/.local/share/paclens/backups/firefox/20260714-120000",
+                "mkdir -p /home/t/.local/share/paclens/backups/firefox",
+                "mkdir -m 700 /home/t/.local/share/paclens/backups/firefox/20260714-120000",
                 "cp -aT /home/t/.var/app/org.mozilla.firefox/.mozilla \
                  /home/t/.local/share/paclens/backups/firefox/20260714-120000/0-.mozilla",
                 "mkdir -p /home/t/.var/app/org.mozilla.firefox",
@@ -1528,6 +1548,65 @@ mod tests {
         );
         // No rm anywhere, ever.
         assert!(cmds.iter().all(|c| !c.contains("rm ")), "{cmds:?}");
+    }
+
+    #[test]
+    fn migration_claims_backup_once_and_never_merges_into_an_unexpected_target()
+    -> anyhow::Result<()> {
+        use crate::executor::{InteractiveRunner, UpdateLog, execute};
+        use std::fs;
+        let home = std::env::temp_dir().join(format!("paclens-copy-{}", std::process::id()));
+        fs::create_dir(&home)?;
+        let source = home.join("source");
+        let target = home.join("target");
+        let backup = home.join("backups/one");
+        let plan = |bytes| {
+            plan_migration(
+                &report(
+                    Direction::ToFlatpak,
+                    vec![mapping(
+                        PathKind::Profile,
+                        "~/source",
+                        "~/target",
+                        Some(1),
+                        bytes,
+                    )],
+                ),
+                &candidate(),
+                &home,
+                &backup,
+            )
+        };
+        let fresh = plan(None);
+        let existing = plan(Some(1));
+        assert!(!backup.exists() && !target.exists());
+        fs::create_dir(&source)?;
+        fs::create_dir(&target)?;
+        fs::write(source.join("data"), "new")?;
+        fs::write(target.join("data"), "old")?;
+        let mut log = UpdateLog::open_in(&home.join("logs"))?;
+        let mut run = |plan| execute(plan, &InteractiveRunner, &mut log, None);
+        assert_eq!(run(&fresh).failed(), 1);
+        assert_eq!(fs::read_to_string(target.join("data"))?, "old");
+        assert_eq!(run(&existing).succeeded(), existing.steps.len());
+        assert_eq!(fs::read_to_string(target.join("data"))?, "new");
+        fs::write(source.join("data"), "later")?;
+        fs::write(target.join("other"), "unrelated")?;
+        for _ in 0..2 {
+            let result = run(&existing);
+            assert_eq!((result.failed(), result.executed()), (1, 2));
+            assert_eq!(fs::read_to_string(backup.join("0-target/data"))?, "old");
+            assert!(!backup.join("0-target/other").exists());
+            assert_eq!(fs::read_to_string(target.join("data"))?, "new");
+        }
+        use std::os::unix::fs::PermissionsExt;
+        fs::rename(&target, home.join("previous"))?;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o750))?;
+        assert_eq!(run(&fresh).succeeded(), fresh.steps.len());
+        assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o750);
+        assert_eq!(fs::read_to_string(target.join("data"))?, "later");
+        fs::remove_dir_all(home)?;
+        Ok(())
     }
 
     #[test]
@@ -1543,11 +1622,13 @@ mod tests {
             )],
         );
         let plan = plan_migration(&r, &candidate(), Path::new("/home/t"), Path::new("/b"));
+        assert!(!migration_has_backup(&r));
         let cmds = commands(&plan);
         assert_eq!(
             cmds,
             vec![
                 "mkdir -p /home/t/.var/app/org.videolan.VLC/config",
+                "mkdir -m 700 /home/t/.var/app/org.videolan.VLC/config/vlc",
                 "cp -aT /home/t/.config/vlc /home/t/.var/app/org.videolan.VLC/config/vlc",
             ],
             "{cmds:?}"
