@@ -1324,6 +1324,8 @@ fn failed_report() -> ExecutionReport {
 fn staged() -> StagedRemoval {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
+    app.toggle_why();
+    app.flip_migrate_direction();
     StagedRemoval {
         report: app.migration_report().unwrap(),
         candidate: app.selected_overlap().unwrap().clone(),
@@ -1336,7 +1338,7 @@ fn successful_migration_arms_removal_on_the_overlap_screen() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
     app.toggle_why();
-    app.stage_removal(Some(Ok(staged())));
+    app.stage_removal(Some(staged()));
     assert!(!app.is_removal_armed(), "staged is not armed yet");
     app.start_exec(10, 40, ExecKind::Migrate);
     assert_eq!(app.exec_kind(), ExecKind::Migrate);
@@ -1356,7 +1358,7 @@ fn successful_migration_arms_removal_on_the_overlap_screen() {
 fn failed_migration_never_arms_removal() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
-    app.stage_removal(Some(Ok(staged())));
+    app.stage_removal(Some(staged()));
     app.finish_migration(&failed_report());
     assert!(!app.is_removal_armed());
     assert!(app.removal_why().is_none());
@@ -1368,20 +1370,30 @@ fn failed_migration_never_arms_removal() {
 }
 
 #[test]
-fn a_source_that_stays_says_why() {
-    let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
+fn a_source_that_stays_says_why_and_the_next_scan_may_free_it() {
+    let mut scan = overlap_scan();
+    let mut needs = pkg("plugin", SourceId::pacman());
+    needs.depends_on = vec!["gimp".into()];
+    scan.packages.push(needs);
+    let mut app = App::new(scan, Theme::none(), AppOptions::test());
     app.open_overlaps();
-    app.stage_removal(Some(Err("x stays: needed by y".into())));
+    app.stage_removal(copied_gimp().staged_removal.take());
     app.finish_migration(&sample_report());
-    assert!(app.removal_why().is_none() && !app.is_removal_armed());
-    assert!(app.flash().unwrap().ends_with("x stays: needed by y"));
+    assert!(
+        app.flash()
+            .unwrap()
+            .ends_with("gimp stays: needed by plugin")
+    );
+    assert!(app.removal_now().is_err());
+    app.replace_scan(overlap_scan());
+    assert!(app.removal_now().is_ok(), "nothing needs it any more");
 }
 
 #[test]
 fn cancelled_migration_never_arms_removal() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
-    app.stage_removal(Some(Ok(staged())));
+    app.stage_removal(Some(staged()));
     let mut report = sample_report();
     report.steps[0].status = crate::executor::StepStatus::Skipped {
         reason: "cancelled".into(),
@@ -1394,7 +1406,7 @@ fn cancelled_migration_never_arms_removal() {
 fn esc_and_cursor_moves_disarm_and_keep_the_source() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
-    app.stage_removal(Some(Ok(staged())));
+    app.stage_removal(Some(staged()));
     app.finish_migration(&sample_report());
     assert!(app.is_removal_armed());
     // Esc keeps the source and names the backup.
@@ -1408,7 +1420,7 @@ fn esc_and_cursor_moves_disarm_and_keep_the_source() {
     );
 
     // Cursor movement disarms too — the removal was per-candidate.
-    app.stage_removal(Some(Ok(staged())));
+    app.stage_removal(Some(staged()));
     app.finish_migration(&sample_report());
     app.on_next();
     assert!(!app.is_removal_armed());
@@ -1418,7 +1430,7 @@ fn esc_and_cursor_moves_disarm_and_keep_the_source() {
 fn finish_removal_reports_and_clears_everything() {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();
-    app.stage_removal(Some(Ok(staged())));
+    app.stage_removal(Some(staged()));
     app.finish_migration(&sample_report());
     app.start_exec(10, 40, ExecKind::Removal);
     app.finish_removal(&sample_report());
@@ -1432,7 +1444,7 @@ fn finish_removal_reports_and_clears_everything() {
 
     // A failed removal reports honestly.
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
-    app.stage_removal(Some(Ok(staged())));
+    app.stage_removal(Some(staged()));
     app.finish_removal(&failed_report());
     assert!(
         app.flash().unwrap().contains("removal FAILED"),
@@ -2292,7 +2304,7 @@ fn copied_gimp() -> App {
         candidate: app.selected_overlap().unwrap().clone(),
         backup: None,
     };
-    app.stage_removal(Some(Ok(staged)));
+    app.stage_removal(Some(staged));
     app.finish_migration(&sample_report());
     app
 }
@@ -2372,4 +2384,21 @@ fn a_failed_check_is_remembered_until_one_works() {
     assert!(app.check_failed(), "a key press does not make it work");
     app.replace_scan(overlap_scan());
     assert!(!app.check_failed());
+}
+
+#[test]
+fn a_new_scan_keeps_the_cursor_on_its_command() {
+    let shadow = |bin: &str| analyzer::shadows::Shadow {
+        bin: bin.into(),
+        copies: Vec::new(),
+        runs_dir: None,
+    };
+    let mut scan = scan_with_sources(three_sources());
+    scan.shadows = vec![shadow("rg")];
+    let mut app = App::new(scan.clone(), Theme::none(), AppOptions::test());
+    app.open_overlaps();
+    app.replace_scan_partial(scan.clone());
+    scan.shadows.insert(0, shadow("fd"));
+    app.replace_scan(scan);
+    assert_eq!(app.selected_shadow().unwrap().bin, "rg");
 }

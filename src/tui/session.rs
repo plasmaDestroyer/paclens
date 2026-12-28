@@ -176,6 +176,7 @@ impl<'a> Session<'a> {
             }
             // Commands were on screen: any key but theirs only puts them away.
             if seen.armed.is_some()
+                && !draw::too_small(area)
                 && !input::answers(&action)
                 && input::reviews(&action) != Some(seen.key)
             {
@@ -931,7 +932,6 @@ impl<'a> Session<'a> {
                 .app
                 .set_flash("nothing to copy — the source side has no data");
         }
-        let removal = self.app.removal_after(&report, c);
         let candidate = c.clone();
         if !seen.reviewed("x", &plan) {
             self.copy_dir = Some(backup);
@@ -939,13 +939,11 @@ impl<'a> Session<'a> {
             self.app.armed = Some(plan);
             return;
         }
-        self.app
-            .stage_removal(Some(removal.map(|_| app::StagedRemoval {
-                backup:
-                    planner::migration_has_backup(&report).then(|| backup.display().to_string()),
-                report,
-                candidate,
-            })));
+        self.app.stage_removal(Some(app::StagedRemoval {
+            backup: planner::migration_has_backup(&report).then(|| backup.display().to_string()),
+            report,
+            candidate,
+        }));
         self.start(plan, app::ExecKind::Migrate, Default::default(), seen.area);
     }
 

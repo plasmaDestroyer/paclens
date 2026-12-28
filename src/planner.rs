@@ -622,6 +622,10 @@ pub fn plan_install(
 pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String> {
     let name = &pkg.name;
     match (&why.verdict, why.confidence) {
+        // A guess names nobody.
+        (_, Confidence::Unknown) => {
+            return Err(format!("{name} stays: cannot tell what would break"));
+        }
         (Verdict::IsADependency, _) => {
             let more = match why.required_by.len() {
                 0 | 1 => String::new(),
@@ -1675,6 +1679,7 @@ mod tests {
             (Verdict::Unclear, Confidence::Unknown),
             (Verdict::LikelySafe, Confidence::Inferred),
             (Verdict::LikelySafe, Confidence::Unknown),
+            (Verdict::IsADependency, Confidence::Unknown),
         ] {
             let why = why_detail(&p, verdict, confidence);
             let err = plan_remove(&why, &p).unwrap_err();

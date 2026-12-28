@@ -786,7 +786,7 @@ pub(super) fn summary_line(app: &App) -> Line<'static> {
         let mut line = Line::default();
         if app.whole() {
             let when = relative_time(app.scan().scanned_at);
-            let last = format!("{updates} {update_word}, {when} {sep} ");
+            let last = format!("{updates} {update_word} {sep} last check {when} {sep} ");
             line.push_span(Span::styled(last, theme.dim));
         }
         line.push_span(Span::styled(

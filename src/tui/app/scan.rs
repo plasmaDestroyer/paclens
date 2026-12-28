@@ -72,7 +72,7 @@ impl App {
         scan.services_checked = old.services_checked;
         scan.news = std::mem::take(&mut old.news);
         scan.mirror = old.mirror.take();
-        scan.shadows = std::mem::take(&mut old.shadows);
+        scan.shadows = old.shadows.clone();
         scan.repo_arch = std::mem::take(&mut old.repo_arch);
         scan.build_deps = std::mem::take(&mut old.build_deps);
         scan.aur_only = std::mem::take(&mut old.aur_only);
@@ -173,9 +173,7 @@ impl App {
             .cloned();
         let orphan = self.selected_orphan().map(str::to_owned);
         let overlap = self.selected_overlap().cloned();
-        let shadow = self
-            .selected_shadow()
-            .map(|_| self.overlap_cursor - self.overlaps.len());
+        let shadow = self.selected_shadow().map(|s| s.bin.clone());
         self.history.take();
         self.graph = DepGraph::build(&scan);
         (self.orphans, self.build_only) = orphans_of(&self.graph, &scan, &self.opts.orphan_ignore);
@@ -197,7 +195,10 @@ impl App {
             self.migrate_direction = None;
         }
         self.overlap_cursor = at
-            .or(shadow.map(|n| self.overlaps.len() + n))
+            .or(shadow.and_then(|bin| {
+                let at = self.scan.shadows.iter().position(|s| s.bin == bin)?;
+                Some(self.overlaps.len() + at)
+            }))
             .unwrap_or(self.overlap_cursor)
             .min(self.overlap_count().saturating_sub(1));
         if self.screen == Screen::Storage {

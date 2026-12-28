@@ -2562,11 +2562,11 @@ fn migrate_footer_offers_run_then_remove() {
     assert!(!text.contains("R remove source"), "{text}");
 
     // A successful copy run arms R.
-    app.stage_removal(Some(Ok(crate::tui::app::StagedRemoval {
+    app.stage_removal(Some(crate::tui::app::StagedRemoval {
         report: app.migration_report().unwrap(),
         candidate: app.selected_overlap().unwrap().clone(),
         backup: Some("/b".to_string()),
-    })));
+    }));
     app.start_exec(10, 40, ExecKind::Migrate);
     app.exec_finish(report());
     let report = app.take_exec_report().expect("report");
@@ -4285,11 +4285,11 @@ fn removing_the_source_shows_why_with_the_command() {
     if app.migration_report().unwrap().direction == crate::model::Direction::ToNative {
         app.flip_migrate_direction();
     }
-    app.stage_removal(Some(Ok(crate::tui::app::StagedRemoval {
+    app.stage_removal(Some(crate::tui::app::StagedRemoval {
         report: app.migration_report().unwrap(),
         candidate: app.selected_overlap().unwrap().clone(),
         backup: None,
-    })));
+    }));
     let mut done = report();
     done.steps
         .retain(|s| matches!(s.status, crate::executor::StepStatus::Succeeded));
