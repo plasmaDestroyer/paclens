@@ -543,7 +543,8 @@ impl Run {
             }
             return;
         }
-        for mut f in rows.into_iter().filter(|f| f.pct < 100) {
+        let (full, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|f| f.pct >= 100);
+        for mut f in rows {
             if self.totals_seen.contains(&(f.pct, f.detail.clone())) {
                 f.queued = true;
             }
@@ -597,6 +598,13 @@ impl Run {
             _ => 0,
         }
         .max(self.phases[idx(PhaseKind::Download)].done);
+        // A row at 100% says which: a small file is often seen only so.
+        for f in full {
+            if !self.eaten.contains(&f.name) && !flight.iter().any(|o| o.name == f.name) {
+                self.left.retain(|l| l.name != f.name);
+                self.left.push(f);
+            }
+        }
         self.left.sort_by_key(|l| l.pct);
         while self.eaten.len() < done {
             let Some(mut d) = self.left.pop() else { break };
@@ -1777,6 +1785,26 @@ mod tests {
             "{:?}",
             r.in_flight
         );
+    }
+
+    #[test]
+    fn a_file_first_seen_at_100_percent_is_eaten() {
+        let mut r = run();
+        r.apply_line(":: Retrieving packages...", Z);
+        for n in ["aaa", "bbb"] {
+            r.packages.push(Pkg {
+                name: n.into(),
+                new: Some("1-1".into()),
+                ..Pkg::default()
+            });
+        }
+        let a = " aaa-1-1-x86_64   9.5 MiB  1.0 MiB/s 00:01 [---C o o]  95%";
+        let b = " bbb-1-1-x86_64   20.0 KiB  1.0 MiB/s 00:00 [---------] 100%";
+        let total = |n| format!(" Total ({n}/2)   9.5 MiB  2.0 MiB/s 00:02:51 [---C o o] 50%");
+        r.observe_screen(&[a.into(), b.into(), total(0)], Z);
+        assert!(r.eaten.is_empty(), "pacman has not counted it yet");
+        r.observe_screen(&[a.into(), b.into(), total(1)], Z);
+        assert_eq!(r.eaten, ["bbb"]);
     }
 
     #[test]
