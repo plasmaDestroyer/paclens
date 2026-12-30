@@ -891,7 +891,9 @@ fn asks_nothing(lines: &[String]) -> bool {
 /// or a progress line may end in `?` or `:` too.
 fn pacmans_own(partial: &str) -> bool {
     let line = partial.trim_end_matches(' ');
-    line.starts_with(":: ") && (line.ends_with("[Y/n]") || line.ends_with("[y/N]"))
+    // The second line of its question about a corrupt download.
+    line == "Do you want to delete it? [Y/n]"
+        || line.starts_with(":: ") && (line.ends_with("[Y/n]") || line.ends_with("[y/N]"))
 }
 
 /// A sudoers line for exactly these commands of paclens. Shown, never written.
@@ -1339,7 +1341,11 @@ mod tests {
 
     #[test]
     fn only_pacmans_wording_is_its_question() {
-        for yes in [":: Import PGP key X? [Y/n] ", ":: Replace a with b? [y/N]"] {
+        for yes in [
+            ":: Import PGP key X? [Y/n] ",
+            ":: Replace a with b? [y/N]",
+            "Do you want to delete it? [Y/n] ",
+        ] {
             assert!(pacmans_own(yes), "{yes}");
         }
         for no in [
