@@ -59,7 +59,7 @@ pub fn run(
 
 #[derive(serde::Serialize)]
 struct CleanupLists<'a> {
-    #[serde(serialize_with = "serialize_orphans")]
+    #[serde(skip)]
     orphans: Vec<(String, Option<u64>)>,
     /// Orphans only needed to build AUR packages, and which (#34).
     build_only: std::collections::BTreeMap<String, Vec<String>>,
@@ -67,20 +67,39 @@ struct CleanupLists<'a> {
     largest: Vec<&'a crate::model::Package>,
 }
 
-// Keep text's tuple list internal; public JSON names each value.
-fn serialize_orphans<S: serde::Serializer>(
-    orphans: &[(String, Option<u64>)],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    #[derive(serde::Serialize)]
-    struct Orphan<'a> {
-        name: &'a str,
-        size_bytes: Option<u64>,
+/// An orphan is a question, not an answer: each one says why it may still be
+/// needed, so that nobody reads the list as one to delete.
+#[derive(serde::Serialize)]
+struct Orphan {
+    name: String,
+    size_bytes: Option<u64>,
+    may_be_needed: String,
+}
+
+fn may_be_needed(name: &str, scan: &ScanResult, build_only: Option<&Vec<String>>) -> String {
+    if crate::planner::machine_needs(name) {
+        return "this machine may not start without it".into();
     }
-    serializer.collect_seq(orphans.iter().map(|(name, size_bytes)| Orphan {
-        name,
-        size_bytes: *size_bytes,
-    }))
+    if let Some(built) = build_only {
+        return format!("needed to build {}", built.join(", "));
+    }
+    let provides = scan.packages.iter().filter(|p| p.name == name);
+    let mut names: Vec<&str> = provides
+        .flat_map(|p| &p.provides)
+        .filter_map(|v| v.split('=').next())
+        .collect();
+    names.push(name);
+    let uses = |p: &&crate::model::Package| {
+        let deps = p.optional_deps.iter();
+        let mut deps = deps.filter_map(|dep| dep.split([':', '<', '>', '=']).next());
+        deps.any(|dep| names.contains(&dep.trim()))
+    };
+    let users = scan.packages.iter().filter(uses);
+    let users: Vec<&str> = users.map(|p| p.name.as_str()).collect();
+    if !users.is_empty() {
+        return format!("optional for {}", users.join(", "));
+    }
+    format!("no package needs it, but you may run it yourself: paclens why {name}")
 }
 
 fn cleanup_lists<'a>(
@@ -143,6 +162,7 @@ fn render_json(
     #[derive(serde::Serialize)]
     struct CleanupJson<'a> {
         cache_sizes: &'a crate::model::CacheSizes,
+        orphans: Vec<Orphan>,
         #[serde(flatten)]
         lists: CleanupLists<'a>,
         pacfiles: Vec<&'a crate::analyzer::pacfiles::PacFile>,
@@ -151,12 +171,19 @@ fn render_json(
         stale_services_confidence: crate::model::Confidence,
         unowned: Vec<&'a crate::model::Package>,
     }
+    let lists = cleanup_lists(scan, graph, orphan_ignore);
+    let orphans = lists.orphans.iter().map(|(name, size_bytes)| Orphan {
+        name: name.clone(),
+        size_bytes: *size_bytes,
+        may_be_needed: may_be_needed(name, scan, lists.build_only.get(name)),
+    });
     // JSON lists everything: SHOWN and --all are text presentation only.
     output::json(
         "cleanup",
         &CleanupJson {
             cache_sizes: &scan.cache_sizes,
-            lists: cleanup_lists(scan, graph, orphan_ignore),
+            orphans: orphans.collect(),
+            lists,
             pacfiles: crate::analyzer::pacfiles::review_order(&scan.pacfiles),
             stale_services_scope: stale.as_deref().and_then(stale_services_scope),
             stale_services: stale,
@@ -768,12 +795,48 @@ mod tests {
         let graph = DepGraph::build(&scan);
         let json: serde_json::Value =
             serde_json::from_str(&render_json(&scan, &graph, &[], true).unwrap()).unwrap();
+        let nobody = |name: &str| {
+            format!("no package needs it, but you may run it yourself: paclens why {name}")
+        };
         assert_eq!(
             json["orphans"],
             serde_json::json!([
-                {"name": "large", "size_bytes": 900},
-                {"name": "unknown", "size_bytes": null},
+                {"name": "large", "size_bytes": 900, "may_be_needed": nobody("large")},
+                {"name": "unknown", "size_bytes": null, "may_be_needed": nobody("unknown")},
             ])
+        );
+    }
+
+    #[test]
+    fn every_orphan_says_why_it_may_be_needed() {
+        let mut packages: Vec<_> = ["linux-lts", "cmake", "viewer", "app"]
+            .map(|name| pkg(name, SourceId::pacman(), InstallReason::Dependency, None))
+            .into();
+        packages[2].provides = vec!["pdf-viewer=2".into()];
+        packages[3].install_reason = InstallReason::Explicit;
+        packages[3].optional_deps = vec!["pdf-viewer: to print".into()];
+        let mut scan = scan(packages, CacheSizes::default());
+        scan.build_deps = [("some-git".to_string(), vec!["cmake".to_string()])].into();
+        let graph = DepGraph::build(&scan);
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&scan, &graph, &[], true).unwrap()).unwrap();
+        let orphans = json["orphans"].as_array().unwrap();
+        let why: Vec<_> = orphans
+            .iter()
+            .map(|o| {
+                (
+                    o["name"].as_str().unwrap(),
+                    o["may_be_needed"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            why,
+            [
+                ("cmake", "needed to build some-git"),
+                ("linux-lts", "this machine may not start without it"),
+                ("viewer", "optional for app"),
+            ]
         );
     }
 

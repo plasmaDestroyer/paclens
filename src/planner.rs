@@ -514,7 +514,7 @@ fn flatpak_uninstall(
 
 /// Packages the machine itself uses. No package requires them, so the graph
 /// calls them safe to remove, and it is wrong.
-fn machine_needs(name: &str) -> bool {
+pub fn machine_needs(name: &str) -> bool {
     name.starts_with("linux")
         || [
             "base",
