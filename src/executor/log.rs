@@ -34,12 +34,14 @@ pub struct UpdateLog {
 
 impl Drop for UpdateLog {
     fn drop(&mut self) {
-        let Some(record) = self.record.take() else {
-            return;
-        };
-        match serde_json::to_string(&record) {
-            Ok(json) => self.line(&format!("{PREFIX}{json}")),
-            Err(err) => tracing::warn!(?err, "no record of this run"),
+        if let Some(record) = self.record.take() {
+            match serde_json::to_string(&record) {
+                Ok(json) => self.line(&format!("{PREFIX}{json}")),
+                Err(err) => tracing::warn!(?err, "no record of this run"),
+            }
+        }
+        if let Some(dir) = self.path.parent() {
+            prune(dir, &self.path, MOST_BYTES);
         }
     }
 }
@@ -146,7 +148,8 @@ fn is_day(name: &str) -> bool {
         .is_some_and(|day| chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok())
 }
 
-/// Delete the oldest days until the rest fits in `most`, never `today`.
+/// Delete the oldest days until the rest fits in `most`. `today` is never
+/// deleted: when it is too large by itself, its older part goes.
 fn prune(dir: &Path, today: &Path, most: u64) {
     let mut days: Vec<(PathBuf, u64)> = std::fs::read_dir(dir)
         .into_iter()
@@ -166,6 +169,24 @@ fn prune(dir: &Path, today: &Path, most: u64) {
             Err(err) => tracing::warn!(?err, "an old update log stays"),
         }
     }
+    if days
+        .iter()
+        .any(|(path, size)| path == today && *size > most)
+        && let Err(err) = keep_end(today, most / 2)
+    {
+        tracing::warn!(?err, "today's update log stays too large");
+    }
+}
+
+/// Cut a log in place to its last whole lines: another run may have it open.
+fn keep_end(path: &Path, most: u64) -> std::io::Result<()> {
+    let text = std::fs::read(path)?;
+    let from = text.len().saturating_sub(most as usize);
+    let line = text[from..].iter().position(|b| *b == b'\n');
+    let end = &text[line.map_or(text.len(), |i| from + i + 1)..];
+    let mut file = OpenOptions::new().append(true).open(path)?;
+    file.set_len(0)?;
+    file.write_all(end)
 }
 
 #[cfg(test)]
@@ -230,9 +251,25 @@ mod tests {
         prune(&dir, &today, 10);
         assert!(!dir.join(names[0]).exists());
         assert!(dir.join(names[1]).exists() && dir.join(names[2]).exists());
-        prune(&dir, &today, 0);
+        prune(&dir, &today, 1);
         assert!(today.exists() && dir.join(names[2]).exists());
         assert!(!dir.join(names[1]).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_cap_holds_after_writing_even_for_today_alone() {
+        let dir = sandbox("cap");
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        let path = log.path().to_path_buf();
+        for i in 0..6 {
+            log.line(&format!("{i}{}", "x".repeat(1024 * 1024)));
+        }
+        log.record = Some(Record::refused(log.started, log.asked.clone(), "last"));
+        drop(log);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.len() as u64 <= MOST_BYTES, "{}", text.len());
+        assert!(text.starts_with('[') && text.contains("\"last\""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
