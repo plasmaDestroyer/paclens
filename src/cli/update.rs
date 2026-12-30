@@ -24,6 +24,8 @@ use crate::{planner, scanner};
 #[derive(Default)]
 pub struct Mode {
     pub parallel: bool,
+    /// `--auto` was typed: a preview hands it on.
+    pub auto_asked: bool,
     pub auto: Option<PathBuf>,
     /// The commands and nothing else: no view, no `sudo -v` first, no report.
     pub raw: bool,
@@ -52,6 +54,7 @@ pub fn run(
 
     let Mode {
         parallel,
+        auto_asked,
         auto,
         raw,
         restarts,
@@ -115,6 +118,7 @@ pub fn run(
             }
         }
         words.extend(parallel.then(|| "--parallel".into()));
+        words.extend(auto_asked.then(|| "--auto".into()));
         let payload = Payload {
             hand_over: (!plan.is_empty()).then(|| caller.hand_over(&words, config)),
             update: executor::record::ids(&plan),

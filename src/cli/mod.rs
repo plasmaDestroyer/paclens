@@ -576,6 +576,7 @@ pub fn run() -> ExitCode {
                     &targets,
                     update::Mode {
                         parallel,
+                        auto_asked: auto,
                         auto: auto_session,
                         raw,
                         restarts,

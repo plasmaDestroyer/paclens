@@ -36,7 +36,7 @@ pub fn search(
     found.hits.truncate(limit);
     if format == OutputFormat::Json {
         print!("{}", render_json(&found, total, &words)?);
-        anyhow::ensure!(total > 0, Kind::NotFound.said());
+        // Nothing found is an answer too: the list is empty.
         return Ok(());
     }
     warn_failed(&found, s);
