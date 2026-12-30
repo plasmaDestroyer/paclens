@@ -5,7 +5,7 @@
 //! what paclens executed and how it exited, in the spec's fixed line format.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -136,8 +136,13 @@ impl UpdateLog {
     /// In one write, so two runs never mix within a line.
     fn stamped(&mut self, at: DateTime<Utc>, msg: &str) {
         let line = format!("[{} INFO] {msg}\n", at.format("%Y-%m-%dT%H:%M:%SZ"));
+        // Another paclens may be cutting the file. Held only for the write.
+        let locked = self.file.lock();
         if let Err(err) = self.file.write_all(line.as_bytes()) {
             tracing::warn!(?err, "failed to write to the update log");
+        }
+        if locked.is_ok() {
+            let _ = self.file.unlock();
         }
     }
 }
@@ -172,19 +177,26 @@ fn prune(dir: &Path, today: &Path, most: u64) {
     if days
         .iter()
         .any(|(path, size)| path == today && *size > most)
-        && let Err(err) = keep_end(today, most / 2)
+        && let Err(err) = keep_end(today, most)
     {
         tracing::warn!(?err, "today's update log stays too large");
     }
 }
 
-/// Cut a log in place to its last whole lines: another run may have it open.
+/// Cut a log larger than `most` to the whole lines of its last half `most`. In
+/// place, as another run may have it open, and under the lock its writes take.
 fn keep_end(path: &Path, most: u64) -> std::io::Result<()> {
-    let text = std::fs::read(path)?;
-    let from = text.len().saturating_sub(most as usize);
+    // Closing the file unlocks it.
+    let mut file = OpenOptions::new().read(true).append(true).open(path)?;
+    file.lock()?;
+    let mut text = Vec::new();
+    file.read_to_end(&mut text)?;
+    if text.len() as u64 <= most {
+        return Ok(());
+    }
+    let from = text.len() - most as usize / 2;
     let line = text[from..].iter().position(|b| *b == b'\n');
     let end = &text[line.map_or(text.len(), |i| from + i + 1)..];
-    let mut file = OpenOptions::new().append(true).open(path)?;
     file.set_len(0)?;
     file.write_all(end)
 }
@@ -270,6 +282,36 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.len() as u64 <= MOST_BYTES, "{}", text.len());
         assert!(text.starts_with('[') && text.contains("\"last\""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_writers_and_a_small_cap_lose_no_line() {
+        let dir = sandbox("two");
+        let write = |name: &str| {
+            let mut log = UpdateLog::open_in(&dir).unwrap();
+            for i in 0..2000 {
+                log.line(&format!("{name} {i}"));
+                prune(&dir, &log.path, 4096);
+            }
+            log.path.clone()
+        };
+        let path = std::thread::scope(|s| {
+            s.spawn(|| write("a"));
+            write("b")
+        });
+        // The cut takes the oldest lines, so what is left has no gap.
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut last = std::collections::HashMap::new();
+        for line in text.lines() {
+            let (_, said) = line.split_once(" INFO] ").unwrap();
+            let (name, i) = said.split_once(' ').unwrap();
+            let i: u32 = i.parse().unwrap();
+            if let Some(before) = last.insert(name.to_string(), i) {
+                assert_eq!(i, before + 1, "{name}");
+            }
+        }
+        assert!(!last.is_empty() && last.values().all(|i| *i == 1999));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
