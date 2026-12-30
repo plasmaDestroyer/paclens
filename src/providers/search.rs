@@ -256,8 +256,7 @@ fn fold(name: &str) -> String {
 
 /// One line without control characters or invisible ones.
 fn plain(s: &str) -> String {
-    let s = s.replace(|c| !crate::analyzer::prompt::visible(c), " ");
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::format::one_line(s, usize::MAX)
 }
 
 /// Make a hit safe to print and to hand to a tool, or drop it.

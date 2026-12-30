@@ -1978,7 +1978,7 @@ fn rebuild_runs_the_helper_on_installed_aur_packages_only() -> anyhow::Result<()
 fn install_stubs(home: &Path, pending: &str) -> anyhow::Result<()> {
     let pacman = format!(
         r#"case "$1" in
--Ss) [ "${{3,,}}" = demo ] && printf 'extra/demo 1-1\n    A demo\nextra/demo-extras 1-1\n    More\n' ;;
+-Ss) [[ "${{3,,}}" = demo* ]] && printf 'extra/demo 1-1\n    A demo\nextra/demo-extras 1-1\n    More\n' ;;
 -Qu) printf '{pending}'; [ -n '{pending}' ] ;;
 -S*) printf ':: Proceed with installation? [Y/n] '; read -r a; echo "pacman $* [$a]" >> "$HOME/ran" ;;
 -Q*) exit 0 ;;
@@ -2210,6 +2210,144 @@ fn install_updates_the_system_first_while_updates_are_pending() -> anyhow::Resul
     let out = run_isolated(&home, &["install", "cargo:demo", "--dry-run"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(text, "$ cargo install demo\n");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// What search prints, install takes, and means the same by.
+#[test]
+fn every_id_search_prints_is_one_install_takes() -> anyhow::Result<()> {
+    let home = sandbox("ids");
+    install_stubs(&home, "")?;
+    stubs(
+        &home,
+        &[(
+            "flatpak",
+            r#"case "$1 $2" in
+"remotes --user") echo flathub ;;
+"search --user") printf 'org.demo.Demo\tDemo\tA demo\t1.0\tflathub\n' ;;
+esac"#,
+        )],
+    )?;
+    let found = json_stdout(&run_isolated(
+        &home,
+        &["search", "demo", "--format", "json"],
+    ));
+    let ids: Vec<&str> = found["results"]
+        .as_array()
+        .expect("in the output")
+        .iter()
+        .map(|row| row["id"].as_str().expect("in the output"))
+        .collect();
+    assert_eq!(ids.len(), 4, "{found}");
+    for id in &ids {
+        let args = ["install", id, "--dry-run", "--format", "json"];
+        let json = json_stdout(&run_isolated(&home, &args));
+        assert_eq!(json["install"], serde_json::json!([id]), "{json}");
+        assert_eq!(json["hand_over"], format!("paclens install {id}"));
+    }
+    let out = run_isolated(&home, &["install", "uv:demo", "--dry-run"]);
+    assert_eq!(out.status.code(), Some(5));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("\"uv\" is no source on this machine"), "{err}");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// An agent gets the command, a person runs it and is told who asked.
+#[test]
+fn a_handed_over_install_says_who_asked_and_is_recorded() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = sandbox("hand-over");
+    install_stubs(&home, "")?;
+    let signed = [
+        "--by",
+        "claude\u{1b}[31m",
+        "--reason",
+        "it's for\nthe tests",
+    ];
+    let preview = ["install", "pacman:demo", "--dry-run", "--format", "json"];
+    let json = json_stdout(&run_isolated(&home, &[&preview[..], &signed].concat()));
+    let command = json["hand_over"].as_str().expect("in the output");
+    assert_eq!(
+        command,
+        r"paclens install pacman:extra/demo '--by=claude [31m' '--reason=it'\''s for the tests'"
+    );
+    assert_eq!(json["blocked"], serde_json::Value::Null);
+
+    // Just what a shell makes of it.
+    let words = Command::new("sh")
+        .args(["-c", &format!("printf '%s\\n' {command}")])
+        .output()?;
+    let words = String::from_utf8(words.stdout)?;
+    let args: Vec<&str> = words.lines().skip(1).collect();
+    let (raw, status) = drive(
+        &home,
+        &args,
+        &[
+            ("says it is claude [31m: it's for the tests", ""),
+            ("Proceed with installation?", "y\r"),
+        ],
+    )?;
+    assert!(status.success(), "{}", String::from_utf8_lossy(&raw));
+
+    let log = walk(&home.join("data"))
+        .into_iter()
+        .find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("run: ")))
+        .expect("in the output");
+    assert_eq!(std::fs::metadata(&log)?.permissions().mode() & 0o777, 0o600);
+    let text = std::fs::read_to_string(&log)?;
+    let record = text
+        .lines()
+        .find_map(|l| l.split_once("run: "))
+        .expect("in the output")
+        .1;
+    let record: serde_json::Value = serde_json::from_str(record)?;
+    assert_eq!(record["by"], "claude [31m");
+    assert_eq!(record["reason"], "it's for the tests");
+    assert_eq!(record["ids"], serde_json::json!(["pacman:extra/demo"]));
+    let step = &record["steps"][0];
+    assert_eq!(step["command"], "sudo pacman -S extra/demo");
+    assert_eq!(step["result"], "done");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn an_update_preview_names_every_command() -> anyhow::Result<()> {
+    let home = sandbox("update-preview");
+    install_stubs(&home, "")?;
+    stubs(&home, &[("paru", ""), ("pipx", "")])?;
+    let args = ["update", "--dry-run", "--parallel", "--format", "json"];
+    let json = json_stdout(&run_isolated(&home, &args));
+    assert_eq!(json["command"], "update");
+    assert_eq!(json["hand_over"], "paclens update --parallel");
+    assert_eq!(json["update"], serde_json::json!(["pacman", "aur", "pipx"]));
+    assert_eq!(json["authenticate"], serde_json::json!(["sudo", "-v"]));
+    assert_eq!(json["keep_unlocked"][1], "-n");
+    let step = |i: usize| {
+        let s = &json["steps"][i];
+        ["root", "calls_sudo", "tool_asks", "beside"]
+            .map(|key| s[key].as_bool().expect("in the output"))
+    };
+    assert_eq!(step(0), [true, false, true, false], "{json}");
+    assert_eq!(step(1), [false, true, true, false], "{json}");
+    assert_eq!(step(2), [false, false, false, true], "{json}");
+    assert_eq!(json["steps"][0]["command"][2], "-Syu");
+    assert!(
+        json["afterwards"]
+            .as_str()
+            .expect("in the output")
+            .contains("asks")
+    );
+
+    let text = run_isolated(&home, &["update", "--dry-run"]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("sudo -v first\n"), "{text}");
+    assert!(text.contains("sudo pacman -Syu  asks\n"), "{text}");
+
+    let out = run_isolated(&home, &["update", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(2), "a run has no JSON of its own");
     std::fs::remove_dir_all(home)?;
     Ok(())
 }

@@ -8,9 +8,11 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use crate::cli::output::Kind;
+use crate::cli::output::{self, Kind, OutputFormat};
+use crate::cli::preview::{self, Caller, Preview};
 use crate::cli::style::Styles;
 use crate::config::Config;
+use crate::executor::record::Asked;
 use crate::executor::{self, ExecutionReport, StepStatus, UpdateLog, full_auto};
 use crate::model::{ActionPlan, ScanResult, SourceId};
 use crate::providers::SystemCommandRunner;
@@ -27,6 +29,8 @@ pub struct Mode {
     pub raw: bool,
     /// The run ends by restarting the quiet helpers instead of asking.
     pub restarts: bool,
+    pub caller: Caller,
+    pub format: OutputFormat,
 }
 
 pub fn run(
@@ -51,7 +55,14 @@ pub fn run(
         auto,
         raw,
         restarts,
+        caller,
+        format,
     } = mode;
+    let asked = caller.asked();
+    // Full auto starts this again: said once, where the run is.
+    if let Some(who) = asked.who().filter(|_| format == OutputFormat::Text) {
+        println!("{} {}", styles.warn("!"), styles.title(&who));
+    }
     let parallel = (parallel || config.update.parallel) && !raw;
     let (only, picks) = crate::cli::filter::parse_targets(targets)?;
     let named = crate::cli::filter::SourceFilter {
@@ -95,6 +106,29 @@ pub fn run(
     // say "unable to lock database" after the sudo prompt (#5).
     let lock = scanner::probe_db_lock();
     let blocked = lock.blocks(&plan).then(|| lock.explain(tool)).flatten();
+    if format == OutputFormat::Json {
+        let mut words = vec!["update".to_string()];
+        words.extend(targets.iter().cloned());
+        for (flag, ids) in [("--only", &filter.only), ("--disable", &filter.disable)] {
+            if targets.is_empty() && !ids.is_empty() {
+                words.extend([flag.to_string(), ids.join(",")]);
+            }
+        }
+        words.extend(parallel.then(|| "--parallel".into()));
+        let payload = Payload {
+            hand_over: (!plan.is_empty()).then(|| caller.hand_over(&words, config)),
+            update: executor::record::ids(&plan),
+            run: Preview::of(
+                &plan,
+                tool,
+                (parallel, !raw, !restarts && !raw),
+                blocked.as_deref(),
+                config,
+            ),
+        };
+        print!("{}", output::json("update", &payload)?);
+        return Ok(());
+    }
     if dry_run || plan.is_empty() {
         // The block first: the list below is what runs once it clears.
         if let Some(why) = &blocked {
@@ -109,6 +143,7 @@ pub fn run(
     }
     if raw {
         let mut log = UpdateLog::open_default()?;
+        log.asked = asked;
         let report = executor::execute(&plan, &executor::InteractiveRunner, &mut log, tool);
         return outcome(&report, &config.update);
     }
@@ -120,10 +155,21 @@ pub fn run(
         full_auto::hold_interrupt();
     }
     let before = scanner::Before::now();
-    let report = execute_flow(config, &plan, parallel, auto, styles)?;
+    let report = execute_flow(config, &plan, parallel, auto, asked, styles)?;
     // Whatever else failed: what pacman changed is changed.
     let after = super::restart::after_update(config, &before, !restarts, styles);
     outcome(&report, &config.update).and(after)
+}
+
+/// `update --dry-run` for a program: install's shape. Nothing is looked up, so
+/// it names sources and no versions.
+#[derive(serde::Serialize)]
+struct Payload<'a> {
+    /// Give this to the person at the terminal.
+    hand_over: Option<String>,
+    update: Vec<String>,
+    #[serde(flatten)]
+    run: Preview<'a>,
 }
 
 /// Where the named apps are installed, so only those installations are
@@ -245,6 +291,7 @@ fn execute_flow(
     plan: &ActionPlan,
     parallel: bool,
     auto: Option<PathBuf>,
+    asked: Asked,
     styles: &Styles,
 ) -> anyhow::Result<ExecutionReport> {
     let mut update = config.update.clone();
@@ -271,6 +318,7 @@ fn execute_flow(
         },
     };
     let mut log = UpdateLog::open_default()?;
+    log.asked = asked;
     let report = if parallel {
         executor::execute_concurrent(plan, &runner, &mut log, tool)
     } else {
@@ -371,6 +419,10 @@ fn render_plan(
         .map(|step| step.label.len())
         .max()
         .unwrap_or(0);
+    if let Some(command) = preview::authenticate(plan, tool).filter(|_| dry_run) {
+        let command = crate::format::display_command(&command);
+        out.push_str(&format!("  {}\n", s.dim(&format!("{command} first"))));
+    }
     for step in &plan.steps {
         let label = s.title(&format!("{:label_w$}", step.label));
         let line = match executor::skip_reason(step, tool) {
@@ -380,6 +432,9 @@ fn render_plan(
                     crate::format::display_command(&executor::effective_command(step, tool));
                 if parallel && executor::runs_in_background(step, tool) {
                     cmd.push_str(" &");
+                }
+                if dry_run && preview::tool_asks(step) {
+                    cmd.push_str(&format!("  {}", s.dim("asks")));
                 }
                 cmd
             }

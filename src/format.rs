@@ -37,6 +37,17 @@ pub fn relative_time(when: DateTime<Utc>) -> String {
     }
 }
 
+/// Text from a tool or a caller as one safe line of at most `most` characters:
+/// no control characters, none that draw nothing.
+pub fn one_line(text: &str, most: usize) -> String {
+    let text = text.replace(|c| !crate::analyzer::prompt::visible(c), " ");
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(most) {
+        Some(_) => line.chars().take(most - 1).chain(['…']).collect(),
+        None => line,
+    }
+}
+
 /// Quote one argument for `sh`.
 pub fn sh_quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
@@ -98,6 +109,14 @@ mod tests {
         assert_eq!(human_bytes(1536), "1.50 KiB");
         assert_eq!(human_bytes(5 * 1024 * 1024), "5.00 MiB");
         assert_eq!(human_bytes(1024u64.pow(3)), "1.00 GiB");
+    }
+
+    #[test]
+    fn a_callers_text_becomes_one_safe_line() {
+        assert_eq!(one_line(" a\x1b[2J\nb\u{202e}\tc ", 20), "a [2J b c");
+        assert_eq!(one_line("aäöü", 4), "aäöü");
+        assert_eq!(one_line("aäöüx", 4), "aäö…");
+        assert_eq!(one_line("\n\x07", 4), "");
     }
 
     #[test]

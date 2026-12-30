@@ -125,7 +125,7 @@ fn run_session(
     };
     let tool = tool.as_deref();
 
-    log.line("update session started");
+    log.start();
     let run_ids: Vec<&str> = plan
         .steps
         .iter()
@@ -376,21 +376,11 @@ fn run_session(
         steps,
         log_path: log.path().to_path_buf(),
     };
-    let failed = report.failed();
-    let executed = report.executed();
-    log.line(&format!(
-        "update session complete: {}",
-        if executed == 0 {
-            "nothing to execute".to_string()
-        } else if failed == 0 {
-            "all sources succeeded".to_string()
-        } else {
-            format!("{failed} of {executed} sources failed")
-        }
-    ));
+    executor::end_session(&plan, &report, &mut log, tool);
     if let Some(line) = executor::ignored_line(&report, |id| update.ignores(id)) {
         log.line(&line);
     }
+    drop(log); // the run's record is on disk before anyone hears of it
     let _ = events.send(ExecEvent::Done(report));
 }
 

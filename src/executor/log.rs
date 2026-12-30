@@ -6,15 +6,42 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
-use chrono::Utc;
+use chrono::{DateTime, Timelike, Utc};
 use directories::ProjectDirs;
+
+use super::record::{Asked, PREFIX, Record};
+
+/// Older days go once all of them together are larger than this.
+const MOST_BYTES: u64 = 5 * 1024 * 1024;
 
 pub struct UpdateLog {
     file: File,
     path: PathBuf,
+    /// Who the run is for: a caller that knows more than the command line
+    /// says so before the run.
+    pub asked: Asked,
+    pub started: DateTime<Utc>,
+    /// Where pacman's log ended before the run.
+    pub(super) mark: String,
+    /// The run's line, written when the log closes: until then a caller can
+    /// add what only it knows.
+    pub record: Option<Record>,
+}
+
+impl Drop for UpdateLog {
+    fn drop(&mut self) {
+        let Some(record) = self.record.take() else {
+            return;
+        };
+        match serde_json::to_string(&record) {
+            Ok(json) => self.line(&format!("{PREFIX}{json}")),
+            Err(err) => tracing::warn!(?err, "no record of this run"),
+        }
+    }
 }
 
 impl UpdateLog {
@@ -34,9 +61,34 @@ impl UpdateLog {
         let file = OpenOptions::new()
             .append(true)
             .create(true)
+            .mode(0o600)
             .open(&path)
             .with_context(|| format!("failed to open update log: {}", path.display()))?;
-        Ok(UpdateLog { file, path })
+        // What was asked and why is nobody else's to read. Best effort: a
+        // folder that is not ours keeps its mode.
+        let private = std::fs::Permissions::from_mode;
+        let _ = std::fs::set_permissions(dir, private(0o700));
+        let _ = file.set_permissions(private(0o600));
+        prune(dir, &path, MOST_BYTES);
+        Ok(UpdateLog {
+            file,
+            path,
+            asked: Asked::here(),
+            started: Utc::now(),
+            mark: crate::scanner::pacman_log_mark(),
+            record: None,
+        })
+    }
+
+    /// The first line of a run. Its record carries the same second.
+    pub fn start(&mut self) {
+        let now = Utc::now();
+        self.started = now.with_nanosecond(0).unwrap_or(now);
+        self.stamped(self.started, "update session started");
+        // Said now as well: a run that is killed has no record.
+        if let Some(who) = self.asked.who() {
+            self.line(&format!("asked for — {who}"));
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -76,9 +128,42 @@ impl UpdateLog {
     /// Append one spec-format line: `[<UTC timestamp> INFO] <msg>`. Best-effort:
     /// a failed write must never abort a running update, so it is only traced.
     pub fn line(&mut self, msg: &str) {
-        let stamp = Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
-        if let Err(err) = writeln!(self.file, "[{stamp} INFO] {msg}") {
+        self.stamped(Utc::now(), msg);
+    }
+
+    /// In one write, so two runs never mix within a line.
+    fn stamped(&mut self, at: DateTime<Utc>, msg: &str) {
+        let line = format!("[{} INFO] {msg}\n", at.format("%Y-%m-%dT%H:%M:%SZ"));
+        if let Err(err) = self.file.write_all(line.as_bytes()) {
             tracing::warn!(?err, "failed to write to the update log");
+        }
+    }
+}
+
+/// Is this the name of one day's update log?
+fn is_day(name: &str) -> bool {
+    name.strip_suffix(".log")
+        .is_some_and(|day| chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok())
+}
+
+/// Delete the oldest days until the rest fits in `most`, never `today`.
+fn prune(dir: &Path, today: &Path, most: u64) {
+    let mut days: Vec<(PathBuf, u64)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(is_day))
+        .filter_map(|e| Some((e.path(), e.metadata().ok().filter(|m| m.is_file())?.len())))
+        .collect();
+    days.sort();
+    let mut total: u64 = days.iter().map(|(_, size)| size).sum();
+    for (path, size) in days.iter().filter(|(path, _)| path != today) {
+        if total <= most {
+            return;
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => total -= size,
+            Err(err) => tracing::warn!(?err, "an old update log stays"),
         }
     }
 }
@@ -123,6 +208,48 @@ mod tests {
             std::fs::write(dir.join(name), "x").unwrap();
         }
         assert_eq!(UpdateLog::latest_in(&dir), Some(dir.join("2026-07-04.log")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_log_is_private_and_its_oldest_days_go_first() {
+        let dir = sandbox("private");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let names = ["2026-07-01.log", "2026-07-02.log", "paclens-2026-07-05.log"];
+        for name in names {
+            std::fs::write(dir.join(name), "12345678").unwrap();
+        }
+        let today = dir.join(format!("{}.log", Utc::now().format("%Y-%m-%d")));
+        std::fs::write(&today, "x").unwrap();
+        std::fs::set_permissions(&today, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let log = UpdateLog::open_in(&dir).unwrap();
+        assert_eq!((mode(&dir), mode(log.path())), (0o700, 0o600));
+        assert!(names.iter().all(|n| dir.join(n).exists()), "all of it fits");
+
+        prune(&dir, &today, 10);
+        assert!(!dir.join(names[0]).exists());
+        assert!(dir.join(names[1]).exists() && dir.join(names[2]).exists());
+        prune(&dir, &today, 0);
+        assert!(today.exists() && dir.join(names[2]).exists());
+        assert!(!dir.join(names[1]).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_run_leaves_one_line_when_the_log_closes() {
+        let dir = sandbox("record");
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        let path = log.path().to_path_buf();
+        log.start();
+        let started = log.started;
+        log.record = Some(Record::refused(started, log.asked.clone(), "no"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(PREFIX));
+        drop(log);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (_, json) = text.split_once(PREFIX).unwrap();
+        let record: Record = serde_json::from_str(json.trim()).unwrap();
+        assert_eq!((record.started, record.result.as_str()), (started, "no"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

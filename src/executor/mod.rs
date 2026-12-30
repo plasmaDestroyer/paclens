@@ -15,6 +15,7 @@
 pub mod full_auto;
 mod log;
 pub mod pty;
+pub mod record;
 pub mod sudo;
 
 use std::path::PathBuf;
@@ -440,7 +441,7 @@ fn foreground_steps<'a>(
 
 /// The session header, identical for both paths.
 fn open_session(plan: &ActionPlan, log: &mut UpdateLog, tool: Option<&str>) {
-    log.line("update session started");
+    log.start();
     let run_ids: Vec<&str> = plan
         .steps
         .iter()
@@ -456,6 +457,7 @@ fn close_session(
     plan: &ActionPlan,
     outcomes: Vec<StepOutcome>,
     log: &mut UpdateLog,
+    tool: Option<&str>,
 ) -> ExecutionReport {
     let steps = plan
         .steps
@@ -478,11 +480,26 @@ fn close_session(
         steps,
         log_path: log.path().to_path_buf(),
     };
-    log.line(&format!(
-        "update session complete: {}",
-        session_summary(&report)
-    ));
+    end_session(plan, &report, log, tool);
     report
+}
+
+/// The last lines of a run, shared with the dashboard's.
+pub fn end_session(
+    plan: &ActionPlan,
+    report: &ExecutionReport,
+    log: &mut UpdateLog,
+    tool: Option<&str>,
+) {
+    let summary = session_summary(report);
+    log.line(&format!("update session complete: {summary}"));
+    let mut record =
+        record::Record::of(log.started, log.asked.clone(), plan, report, tool, summary);
+    if plan.steps.iter().any(|s| s.pacman_db) {
+        let new = crate::scanner::pacman_log_after(&log.mark).unwrap_or_default();
+        record.add(record::alpm_changes(&new));
+    }
+    log.record = Some(record);
 }
 
 /// Execute a pre-built plan, step by step, logging every command before and
@@ -501,7 +518,7 @@ pub fn execute(
         .into_iter()
         .map(|(_, o)| o)
         .collect();
-    close_session(plan, outcomes, log)
+    close_session(plan, outcomes, log, tool)
 }
 
 /// Execute a plan with every step that declared `interactive: false` running
@@ -547,7 +564,7 @@ pub fn execute_concurrent(
                 .iter()
                 .map(|s| skipped_step(s, "pre-hook failed")),
         );
-        return close_session(plan, outcomes, log);
+        return close_session(plan, outcomes, log, tool);
     }
     let in_background: Vec<bool> = plan
         .steps
@@ -623,7 +640,7 @@ pub fn execute_concurrent(
             .into_iter()
             .map(|(_, o)| o),
     );
-    close_session(plan, outcomes, log)
+    close_session(plan, outcomes, log, tool)
 }
 
 /// The log line that marks the failures the user chose to ignore (#23), or

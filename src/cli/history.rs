@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use crate::analyzer::history::{self, Transaction};
 use crate::analyzer::sessions::{self, Placement, Session};
 use crate::cli::style::Styles;
+use crate::executor::record::Record;
 
 /// Where pacman writes, and how much of it to read.
 ///
@@ -91,8 +92,30 @@ fn read_sessions(dir: &Path, boot: Option<chrono::DateTime<chrono::FixedOffset>>
     all
 }
 
+/// Who asked for a run that was not simply yours.
+fn asked(record: &Record) -> String {
+    let how = record.asked.unattended.then(|| "unattended".to_string());
+    let parts: Vec<String> = how.into_iter().chain(record.asked.who()).collect();
+    parts.join(", ")
+}
+
 /// The line a session gets on its own, claiming no history row.
 fn session_line(session: &Session) -> String {
+    match session.for_another() {
+        Some(record) if session.notable() => format!("{} ({})", outcome(session), asked(record)),
+        Some(record) => {
+            let what = match record.asked.ids.is_empty() {
+                true => record.result.clone(),
+                false => format!("{}: {}", record.asked.ids.join(", "), record.result),
+            };
+            format!("paclens session: {what} ({})", asked(record))
+        }
+        None => outcome(session),
+    }
+}
+
+/// How a session ended, for one whose end is worth a line.
+fn outcome(session: &Session) -> String {
     // Overlap first: in an interleaved group a session's `complete` line may
     // have gone to its partner, so "no end recorded" would be a claim.
     if session.overlapped {
@@ -175,10 +198,17 @@ fn render(
     let mut alone: Vec<&Session> = Vec::new();
     for session in sessions
         .iter()
-        .filter(|x| x.notable() && oldest.is_none_or(|o| x.started >= o))
+        .filter(|x| x.notable() || x.for_another().is_some())
+        .filter(|x| oldest.is_none_or(|o| x.started >= o))
     {
         match sessions::place(session, &runs) {
-            Placement::Run(i) => attached[i].extend(session.failures()),
+            Placement::Run(i) => {
+                let by = session.for_another().map(|r| s.dim(&asked(r)));
+                let failed = session.failures().into_iter();
+                let failed =
+                    failed.map(|f| s.warn(&format!("{f} — cause/package Unknown [inferred]")));
+                attached[i].extend(by.into_iter().chain(failed));
+            }
             Placement::Alone | Placement::Undetermined => alone.push(session),
         }
     }
@@ -191,13 +221,19 @@ fn render(
     // Newest first, like the runs; a lone session prints before the first run
     // older than it.
     alone.sort_by_key(|a| std::cmp::Reverse(a.started));
+    // A clock that is refused every night says so once, with the last time.
+    alone.dedup_by(|older, newer| {
+        let refused = |x: &Session| x.for_another().is_some() && x.steps.is_empty();
+        refused(older) && refused(newer) && session_line(older) == session_line(newer)
+    });
     let mut alone = alone.into_iter().peekable();
     let lone = |out: &mut String, x: &Session| {
+        let line = session_line(x);
         out.push_str(&format!(
             "  {} {}  {}\n",
             s.bullet(),
             x.started.format("%Y-%m-%d %H:%M"),
-            s.warn(&session_line(x))
+            if x.notable() { s.warn(&line) } else { line }
         ));
     };
 
@@ -230,12 +266,8 @@ fn render(
             history::run_summary(run),
             note
         ));
-        for failure in &attached[i] {
-            out.push_str(&format!(
-                "      {} {}\n",
-                s.arrow(),
-                s.warn(&format!("{failure} — cause/package Unknown [inferred]"))
-            ));
+        for note in &attached[i] {
+            out.push_str(&format!("      {} {note}\n", s.arrow()));
         }
     }
     // Every run shown: the rest of the lone sessions are older than all of them.
@@ -313,6 +345,55 @@ mod tests {
 [2026-07-02T10:00:01+0000] [ALPM] upgraded firefox (120.0-1 -> 122.0-1)
 [2026-07-02T10:00:01+0000] [ALPM] removed extra (1.0-1)
 ";
+
+    #[test]
+    fn runs_for_someone_else_say_so() {
+        let record = |from: &str, to: &str, by: &str, unattended: bool, steps: &str| {
+            format!(
+                r#"[{to} INFO] run: {{"started":"{from}","ended":"{to}","by":{by},"unattended":{unattended},"ids":["cargo:x"],"steps":[{steps}],"changed":[],"more":0,"result":"it went"}}"#
+            )
+        };
+        let step = r#"{"label":"a","command":"b","result":"done"}"#;
+        let session = |from: &str, to: &str| {
+            format!(
+                "[{from} INFO] update session started\n[{to} INFO] update session complete: x\n{}\n",
+                record(from, to, r#""claude""#, false, step)
+            )
+        };
+        let log = [
+            session("2026-07-02T09:59:00Z", "2026-07-02T10:01:00Z"),
+            session("2026-07-03T10:00:00Z", "2026-07-03T10:01:00Z"),
+            record(
+                "2026-07-04T10:00:00Z",
+                "2026-07-04T10:00:00Z",
+                "null",
+                true,
+                "",
+            ) + "\n",
+            record(
+                "2026-07-05T10:00:00Z",
+                "2026-07-05T10:00:00Z",
+                "null",
+                true,
+                "",
+            ) + "\n",
+        ];
+        let sessions = crate::analyzer::sessions::parse(&log.concat());
+        let txs = crate::analyzer::history::parse(LOG);
+        let out = render(&txs, &sessions, false, None, 10, &ascii());
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(
+            lines[1].ends_with("2026-07-05 10:00  paclens session: cargo:x: it went (unattended)"),
+            "{out}"
+        );
+        assert!(
+            lines[2].contains(
+                "2026-07-03 10:00  paclens session: cargo:x: it went (says it is claude)"
+            )
+        );
+        assert!(lines[3].contains("1 upgraded, 1 removed"), "{out}");
+        assert!(lines[4].ends_with("-> says it is claude"), "{out}");
+    }
 
     #[test]
     fn transactions_list_newest_first_with_counts() {

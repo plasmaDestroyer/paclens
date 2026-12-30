@@ -9,6 +9,7 @@ mod migrate;
 pub(crate) mod output;
 mod overlaps;
 pub(crate) mod pacman;
+pub(crate) mod preview;
 mod restart;
 mod status;
 pub mod style;
@@ -32,6 +33,7 @@ use crate::tui;
 
 use filter::SourceFilter;
 use output::{Kind, OutputFormat};
+use preview::Caller;
 use style::Styles;
 
 /// A TUI-first pacman + Flatpak inspection and update tool for Arch Linux.
@@ -129,6 +131,11 @@ pub enum Command {
         /// Set by `--auto` on the run it starts.
         #[arg(long, hide = true, value_name = "FILE")]
         auto_session: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        caller: Caller,
+        /// How `--dry-run` answers (JSON implies --no-color).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text, requires = "dry_run")]
+        format: OutputFormat,
     },
     /// Look for packages in every source.
     Search {
@@ -156,6 +163,8 @@ pub enum Command {
         /// pending: one new package ahead of the rest can break things.
         #[arg(long)]
         upgrade: bool,
+        #[command(flatten)]
+        caller: Caller,
         /// How `--dry-run` answers (JSON implies --no-color).
         #[arg(long, value_enum, default_value_t = OutputFormat::Text, requires = "dry_run")]
         format: OutputFormat,
@@ -243,6 +252,7 @@ impl Command {
         match self {
             Command::Status { .. } => "status",
             Command::Search { .. } => "search",
+            Command::Update { .. } => "update",
             Command::Install { .. } => "install",
             Command::Why { .. } => "why",
             Command::Overlaps { .. } => "overlaps",
@@ -258,6 +268,9 @@ impl Command {
                 format: OutputFormat::Json,
                 ..
             } | Command::Search {
+                format: OutputFormat::Json,
+                ..
+            } | Command::Update {
                 format: OutputFormat::Json,
                 ..
             } | Command::Install {
@@ -423,6 +436,7 @@ pub fn run() -> ExitCode {
             packages,
             dry_run,
             upgrade,
+            caller,
             format,
         } => {
             let out_styles = Styles::resolve(
@@ -433,6 +447,7 @@ pub fn run() -> ExitCode {
             let options = install::Options {
                 dry_run,
                 upgrade,
+                caller,
                 format,
                 stdin_is_tty: std::io::stdin().is_terminal(),
             };
@@ -494,6 +509,8 @@ pub fn run() -> ExitCode {
             auto,
             raw,
             auto_session,
+            caller,
+            format,
         } => {
             let stdin_is_tty = std::io::stdin().is_terminal();
             if (auto || config.update.auto_answer)
@@ -533,6 +550,8 @@ pub fn run() -> ExitCode {
                         auto: auto_session,
                         raw,
                         restarts,
+                        caller,
+                        format,
                     },
                     stdin_is_tty,
                     &out_styles,

@@ -9,10 +9,11 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::filter::SourceFilter;
 use super::migrate::{accepts, read_answer};
 use super::output::{self, Kind, OutputFormat};
+use super::preview::{Caller, Preview, authenticate, hook};
 use crate::cli::style::Styles;
 use crate::config::{Config, schema::Update};
-use crate::executor::{self, UpdateLog};
-use crate::model::{ActionKind, ActionPlan, ActionStep, ScanResult, SourceId};
+use crate::executor::{self, UpdateLog, record::Asked};
+use crate::model::{ActionPlan, ScanResult, SourceId};
 use crate::planner::{self, InstallContext};
 use crate::providers::search::{self, Choice, Found, Hit, Target};
 use crate::providers::{CommandRunner, SystemCommandRunner};
@@ -59,6 +60,7 @@ pub struct Options {
     /// Show, run nothing.
     pub dry_run: bool,
     pub upgrade: bool,
+    pub caller: Caller,
     pub format: OutputFormat,
     pub stdin_is_tty: bool,
 }
@@ -75,6 +77,10 @@ pub fn run(
         Kind::NeedsPerson
             .stop("install needs a terminal for the tools' own prompts — use --dry-run to preview")
     );
+    let asked = options.caller.asked();
+    if let Some(who) = asked.who().filter(|_| options.format == OutputFormat::Text) {
+        println!("{} {}", s.warn("!"), s.title(&who));
+    }
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     let mut scan = sources(&runner, config);
     let (mut picks, mut installed) = (Vec::new(), Vec::new());
@@ -102,8 +108,24 @@ pub fn run(
     let lock = scanner::probe_db_lock();
     let blocked = lock.blocks(&plan).then(|| lock.explain(tool)).flatten();
     if options.format == OutputFormat::Json {
-        let json = plan_json(&picks, &installed, &plan, tool, pending, blocked.as_deref())?;
-        print!("{json}");
+        let ids = |hits: &[Hit]| hits.iter().map(Hit::id).collect::<Vec<_>>();
+        let mut words = vec!["install".to_string()];
+        words.extend(options.upgrade.then(|| "--upgrade".into()));
+        words.extend(ids(&picks));
+        let payload = Payload {
+            hand_over: (!plan.is_empty()).then(|| options.caller.hand_over(&words, config)),
+            install: ids(&picks),
+            already_installed: ids(&installed),
+            pending_updates: pending,
+            run: Preview::of(
+                &plan,
+                tool,
+                (false, false, upgrade),
+                blocked.as_deref(),
+                config,
+            ),
+        };
+        print!("{}", output::json("install", &payload)?);
         return Ok(());
     }
 
@@ -162,17 +184,18 @@ pub fn run(
         opts: super::pacman::view_options(config, s, primed),
     };
     let before = scanner::Before::now();
-    let report = executor::execute(&plan, &runner, &mut UpdateLog::open_default()?, tool);
+    let mut log = UpdateLog::open_default()?;
+    log.asked = Asked {
+        ids: picks.iter().map(Hit::id).collect(),
+        ..asked
+    };
+    let report = executor::execute(&plan, &runner, &mut log, tool);
+    drop(log);
     let after = match upgrade {
         true => super::restart::after_update(config, &before, true, s),
         false => Ok(()),
     };
     super::update::outcome(&report, &config.update.for_removal()).and(after)
-}
-
-/// Your own commands: they start without asking.
-fn hook(step: &ActionStep) -> bool {
-    matches!(step.kind, ActionKind::PreHook | ActionKind::PostHook)
 }
 
 /// The commands that install what was picked.
@@ -213,11 +236,6 @@ pub fn prepare(
         pending,
         upgrade: context.upgrade,
     })
-}
-
-/// What asks for the password, once, before the first step.
-fn authenticate(plan: &ActionPlan, tool: Option<&str>) -> Option<Vec<String>> {
-    executor::sudo::worth_priming(plan, tool).then(executor::sudo::prime_command)
 }
 
 /// The sources here, by whether they can install.
@@ -277,6 +295,17 @@ fn choose(
         scan.sources.iter().any(|s| s.id.as_str() == id)
     });
     let (named, name) = (target.source.is_some(), target.name);
+    // No package has a colon in its name.
+    let source = target
+        .source
+        .or(name.split_once(':').map(|(source, _)| source));
+    let here = |id: &str| {
+        let mut sources = scan.sources.iter();
+        sources.any(|s| s.id.as_str() == id && s.available)
+    };
+    if let Some(source) = source.filter(|id| !here(id)) {
+        return Err(Kind::NotFound.stop(format!("{source:?} is no source on this machine")));
+    }
     let filter = SourceFilter {
         only: target.source.map(String::from).into_iter().collect(),
         ..Default::default()
@@ -408,52 +437,16 @@ fn json_rows<'a>(hits: &'a [Hit], words: &str) -> Vec<Row<'a>> {
 }
 
 /// What an install would do: the same plan the text shows.
-fn plan_json(
-    picks: &[Hit],
-    installed: &[Hit],
-    plan: &ActionPlan,
-    tool: Option<&str>,
-    pending: usize,
-    blocked: Option<&str>,
-) -> anyhow::Result<String> {
-    #[derive(serde::Serialize)]
-    struct Step<'a> {
-        label: &'a str,
-        command: Vec<String>,
-        root: bool,
-        /// The tool asks before it changes anything; paclens does otherwise.
-        tool_asks: bool,
-        cannot_run: Option<&'a str>,
-    }
-    #[derive(serde::Serialize)]
-    struct Payload<'a> {
-        install: Vec<String>,
-        already_installed: Vec<String>,
-        pending_updates: usize,
-        /// Runs before the steps, when one of them needs the password.
-        authenticate: Option<Vec<String>>,
-        steps: Vec<Step<'a>>,
-        blocked: Option<&'a str>,
-    }
-    let ids = |hits: &[Hit]| hits.iter().map(Hit::id).collect();
-    let steps = plan.steps.iter().map(|step| Step {
-        label: &step.label,
-        command: executor::effective_command(step, tool),
-        root: step.privileged,
-        tool_asks: step.interactive && !hook(step),
-        cannot_run: executor::skip_reason(step, tool),
-    });
-    output::json(
-        "install",
-        &Payload {
-            install: ids(picks),
-            already_installed: ids(installed),
-            pending_updates: pending,
-            authenticate: authenticate(plan, tool),
-            steps: steps.collect(),
-            blocked,
-        },
-    )
+#[derive(serde::Serialize)]
+struct Payload<'a> {
+    /// Give this to the person at the terminal. Everything is looked up and
+    /// checked again when it runs.
+    hand_over: Option<String>,
+    install: Vec<String>,
+    already_installed: Vec<String>,
+    pending_updates: usize,
+    #[serde(flatten)]
+    run: Preview<'a>,
 }
 
 fn render_json(found: &Found, total: usize, words: &str) -> anyhow::Result<String> {

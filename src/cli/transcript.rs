@@ -45,7 +45,9 @@ pub fn prompt(scan: Option<&ScanResult>) -> Result<Option<String>> {
     };
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let Some(session) = sessions::parse(&text).pop() else {
+    // A run refused before its first step has nothing to show.
+    let mut sessions = sessions::parse(&text).into_iter().rev();
+    let Some(session) = sessions.find(|s| !s.steps.is_empty()) else {
         return Ok(None);
     };
     let dir = crate::scanner::cache::cache_dir();

@@ -12,6 +12,7 @@
 use chrono::{DateTime, FixedOffset};
 
 use crate::analyzer::history::{self, Run};
+use crate::executor::record::{PREFIX, Record};
 
 /// How one step ended, as the log recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,9 +69,19 @@ pub struct Session {
     /// ended by then, this one included — whichever `complete` was its own.
     pub ended_by: Option<DateTime<FixedOffset>>,
     pub steps: Vec<Step>,
+    /// The run's own line in the log, from the versions that write one.
+    pub record: Option<Record>,
 }
 
 impl Session {
+    /// Nobody was there, or somebody else asked: worth a line however it
+    /// went.
+    pub fn for_another(&self) -> Option<&Record> {
+        self.record
+            .as_ref()
+            .filter(|r| r.asked.unattended || r.asked.who().is_some())
+    }
+
     /// A session whose step lines can be trusted: closed, alone, and with
     /// an outcome for every step it ran. Only a trusted session may claim a
     /// history row or that none matches.
@@ -160,6 +171,7 @@ pub fn parse(text: &str) -> Vec<Session> {
                 row_blocked: false,
                 ended_by: None,
                 steps: Vec::new(),
+                record: None,
             });
             unmatched += 1;
             continue;
@@ -177,10 +189,31 @@ pub fn parse(text: &str) -> Vec<Session> {
             }
             continue;
         }
+        // After the end of its session, or alone: refused before it began.
+        if let Some(json) = msg.strip_prefix(PREFIX) {
+            let Ok(record) = serde_json::from_str::<Record>(json) else {
+                continue;
+            };
+            let its = |s: &&mut Session| s.started == record.started && s.record.is_none();
+            match done.iter_mut().rev().find(its) {
+                Some(session) => session.record = Some(record),
+                None if record.steps.is_empty() => done.push(Session {
+                    started: record.started.into(),
+                    ended: Some(record.ended.into()),
+                    overlapped: false,
+                    row_blocked: false,
+                    ended_by: None,
+                    steps: Vec::new(),
+                    record: Some(record),
+                }),
+                None => {}
+            }
+            continue;
+        }
         let Some(session) = open.as_mut() else {
             continue;
         };
-        if msg.starts_with("sources: ") {
+        if msg.starts_with("sources: ") || msg.starts_with("asked for — ") {
             continue;
         }
         let Some((label, rest)) = msg.split_once(": ") else {
@@ -613,7 +646,31 @@ mod tests {
                 outcome: Outcome::Exit(1),
                 said: String::new(),
             }],
+            record: None,
         }
+    }
+
+    #[test]
+    fn a_record_belongs_to_the_session_of_its_second() {
+        let refused = r#"{"started":"2026-12-30T04:00:00.5Z","ended":"2026-12-30T04:00:01Z","command":"paclens update --unattended","by":null,"reason":null,"unattended":true,"ids":[],"steps":[],"changed":[],"more":0,"result":"no way to root"}"#;
+        let ran = r#"{"started":"2026-12-30T05:00:00Z","ended":"2026-12-30T05:00:09Z","command":"paclens install a","by":"claude","reason":"x: y","ids":["cargo:a"],"steps":[{"label":"cargo · install","command":"cargo install a","result":"done"}],"changed":[],"more":0,"result":"all sources succeeded"}"#;
+        let log = format!(
+            "[2026-12-30T04:00:01Z INFO] run: {refused}\n\
+             [2026-12-30T05:00:00Z INFO] update session started\n\
+             [2026-12-30T05:00:00Z INFO] asked for — says it is claude: x: y\n\
+             [2026-12-30T05:00:01Z INFO] cargo · install: running cargo install a\n\
+             [2026-12-30T05:00:08Z INFO] cargo · install: completed, exit 0\n\
+             [2026-12-30T05:00:09Z INFO] update session complete: all sources succeeded\n\
+             [2026-12-30T05:00:09Z INFO] run: {ran}\n\
+             [2026-12-30T05:00:10Z INFO] run: not json\n"
+        );
+        let sessions = parse(&log);
+        assert_eq!(sessions.len(), 2);
+        let who = |s: &Session| s.for_another().and_then(|r| r.asked.who());
+        assert!(sessions[0].for_another().unwrap().asked.unattended);
+        assert_eq!(who(&sessions[1]).unwrap(), "says it is claude: x: y");
+        assert_eq!(sessions[1].steps.len(), 1, "who asked is not a step");
+        assert!(sessions.iter().all(|s| s.trusted() && !s.notable()));
     }
 
     #[test]
