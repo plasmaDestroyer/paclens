@@ -316,6 +316,37 @@ mod tests {
     }
 
     #[test]
+    fn a_write_and_a_cut_wait_for_the_lock() {
+        let dir = sandbox("lock");
+        let mut log = UpdateLog::open_in(&dir).unwrap();
+        log.line(&"x".repeat(100));
+        let path = log.path.clone();
+        let size = || std::fs::metadata(&path).unwrap().len();
+        let wait = || std::thread::sleep(std::time::Duration::from_millis(200));
+        let other = File::open(&path).unwrap();
+        let full = size();
+
+        other.lock().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| keep_end(&path, 50).unwrap());
+            wait();
+            assert_eq!(size(), full, "cut under another's lock");
+            other.unlock().unwrap();
+        });
+        assert_eq!(size(), 0);
+
+        other.lock().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| log.line("late"));
+            wait();
+            assert_eq!(size(), 0, "written under another's lock");
+            other.unlock().unwrap();
+        });
+        assert!(size() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_run_leaves_one_line_when_the_log_closes() {
         let dir = sandbox("record");
         let mut log = UpdateLog::open_in(&dir).unwrap();
