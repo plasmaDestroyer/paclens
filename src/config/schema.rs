@@ -94,6 +94,10 @@ pub struct Update {
     /// default; the dashboard's `a` turns it on for one session, and
     /// `update --auto` for one run.
     pub auto_answer: bool,
+    /// Allow `update --unattended`: nobody looks at what gets installed.
+    pub unattended: bool,
+    /// How long a tool may print nothing there before it is stopped.
+    pub unattended_silence_secs: u64,
     /// Run the sources that ask nothing beside pacman and the AUR helper.
     pub parallel: bool,
     pub hold_console: bool,
@@ -171,6 +175,8 @@ impl Default for Update {
     fn default() -> Self {
         Self {
             auto_answer: false,
+            unattended: false,
+            unattended_silence_secs: 3600,
             parallel: false,
             hold_console: false,
             pre_commands: Vec::new(),

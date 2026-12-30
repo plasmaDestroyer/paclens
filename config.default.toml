@@ -205,6 +205,13 @@ post_commands = []
 # session, and `paclens update --auto` for one run, after a warning. `true`
 # here (or `w` in the auto settings) turns it on every time in both, without one.
 auto_answer = false
+# Allow `paclens update --unattended`, for a clock or an agent with nobody
+# there. It answers pacman's "Proceed with installation?" and nothing else, so
+# nobody looks at what gets installed. Any other question ends that step. How it
+# gets root is your choice: README, "Unattended updates".
+unattended = false
+# A tool that prints nothing for this many seconds is stopped then.
+unattended_silence_secs = 3600
 # Run the sources that ask nothing and need no root (cargo, uv, npm, your own
 # flatpaks, ...) while pacman and the AUR helper take their turns. Their output
 # comes after. cargo still waits for rustup, whose compiler it uses. One of

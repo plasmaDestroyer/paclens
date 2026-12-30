@@ -131,6 +131,13 @@ impl<'a> Preview<'a> {
     }
 }
 
+impl Preview<'_> {
+    /// Nobody is there: sudo is asked inside each step, and never prompts.
+    pub fn alone(&mut self) {
+        (self.authenticate, self.keep_unlocked) = (None, None);
+    }
+}
+
 /// What asks for the password, once, before the first step.
 pub fn authenticate(plan: &ActionPlan, tool: Option<&str>) -> Option<Vec<String>> {
     executor::sudo::worth_priming(plan, tool).then(executor::sudo::prime_command)

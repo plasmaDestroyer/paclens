@@ -2351,3 +2351,254 @@ fn an_update_preview_names_every_command() -> anyhow::Result<()> {
     std::fs::remove_dir_all(home)?;
     Ok(())
 }
+
+/// One pacman update pending, unattended updates on, and a sudo that lets
+/// `pacman -Syu` in by a rule for just that command.
+fn unattended_stubs(tag: &str, asks: &str) -> anyhow::Result<PathBuf> {
+    let home = sandbox(tag);
+    let pacman = format!(
+        r#"case "$1" in
+-Syu) echo "syu $LC_ALL" >> "$HOME/ran"; {asks} ;;
+-Qu) echo 'a 1-1 -> 2-1' ;;
+-Q*) exit 0 ;;
+esac"#
+    );
+    stubs(
+        &home,
+        &[
+            ("pacman", &pacman),
+            ("checkupdates", "echo 'a 1-1 -> 2-1'"),
+            (
+                "sudo",
+                r#"echo "$*" >> "$HOME/sudo"
+case "$*" in
+"-n -v") exit 1 ;;
+"-n -l -l -- "*) [ -e "$HOME/norule" ] && { echo "sudo: a password is required" >&2; exit 1; }
+  printf 'Sudoers entry: x\n    Options: !authenticate\n    Commands:\n\t/usr/bin/pacman -Syu\n' ;;
+"-A "*) word=$("$SUDO_ASKPASS" prompt)
+  [ "$word" = right ] || { word=$("$SUDO_ASKPASS" again); [ "$word" = right ] || { echo "sudo: no password was provided" >&2; exit 1; }; }
+  shift; [ "$1" = -v ] && exit 0; exec "$@" ;;
+"-n "*) shift; [ -e "$HOME/late" ] && { echo "sudo: a password is required" >&2; exit 1; }; exec "$@" ;;
+*) echo "would prompt" >> "$HOME/ran"; exit 1 ;;
+esac"#,
+            ),
+        ],
+    )?;
+    let config = home.join("config/paclens");
+    std::fs::create_dir_all(&config)?;
+    std::fs::write(config.join("config.toml"), "[update]\nunattended = true\n")?;
+    Ok(home)
+}
+
+const ROUTINE: &str =
+    r#"printf ':: Proceed with installation? [Y/n] '; read -r a; echo "proceed=$a"; [ "$a" = y ]"#;
+const UNATTENDED: [&str; 4] = ["update", "--unattended", "--format", "json"];
+
+fn file(home: &Path, name: &str) -> String {
+    std::fs::read_to_string(home.join(name)).unwrap_or_default()
+}
+
+#[test]
+fn the_skill_comes_with_the_program() {
+    let home = sandbox("skill");
+    let out = run_isolated(&home, &["skill"]);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("---\nname: paclens\n"), "{text}");
+    assert!(text.lines().count() < 60);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// The JSON and the exit code of a run that may end in either.
+fn answer(out: &std::process::Output) -> (serde_json::Value, Option<i32>) {
+    let json = serde_json::from_slice(&out.stdout);
+    (
+        json.unwrap_or_else(|e| panic!("{e}: {out:?}")),
+        out.status.code(),
+    )
+}
+
+#[test]
+fn unattended_answers_the_routine_question_and_reports() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-ok", ROUTINE)?;
+    stubs(
+        &home,
+        &[(
+            "paru",
+            r#"[ "$1" = -Qua ] && echo 'b 1-1 -> 2-1'; [ "$1" = -Syu ] && echo paru >> "$HOME/ran"; exit 0"#,
+        )],
+    )?;
+    let preview = run_isolated(&home, &["update", "--unattended", "--dry-run"]);
+    let shown = String::from_utf8_lossy(&preview.stdout);
+    assert!(shown.starts_with("$ sudo pacman -Syu\n"), "{shown}");
+    assert!(shown.ends_with("restart --auto\n") && !shown.contains("paru"));
+    let (json, code) = answer(&run_isolated(
+        &home,
+        &[&UNATTENDED[..], &["--by", "clock"]].concat(),
+    ));
+    assert_eq!((code, &json["result"]), (Some(0), &"done".into()), "{json}");
+    assert_eq!(json["answered"], serde_json::json!(["pacman"]));
+    assert_eq!(
+        file(&home, "ran"),
+        "syu C.UTF-8\n",
+        "once, and no AUR helper"
+    );
+    assert!(!file(&home, "sudo").contains("noconfirm"));
+    let logs: String = walk(&home.join("data"))
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    assert!(
+        logs.contains(r#""by":"clock""#) && logs.contains(r#""unattended":true"#),
+        "{logs}"
+    );
+
+    // The AUR alone is refused, and so is a machine that never said yes.
+    let (json, code) = answer(&run_isolated(&home, &[&UNATTENDED[..], &["aur"]].concat()));
+    assert_eq!(
+        (code, &json["error"]["kind"]),
+        (Some(3), &"needs_person".into())
+    );
+    std::fs::remove_file(home.join("config/paclens/config.toml"))?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(code, Some(3));
+    let why = json["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("unattended = true"), "{why}");
+    assert_eq!(file(&home, "ran"), "syu C.UTF-8\n", "nothing ran again");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_ends_at_any_other_question() -> anyhow::Result<()> {
+    let ask = r#"printf ':: Replace a with \033[1mextra/b\033[0m? [Y/n] '; read -r a; echo "got=$a" >> "$HOME/ran""#;
+    let home = unattended_stubs("alone-question", ask)?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(
+        (code, &json["result"]),
+        (Some(3), &"needs_person".into()),
+        "{json}"
+    );
+    let need = &json["needs_person"][0];
+    assert_eq!(need["kind"], "question");
+    assert_eq!(
+        need["what"],
+        "pacman asked: :: Replace a with extra/b? [Y/n]"
+    );
+    assert_eq!(need["command"], "paclens update pacman");
+    assert_eq!(json["answered"], serde_json::json!([]));
+    assert!(!file(&home, "ran").contains("got="), "nothing was answered");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_without_a_way_to_root_changes_nothing() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-refused", ROUTINE)?;
+    std::fs::write(
+        home.join("config/paclens/config.toml"),
+        "[update]\nunattended = true\npre_commands = [\"echo hook >> $HOME/ran\"]\n",
+    )?;
+    std::fs::write(home.join("norule"), "")?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(code, Some(3), "{json}");
+    let why = json["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("NOPASSWD: /usr/bin/pacman -Syu"), "{why}");
+    assert_eq!(file(&home, "ran"), "", "not even the hook");
+
+    // Let in at first, refused at the step: still nothing to answer.
+    std::fs::remove_file(home.join("norule"))?;
+    std::fs::write(home.join("late"), "")?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(
+        (code, &json["needs_person"][0]["kind"]),
+        (Some(3), &"password".into()),
+        "{json}"
+    );
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_askpass_is_asked_once_and_never_seen() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-askpass", ROUTINE)?;
+    std::fs::write(home.join("norule"), "")?;
+    stubs(
+        &home,
+        &[(
+            "ask",
+            r#"echo asked >> "$HOME/asked"; /bin/cat "$HOME/word""#,
+        )],
+    )?;
+    let run = |word: &str| -> anyhow::Result<_> {
+        std::fs::write(home.join("word"), word)?;
+        let _ = std::fs::remove_file(home.join("asked"));
+        let mut cmd = isolated(&home);
+        cmd.args(UNATTENDED)
+            .env("SUDO_ASKPASS", home.join("bin/ask"));
+        Ok(answer(&cmd.stdin(std::process::Stdio::null()).output()?))
+    };
+    let (json, code) = run("wrong-secret")?;
+    assert_eq!(code, Some(3), "{json}");
+    assert_eq!(
+        file(&home, "asked"),
+        "asked\n",
+        "a wrong password is not tried again"
+    );
+    assert_eq!(file(&home, "ran"), "");
+    let (json, code) = run("right")?;
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(file(&home, "ran"), "syu C.UTF-8\n");
+    for path in walk(&home).iter().filter(|p| !p.ends_with("word")) {
+        let text = std::fs::read(path).unwrap_or_default();
+        assert!(!String::from_utf8_lossy(&text).contains("wrong-secret"));
+        assert!(
+            !path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("askpass-")),
+            "{path:?}"
+        );
+    }
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_stops_a_silent_tool_and_never_hangs() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-silent", "exec /bin/sleep 300")?;
+    std::fs::write(
+        home.join("config/paclens/config.toml"),
+        "[update]\nunattended = true\nunattended_silence_secs = 1\n",
+    )?;
+    // No input and no terminal: pipx sees neither, nor the way to a password.
+    stubs(
+        &home,
+        &[(
+            "pipx",
+            r#"[ "$1" = upgrade-all ] || exit 0
+[ -t 1 ] || (: </dev/tty) 2>/dev/null || echo "blind [$SUDO_ASKPASS]" >> "$HOME/ran"
+printf 'Really? [y/N] '; read -r a || exit 1"#,
+        )],
+    )?;
+    let start = std::time::Instant::now();
+    let mut cmd = isolated(&home);
+    cmd.args(UNATTENDED).env("SUDO_ASKPASS", "/nowhere");
+    let (json, code) = answer(&cmd.stdin(std::process::Stdio::null()).output()?);
+    assert!(start.elapsed() < std::time::Duration::from_secs(30));
+    assert_eq!(
+        json["steps"][0]["detail"], "stopped: it was silent for too long",
+        "{json}"
+    );
+    assert_eq!(
+        json["needs_person"][0]["what"], "pipx asked: Really? [y/N]",
+        "{json}"
+    );
+    assert_eq!(code, Some(3));
+    assert!(
+        file(&home, "ran").contains("blind []\n"),
+        "{}",
+        file(&home, "ran")
+    );
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}

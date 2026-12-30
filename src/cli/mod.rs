@@ -15,6 +15,7 @@ mod status;
 pub mod style;
 mod timer;
 pub(crate) mod transcript;
+mod unattended;
 mod update;
 mod why;
 
@@ -105,6 +106,7 @@ pub enum Command {
         filter: SourceFilter,
     },
     /// Update all sources, or the ones --only / --disable pick.
+    #[command(group = clap::ArgGroup::new("answers").args(["dry_run", "unattended"]).multiple(true))]
     Update {
         /// Only these: a source (`flatpak`), or packages in one
         /// (`uv:ruff,black`). Not for pacman or AUR packages, which only
@@ -128,13 +130,18 @@ pub enum Command {
         /// live view, no password up front, no report.
         #[arg(long, conflicts_with_all = ["dry_run", "parallel", "auto"])]
         raw: bool,
+        /// Nobody is here: answer only what full auto answers, and end with
+        /// exit 3 where a person is needed. Off until `unattended = true`
+        /// under [update]. Leaves the AUR out.
+        #[arg(long, conflicts_with_all = ["parallel", "auto", "raw"])]
+        unattended: bool,
         /// Set by `--auto` on the run it starts.
         #[arg(long, hide = true, value_name = "FILE")]
         auto_session: Option<std::path::PathBuf>,
         #[command(flatten)]
         caller: Caller,
-        /// How `--dry-run` answers (JSON implies --no-color).
-        #[arg(long, value_enum, default_value_t = OutputFormat::Text, requires = "dry_run")]
+        /// How `--dry-run` and `--unattended` answer (JSON implies --no-color).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text, requires = "answers")]
         format: OutputFormat,
     },
     /// Look for packages in every source.
@@ -238,6 +245,8 @@ pub enum Command {
         #[arg(long)]
         prompt: bool,
     },
+    /// Print how an AI agent should use paclens: a skill file.
+    Skill,
     /// Run `pacman -S…` under the live view.
     ///
     /// Installs and upgrades only. Everything after `pacman` goes to pacman
@@ -408,6 +417,10 @@ pub fn run() -> ExitCode {
     );
 
     match command {
+        Command::Skill => {
+            print!("{}", include_str!("../../skills/paclens/SKILL.md"));
+            ExitCode::SUCCESS
+        }
         Command::Ui => report(
             tui::run(&config, cli.refresh, config_path.as_deref(), cli.no_color),
             &end,
@@ -508,10 +521,26 @@ pub fn run() -> ExitCode {
             parallel,
             auto,
             raw,
+            unattended,
             auto_session,
             caller,
             format,
         } => {
+            if unattended {
+                let styles = Styles::resolve(
+                    cli.no_color,
+                    config.general.color_theme(),
+                    std::io::stdout().is_terminal(),
+                );
+                let options = unattended::Options {
+                    filter: &filter,
+                    targets: &targets,
+                    dry_run,
+                    caller,
+                    format,
+                };
+                return report(unattended::run(&config, &options, &styles), &end);
+            }
             let stdin_is_tty = std::io::stdin().is_terminal();
             if (auto || config.update.auto_answer)
                 && !dry_run

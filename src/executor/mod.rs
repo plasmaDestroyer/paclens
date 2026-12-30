@@ -51,6 +51,11 @@ pub trait StepRunner {
     fn announces(&self, _argv: &[String]) -> bool {
         true
     }
+
+    /// Where that header goes.
+    fn announce(&self, header: &str) {
+        println!("{header}");
+    }
 }
 
 /// For `paclens restart --auto`: where pacman's log ended when the run began,
@@ -403,7 +408,7 @@ fn foreground_step(step: &ActionStep, runner: &impl StepRunner, tool: Option<&st
             if matches!(step.kind, ActionKind::PreHook | ActionKind::PostHook)
                 || runner.announces(&argv)
             {
-                println!(":: {}", crate::format::display_command(&argv));
+                runner.announce(&format!(":: {}", crate::format::display_command(&argv)));
             }
             run_step(step, &argv, runner, false)
         }

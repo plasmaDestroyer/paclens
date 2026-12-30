@@ -174,7 +174,7 @@ impl LogTail {
         }
     }
 
-    fn read(&mut self) -> Vec<String> {
+    pub(crate) fn read(&mut self) -> Vec<String> {
         let mut buf = Vec::new();
         if let Some(f) = &mut self.file {
             let _ = f.read_to_end(&mut buf);

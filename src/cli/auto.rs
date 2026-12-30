@@ -41,10 +41,11 @@ pub fn relay() -> anyhow::Result<u8> {
     let (cols, rows) = terminal::size().unwrap_or((80, 24));
     let mut title = crate::tui::RunTitle::default();
     terminal::enable_raw_mode()?;
-    let status = pty::spawn_in(&argv, rows, cols, std::env::current_dir().ok()).and_then(|pty| {
-        let _ = title.set(&mut std::io::stdout(), "full-auto");
-        pump(pty, (cols, rows), &step_file, &mut log)
-    });
+    let status =
+        pty::spawn_in(&argv, rows, cols, std::env::current_dir().ok(), &[]).and_then(|pty| {
+            let _ = title.set(&mut std::io::stdout(), "full-auto");
+            pump(pty, (cols, rows), &step_file, &mut log)
+        });
     title.restore(&mut std::io::stdout());
     let _ = terminal::disable_raw_mode();
     let _ = std::fs::remove_file(&step_file);
