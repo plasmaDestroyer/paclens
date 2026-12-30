@@ -250,7 +250,7 @@ a reboot, services, news. Exit 3 means a question or a password was in the way.
 The AUR is left out, as with the timer. It never removes, X, or reboots. `restart_services = "never"` also stops
 it from restarting the few small helpers.
 
-pacman needs root. How is your choice; paclens never sees a password and never
+pacman and system-wide Flatpaks need root. How is your choice; paclens never sees a password and never
 writes to `/etc`. With no way in, it exits 3 before anything has run.
 
 | Way | What it gives away |
@@ -263,9 +263,12 @@ writes to `/etc`. With no way in, it exits 3 before anything has run.
 ```
 # sudo visudo -f /etc/sudoers.d/paclens
 YOU ALL=(root) NOPASSWD: /usr/bin/pacman -Syu
+# only with system-wide Flatpaks:
+YOU ALL=(root) NOPASSWD: /usr/bin/flatpak update --system --noninteractive
 ```
 
-The rule covers just that command. It does not cover AUR helpers (they call
+With no way in, the error shows the rule for the steps that were due. It covers
+just those commands. It does not cover AUR helpers (they call
 pacman with other arguments), `pacman -S NAME`, `sudo` in your own
 `pre_commands`, or restarting system services. `/usr/bin/pacman` without the
 arguments would be all of root: `pacman -U` runs any package's scripts.

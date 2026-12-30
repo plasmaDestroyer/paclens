@@ -439,9 +439,8 @@ impl Alone {
         });
         let start = Instant::now();
         // What pacman printed can be read back: `paclens transcript`.
-        let mut transcript = run
-            .pty
-            .is_some()
+        let pacman = run.pty.is_some() && argv.iter().any(|a| a == "pacman");
+        let mut transcript = pacman
             .then(scanner::cache::cache_dir)
             .and_then(Result::ok)
             .and_then(|dir| Transcript::create(&dir, &argv.join(" "), 200).ok());
