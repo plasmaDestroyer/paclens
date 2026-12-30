@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use super::output::{self, OutputFormat};
+use super::output::{self, Kind, OutputFormat};
 
 use crate::analyzer::{self, DepGraph, Verdict, WhyDetail, WhyReport, tree_lines};
 use crate::cli::style::Styles;
@@ -49,7 +49,8 @@ pub fn run(
                 Some(s) => format!(" — did you mean {s:?}?"),
                 None => String::new(),
             };
-            anyhow::bail!("no installed package is called {package:?}{hint}");
+            let why = format!("no installed package is called {package:?}{hint}");
+            Err(Kind::NotFound.stop(why))
         }
         WhyReport::Found(detail) => {
             if format == OutputFormat::Json {

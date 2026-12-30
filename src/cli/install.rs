@@ -8,7 +8,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::filter::SourceFilter;
 use super::migrate::{accepts, read_answer};
-use super::output::{self, OutputFormat};
+use super::output::{self, Kind, OutputFormat};
 use crate::cli::style::Styles;
 use crate::config::{Config, schema::Update};
 use crate::executor::{self, UpdateLog};
@@ -35,10 +35,14 @@ pub fn search(
     found.hits.truncate(limit);
     if format == OutputFormat::Json {
         print!("{}", render_json(&found, total, &words)?);
+        anyhow::ensure!(total > 0, Kind::NotFound.said());
         return Ok(());
     }
     warn_failed(&found, s);
-    anyhow::ensure!(total > 0, "nothing found for {words:?}");
+    anyhow::ensure!(
+        total > 0,
+        Kind::NotFound.stop(format!("nothing found for {words:?}"))
+    );
     for line in rows(&found.hits, false, width(), s) {
         println!("{line}");
     }
@@ -68,7 +72,8 @@ pub fn run(
     let dry_run = options.dry_run;
     anyhow::ensure!(
         dry_run || options.stdin_is_tty,
-        "install needs a terminal for the tools' own prompts — use --dry-run to preview"
+        Kind::NeedsPerson
+            .stop("install needs a terminal for the tools' own prompts — use --dry-run to preview")
     );
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     let mut scan = sources(&runner, config);
@@ -151,7 +156,7 @@ pub fn run(
     let primed = super::update::prime_privilege(&plan, tool);
     anyhow::ensure!(
         primed || !executor::sudo::worth_priming(&plan, tool),
-        "not authenticated — nothing ran"
+        Kind::NeedsPerson.stop("not authenticated — nothing ran")
     );
     let runner = ViewRunner {
         opts: super::pacman::view_options(config, s, primed),
@@ -235,7 +240,7 @@ pub fn look(
 ) -> anyhow::Result<Found> {
     anyhow::ensure!(
         !words.trim().is_empty() && !words.starts_with('-'),
-        "expected a name to look for, not {words:?}"
+        Kind::Usage.stop(format!("expected a name to look for, not {words:?}"))
     );
     let known: Vec<&str> = scan
         .sources
@@ -290,10 +295,11 @@ fn choose(
         Choice::Installed(hit) => Ok(Pick::Have(hit)),
         // Another source may have it too, and nobody is there to notice.
         Choice::One(hit) if !person && !named && !found.failed.is_empty() => {
-            anyhow::bail!(
+            let why = format!(
                 "not every source answered: say which one, as in {}",
                 hit.id()
-            )
+            );
+            Err(Kind::NotFound.ids(why, vec![hit.id()]))
         }
         Choice::One(hit) => Ok(Pick::Take(hit)),
         Choice::Nothing(near) => {
@@ -306,14 +312,16 @@ fn choose(
             } else {
                 "; these are close"
             };
-            anyhow::bail!("no package is called {name:?}{close}");
+            let near = near.iter().map(Hit::id).collect();
+            Err(Kind::NotFound.ids(format!("no package is called {name:?}{close}"), near))
         }
         Choice::Several(hits) if !person => {
             let ids: Vec<String> = hits.iter().map(Hit::id).collect();
-            anyhow::bail!(
+            let why = format!(
                 "{name:?} is in several places, say which: {}",
                 ids.join(", ")
-            )
+            );
+            Err(Kind::NotFound.ids(why, ids))
         }
         Choice::Several(hits) => {
             for line in rows(&hits, true, width(), s) {

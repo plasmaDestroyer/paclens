@@ -12,6 +12,7 @@ use std::path::Path;
 use anyhow::Context;
 
 use crate::analyzer;
+use crate::cli::output::Kind;
 use crate::cli::style::Styles;
 use crate::config::Config;
 use crate::executor::{self, InteractiveRunner, UpdateLog};
@@ -43,18 +44,15 @@ pub fn run(
     );
     let Some(candidate) = find(&overlaps, name) else {
         if overlaps.is_empty() {
-            anyhow::bail!(
-                "no overlaps detected — `migrate` reports on apps installed both natively and as a Flatpak"
-            );
+            return Err(Kind::NotFound.stop(
+                "no overlaps detected — `migrate` reports on apps installed both natively and as a Flatpak",
+            ));
         }
-        anyhow::bail!(
+        let names: Vec<_> = overlaps.iter().map(|o| o.display_name.as_str()).collect();
+        return Err(Kind::NotFound.stop(format!(
             "no unique overlap matches `{name}` — detected: {}",
-            overlaps
-                .iter()
-                .map(|o| o.display_name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+            names.join(", ")
+        )));
     };
     let report =
         analyzer::migrate::report(&scan, candidate, &config.overlap.extra_mappings, direction);
@@ -90,7 +88,7 @@ fn execute_flow(
         return Ok(());
     }
     if !stdin_is_tty {
-        anyhow::bail!("`migrate --run` needs an interactive terminal");
+        return Err(Kind::NeedsPerson.stop("`migrate --run` needs an interactive terminal"));
     }
 
     let backup = planner::migration_has_backup(report).then_some(backup_dir.as_path());

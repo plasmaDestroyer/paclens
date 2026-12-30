@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 
 use crate::cli::filter::SourceFilter;
+use crate::cli::output::Kind;
 use crate::config::Config;
 use crate::config::schema::Notifications;
 use crate::providers::{CommandRunner, SystemCommandRunner};
@@ -159,7 +160,7 @@ pub fn run(config: &Config, command: &TimerCommand) -> anyhow::Result<()> {
         } => {
             anyhow::ensure!(
                 *update || filter.to_args().is_empty(),
-                "--only and --disable choose what --update installs"
+                Kind::Usage.stop("--only and --disable choose what --update installs")
             );
             let mut args = Vec::new();
             let mut commands = Vec::new();

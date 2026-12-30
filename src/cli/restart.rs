@@ -11,6 +11,7 @@ use crate::analyzer::services::{
     UnitScope, is_quiet_helper, parse_system_list, system_list_command,
 };
 use crate::analyzer::{StaleUnit, history::last_transaction_finished};
+use crate::cli::output::Kind;
 use crate::cli::style::Styles;
 use crate::config::{Config, schema::RestartServices};
 use crate::executor::{self, StepRunner, UpdateLog, sudo};
@@ -83,7 +84,10 @@ pub fn run(
     stdin_is_tty: bool,
     s: &Styles,
 ) -> anyhow::Result<()> {
-    anyhow::ensure!(stdin_is_tty, "restart needs a terminal to ask on");
+    anyhow::ensure!(
+        stdin_is_tty,
+        Kind::NeedsPerson.stop("restart needs a terminal to ask on")
+    );
     let tool = executor::sudo::detect(config);
     let found = find(tool);
     let (picked, system) = if names.is_empty() {
@@ -382,12 +386,14 @@ fn named(units: &[StaleUnit], names: &[String]) -> anyhow::Result<Vec<StaleUnit>
             let unit = found.next();
             anyhow::ensure!(
                 found.next().is_none(),
-                "{name:?} is both a system service and one of yours: `paclens restart` lists them, pick one by number"
+                Kind::NotFound.stop(format!(
+                    "{name:?} is both a system service and one of yours: `paclens restart` lists them, pick one by number"
+                ))
             );
             unit.cloned().ok_or_else(|| {
-                anyhow::anyhow!(
+                Kind::NotFound.stop(format!(
                     "{name:?} is not a service paclens can restart here: `paclens restart` lists them"
-                )
+                ))
             })
         })
         .collect()

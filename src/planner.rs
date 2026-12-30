@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use crate::analyzer::{DepGraph, Verdict, WhyDetail, WhyReport, why_package};
+use crate::cli::output::Kind;
 use crate::model::{
     ActionKind, ActionPlan, ActionStep, Confidence, Direction, FlatpakScope, MigrationReport,
     OverlapCandidate, Package, PathKind, PathMapping, ScanResult, SourceId, SourceKind,
@@ -310,10 +311,12 @@ pub fn only_packages(
             match kind {
                 // One package ahead of the rest is a partial upgrade
                 // (design §3).
-                Some(SourceKind::Pacman | SourceKind::Aur) => anyhow::bail!(
-                    "{id} cannot update single packages: a partial upgrade can break the \
-                     system. `paclens update {id}` updates all of them"
-                ),
+                Some(SourceKind::Pacman | SourceKind::Aur) => {
+                    return Err(Kind::Refused.stop(format!(
+                        "{id} cannot update single packages: a partial upgrade can break the \
+                         system. `paclens update {id}` updates all of them"
+                    )));
+                }
                 // These end in "everything": `-a`, `--all`.
                 Some(SourceKind::Cargo | SourceKind::Uv) => {
                     step.command.pop();
@@ -331,7 +334,10 @@ pub fn only_packages(
                     })
                 }),
                 Some(SourceKind::Brew | SourceKind::Rustup | SourceKind::Npm) => {}
-                _ => anyhow::bail!("{id} can only be updated as a whole"),
+                _ => {
+                    let why = format!("{id} can only be updated as a whole");
+                    return Err(Kind::Usage.stop(why));
+                }
             }
             step.command.extend(names.iter().cloned());
             step.targets = names;

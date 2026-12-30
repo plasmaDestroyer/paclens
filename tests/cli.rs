@@ -605,7 +605,7 @@ fn json_why_reports_package_and_reverse_dependency_confidence() {
 }
 
 #[test]
-fn json_commands_emit_one_plain_object_and_keep_errors_off_stdout() {
+fn json_commands_emit_one_plain_object_for_errors_too() {
     let home = sandbox("json-commands");
     // Dark is the default theme. No force-color switch exists; Styles gates
     // ANSI on is_terminal(), and output() captures a pipe. Omit --no-color
@@ -623,13 +623,30 @@ fn json_commands_emit_one_plain_object_and_keep_errors_off_stdout() {
         false,
         "",
     );
-    assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
+    // The words for a person stay on stderr; stdout has its one object.
+    let error = |out: &std::process::Output, code: i32| {
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert_eq!(out.stdout.iter().filter(|b| **b == b'\n').count(), 1);
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON error");
+        assert_eq!(json["error"]["code"], code);
+        json
+    };
+    let json = error(&out, 5);
+    assert_eq!(
+        (&json["command"], &json["error"]["kind"]),
+        (&"why".into(), &"not_found".into())
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("no installed package is called"));
     let out = run(&home, &["status", "--check", "--format", "json"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
+    assert_eq!(error(&out, 2)["command"], "status");
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be used with"));
+    error(
+        &run(&home, &["status", "--format", "json", "--only", "nope"]),
+        2,
+    );
+    // Not asked for: no JSON.
+    let out = run(&home, &["why", "--bogus"]);
+    assert_eq!((out.status.code(), out.stdout.len()), (Some(2), 0));
     let _ = std::fs::remove_dir_all(&home);
 }
 

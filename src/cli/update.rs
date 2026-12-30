@@ -8,6 +8,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+use crate::cli::output::Kind;
 use crate::cli::style::Styles;
 use crate::config::Config;
 use crate::executor::{self, ExecutionReport, StepStatus, UpdateLog, full_auto};
@@ -40,9 +41,9 @@ pub fn run(
     // Executing needs an interactive confirmation, so fail fast (before the
     // scan) when there is no terminal to ask on. Scripts get --dry-run.
     if !dry_run && !stdin_is_tty {
-        anyhow::bail!(
-            "update needs a terminal for the tools' own prompts — use --dry-run to preview"
-        );
+        return Err(Kind::NeedsPerson.stop(
+            "update needs a terminal for the tools' own prompts — use --dry-run to preview",
+        ));
     }
 
     let Mode {
@@ -136,7 +137,9 @@ fn locate_apps(
     for app in apps {
         anyhow::ensure!(
             installed.iter().any(|p| &p.name == app),
-            "no installed Flatpak has the id {app:?} — `flatpak list` shows them"
+            Kind::NotFound.stop(format!(
+                "no installed Flatpak has the id {app:?} — `flatpak list` shows them"
+            ))
         );
     }
     scan.packages
@@ -153,12 +156,14 @@ fn locate_apps(
 pub fn rebuild(config: &Config, names: &[String], stdin_is_tty: bool) -> anyhow::Result<()> {
     anyhow::ensure!(
         stdin_is_tty,
-        "rebuild needs a terminal for the helper's prompts"
+        Kind::NeedsPerson.stop("rebuild needs a terminal for the helper's prompts")
     );
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     let foreign = crate::providers::aur::foreign_names(&runner)?;
     if let Some(name) = names.iter().find(|n| !foreign.contains(*n)) {
-        anyhow::bail!("{name:?} is not an installed AUR package — `pacman -Qm` lists them");
+        return Err(Kind::NotFound.stop(format!(
+            "{name:?} is not an installed AUR package — `pacman -Qm` lists them"
+        )));
     }
     let helper = crate::providers::aur::detect(&config.general.aur_helper)
         .helper()
@@ -251,7 +256,7 @@ fn execute_flow(
     // A warm timestamp only once there is one to keep warm (#24).
     let primed = prime_privilege(plan, tool);
     if executor::sudo::worth_priming(plan, tool) && !primed {
-        anyhow::bail!("not authenticated — nothing ran");
+        return Err(Kind::NeedsPerson.stop("not authenticated — nothing ran"));
     }
     let _keepalive = (primed && sudo_loop.is_some())
         .then(|| sudo_loop.map(executor::sudo::Keepalive::start))

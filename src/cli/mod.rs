@@ -6,7 +6,7 @@ pub(crate) mod filter;
 pub(crate) mod history;
 pub(crate) mod install;
 mod migrate;
-mod output;
+pub(crate) mod output;
 mod overlaps;
 pub(crate) mod pacman;
 mod restart;
@@ -31,7 +31,7 @@ use crate::logging;
 use crate::tui;
 
 use filter::SourceFilter;
-use output::OutputFormat;
+use output::{Kind, OutputFormat};
 use style::Styles;
 
 /// A TUI-first pacman + Flatpak inspection and update tool for Arch Linux.
@@ -238,6 +238,19 @@ pub enum Command {
 }
 
 impl Command {
+    /// The name in the JSON of the commands that have one.
+    fn name(&self) -> &'static str {
+        match self {
+            Command::Status { .. } => "status",
+            Command::Search { .. } => "search",
+            Command::Install { .. } => "install",
+            Command::Why { .. } => "why",
+            Command::Overlaps { .. } => "overlaps",
+            Command::Cleanup { .. } => "cleanup",
+            _ => "paclens",
+        }
+    }
+
     fn wants_json(&self) -> bool {
         matches!(
             self,
@@ -290,20 +303,39 @@ fn config_path(path: &std::path::Path) -> anyhow::Result<String> {
 /// Parse args, load config, initialize logging, and dispatch.
 pub fn run() -> ExitCode {
     let (argv, pacman_args) = split_pacman(std::env::args_os().collect());
-    let mut cli = Cli::parse_from(argv);
+    let mut cli = match Cli::try_parse_from(&argv) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let _ = err.print();
+            if let Some(command) = asks_for_json(&argv).filter(|_| err.use_stderr()) {
+                let text = err.render().to_string();
+                let first = text.lines().next().unwrap_or_default();
+                let why = Kind::Usage.stop(first.trim_start_matches("error: "));
+                print_json_error(&command, &why);
+            }
+            return ExitCode::from(err.exit_code() as u8);
+        }
+    };
+    let json = cli
+        .command
+        .as_ref()
+        .filter(|c| c.wants_json())
+        .map(Command::name);
     cli.no_color |= cli.command.as_ref().is_some_and(Command::wants_json);
     cli.no_color |= no_color_requested(std::env::var_os("NO_COLOR"));
     let stderr_tty = std::io::stderr().is_terminal();
 
     // Until the config is loaded we don't know the theme, so assume the default
     // for any early error. Color is still gated on --no-color and the TTY check.
-    let early_err = Styles::resolve(cli.no_color, ColorTheme::Dark, stderr_tty);
+    let early = Ending {
+        styles: Styles::resolve(cli.no_color, ColorTheme::Dark, stderr_tty),
+        json,
+    };
 
     let loaded = match config::load(cli.config.as_deref()) {
         Ok(loaded) => loaded,
         Err(err) => {
-            eprintln!("{} {err:#}", early_err.error("error:"));
-            return ExitCode::FAILURE;
+            return report(Err(err), &early);
         }
     };
     let mut config = loaded.config;
@@ -311,12 +343,15 @@ pub fn run() -> ExitCode {
     config.file = match cli.config.as_deref().map(config_path).transpose() {
         Ok(file) => file,
         Err(err) => {
-            eprintln!("{} {err:#}", early_err.error("error:"));
-            return ExitCode::FAILURE;
+            return report(Err(err), &early);
         }
     };
     let config = config;
-    let err_styles = Styles::resolve(cli.no_color, config.general.color_theme(), stderr_tty);
+    let end = Ending {
+        styles: Styles::resolve(cli.no_color, config.general.color_theme(), stderr_tty),
+        json,
+    };
+    let err_styles = &end.styles;
     for key in &loaded.unknown_keys {
         eprintln!(
             "{} unknown config key ignored: {key}",
@@ -341,11 +376,7 @@ pub fn run() -> ExitCode {
                     | Command::Pacman
             )
         ) {
-            eprintln!(
-                "{} failed to initialize logging: {err:#}",
-                err_styles.error("error:")
-            );
-            return ExitCode::FAILURE;
+            return report(Err(err.context("failed to initialize logging")), &end);
         }
         eprintln!("{} logging disabled: {err:#}", err_styles.warn("warning:"));
     }
@@ -366,13 +397,12 @@ pub fn run() -> ExitCode {
     match command {
         Command::Ui => report(
             tui::run(&config, cli.refresh, config_path.as_deref(), cli.no_color),
-            &err_styles,
+            &end,
         ),
-        Command::Background { update, filter } => report(
-            status::background(&config, update.then_some(&filter)),
-            &err_styles,
-        ),
-        Command::Timer { action } => report(timer::run(&config, &action), &err_styles),
+        Command::Background { update, filter } => {
+            report(status::background(&config, update.then_some(&filter)), &end)
+        }
+        Command::Timer { action } => report(timer::run(&config, &action), &end),
         Command::Search {
             words,
             limit,
@@ -386,7 +416,7 @@ pub fn run() -> ExitCode {
             );
             report(
                 install::search(&config, &words, limit, &filter, format, &out_styles),
-                &err_styles,
+                &end,
             )
         }
         Command::Install {
@@ -408,12 +438,12 @@ pub fn run() -> ExitCode {
             };
             report(
                 install::run(&config, &packages, &options, &out_styles),
-                &err_styles,
+                &end,
             )
         }
         Command::Rebuild { packages } => report(
             update::rebuild(&config, &packages, std::io::stdin().is_terminal()),
-            &err_styles,
+            &end,
         ),
         Command::Restart { units, auto } => {
             let styles = Styles::resolve(
@@ -427,7 +457,7 @@ pub fn run() -> ExitCode {
                 let tty = std::io::stdin().is_terminal();
                 restart::run(&config, &units, tty, &styles)
             };
-            report(done, &err_styles)
+            report(done, &end)
         }
         Command::Status {
             check: true,
@@ -453,7 +483,7 @@ pub fn run() -> ExitCode {
                     format,
                     &out_styles,
                 ),
-                &err_styles,
+                &end,
             )
         }
         Command::Update {
@@ -475,7 +505,7 @@ pub fn run() -> ExitCode {
                 if std::io::stdout().is_terminal() {
                     return match auto::relay() {
                         Ok(code) => ExitCode::from(code),
-                        Err(err) => report(Err(err), &err_styles),
+                        Err(err) => report(Err(err), &end),
                     };
                 }
                 eprintln!(
@@ -507,7 +537,7 @@ pub fn run() -> ExitCode {
                     stdin_is_tty,
                     &out_styles,
                 ),
-                &err_styles,
+                &end,
             )
         }
         Command::Why { package, format } => {
@@ -525,7 +555,7 @@ pub fn run() -> ExitCode {
                     format,
                     &out_styles,
                 ),
-                &err_styles,
+                &end,
             )
         }
         Command::Overlaps { format } => {
@@ -542,7 +572,7 @@ pub fn run() -> ExitCode {
                     format,
                     &out_styles,
                 ),
-                &err_styles,
+                &end,
             )
         }
         Command::Migrate { package, to, run } => {
@@ -562,7 +592,7 @@ pub fn run() -> ExitCode {
                     std::io::stdin().is_terminal(),
                     &out_styles,
                 ),
-                &err_styles,
+                &end,
             )
         }
         Command::History { package, limit } => {
@@ -571,10 +601,7 @@ pub fn run() -> ExitCode {
                 config.general.color_theme(),
                 std::io::stdout().is_terminal(),
             );
-            report(
-                history::run(package.as_deref(), limit, &out_styles),
-                &err_styles,
-            )
+            report(history::run(package.as_deref(), limit, &out_styles), &end)
         }
         Command::Cleanup { all, format } => {
             let out_styles = Styles::resolve(
@@ -591,7 +618,7 @@ pub fn run() -> ExitCode {
                     format,
                     &out_styles,
                 ),
-                &err_styles,
+                &end,
             )
         }
         Command::Pacman => {
@@ -620,7 +647,7 @@ pub fn run() -> ExitCode {
                     "refused: argument {arg:?} is not UTF-8 — run pacman directly for this"
                 )),
             };
-            report(result, &err_styles)
+            report(result, &end)
         }
         Command::Transcript { prompt: true } => {
             let scan = crate::scanner::cache::Cache::locate(&config).and_then(|c| c.read());
@@ -630,7 +657,7 @@ pub fn run() -> ExitCode {
                     print!("{text}");
                     Ok(())
                 }),
-                &err_styles,
+                &end,
             )
         }
         Command::Transcript { prompt: false } => report(
@@ -638,7 +665,7 @@ pub fn run() -> ExitCode {
                 let mut out = std::io::stdout();
                 transcript::run(&dir, out.is_terminal(), &mut out)
             }),
-            &err_styles,
+            &end,
         ),
     }
 }
@@ -669,15 +696,48 @@ fn no_color_requested(value: Option<std::ffi::OsString>) -> bool {
     value.is_some_and(|v| !v.is_empty())
 }
 
-/// Map a fallible handler to an exit code, printing the error chain on failure.
-fn report(result: anyhow::Result<()>, styles: &Styles) -> ExitCode {
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("{} {err:#}", styles.error("error:"));
-            ExitCode::FAILURE
+/// How a command that failed says so.
+struct Ending {
+    styles: Styles,
+    /// The command's name, when it was asked for JSON.
+    json: Option<&'static str>,
+}
+
+/// Map a fallible handler to an exit code ([`Kind`]), printing the error
+/// chain on failure. A JSON reader gets its one object either way.
+fn report(result: anyhow::Result<()>, end: &Ending) -> ExitCode {
+    let Err(err) = result else {
+        return ExitCode::SUCCESS;
+    };
+    let stop = err.downcast_ref::<output::Stop>();
+    if !stop.is_some_and(|s| s.said) {
+        eprintln!("{} {err:#}", end.styles.error("error:"));
+        if let Some(command) = end.json {
+            print_json_error(command, &err);
         }
     }
+    ExitCode::from(stop.map_or(Kind::Failed, |s| s.kind) as u8)
+}
+
+fn print_json_error(command: &str, err: &anyhow::Error) {
+    if let Ok(json) = output::json_error(command, err) {
+        print!("{json}");
+    }
+}
+
+/// Which command was asked for JSON, in words clap could not read.
+fn asks_for_json(argv: &[OsString]) -> Option<String> {
+    let words: Vec<&str> = argv.iter().skip(1).filter_map(|a| a.to_str()).collect();
+    let json =
+        words.contains(&"--format=json") || words.windows(2).any(|w| w == ["--format", "json"]);
+    let known = |w: &&&str| Cli::command().find_subcommand(w).is_some();
+    json.then(|| {
+        words
+            .iter()
+            .find(known)
+            .map_or("paclens", |w| w)
+            .to_string()
+    })
 }
 
 #[cfg(test)]

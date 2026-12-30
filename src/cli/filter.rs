@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use super::output::Kind;
 use crate::model::{ScanResult, SourceId};
 
 #[derive(Debug, Clone, Default, clap::Args)]
@@ -47,7 +48,7 @@ pub fn parse_targets(targets: &[String]) -> anyhow::Result<(Vec<String>, Picks)>
             // It becomes an argument of the tool: never an option to it.
             anyhow::ensure!(
                 !name.is_empty() && !name.starts_with('-'),
-                "{target:?}: expected SOURCE:PACKAGE,PACKAGE"
+                Kind::Usage.stop(format!("{target:?}: expected SOURCE:PACKAGE,PACKAGE"))
             );
             picks
                 .entry(SourceId(source.to_string()))
@@ -89,10 +90,10 @@ impl SourceFilter {
             .chain(&self.disable)
             .find(|id| !known.contains(&id.as_str()))
         {
-            anyhow::bail!(
+            return Err(Kind::Usage.stop(format!(
                 "unknown source {bad:?}; known sources: {}",
                 known.join(", ")
-            );
+            )));
         }
         Ok(())
     }

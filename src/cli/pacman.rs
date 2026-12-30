@@ -7,6 +7,7 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use crate::cli::history::PACMAN_LOG;
+use crate::cli::output::Kind;
 use crate::cli::style::Styles;
 use crate::config::Config;
 use crate::executor::{self, StepStatus, UpdateLog};
@@ -24,10 +25,11 @@ pub fn run(
     stdin_is_tty: bool,
     styles: &Styles,
 ) -> anyhow::Result<()> {
-    let upgrades = check(args)
-        .map_err(|reason| anyhow::anyhow!("refused: {reason} — run pacman directly for this"))?;
+    let upgrades = check(args).map_err(|reason| {
+        Kind::Refused.stop(format!("refused: {reason} — run pacman directly for this"))
+    })?;
     if !stdin_is_tty {
-        anyhow::bail!("pacman needs a terminal for its own prompts");
+        return Err(Kind::NeedsPerson.stop("pacman needs a terminal for its own prompts"));
     }
     if !upgrades {
         let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
@@ -63,8 +65,10 @@ pub fn run(
 fn whole_system(pending: usize) -> anyhow::Result<()> {
     anyhow::ensure!(
         pending == 0,
-        "refused: {} pending, so -S alone is a partial upgrade (design §3) — use -Syu",
-        crate::format::count(pending, "update")
+        Kind::Refused.stop(format!(
+            "refused: {} pending, so -S alone is a partial upgrade (design §3) — use -Syu",
+            crate::format::count(pending, "update")
+        ))
     );
     Ok(())
 }
