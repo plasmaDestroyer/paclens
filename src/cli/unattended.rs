@@ -5,9 +5,11 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -32,10 +34,12 @@ use crate::update_view::screen_line::may_be_question;
 use crate::{planner, scanner};
 
 const TICK: Duration = Duration::from_millis(50);
-/// For a stopped tool to clean up. pacman finishes the package it is at.
+/// For a stopped tool to clean up. pacman gets as long as it needs.
 const GRACE: Duration = Duration::from_secs(20);
 /// For sudo and a SUDO_ASKPASS program, before anything has started.
 const LOGIN: Duration = Duration::from_secs(60);
+
+const NOT_STARTED: &str = "stopped from outside before it began";
 
 const OFF: &str = "unattended updates are off. `unattended = true` under [update] turns them on: \
                    nobody then looks at what gets installed";
@@ -53,12 +57,17 @@ pub fn run(config: &Config, options: &Options, s: &Styles) -> anyhow::Result<()>
         unattended: true,
         ..options.caller.asked()
     };
+    let askpass = take_askpass();
+    if let Some(who) = asked.who() {
+        let line = format!("{} {}", s.warn("!"), s.title(&who));
+        say(options.format == OutputFormat::Json, &line);
+    }
     if options.dry_run {
-        return preview(config, options, s);
+        return preview(config, options, askpass.is_some(), s);
     }
     let mut log = UpdateLog::open_default()?;
     log.asked = asked;
-    let done = update(config, options, &mut log);
+    let done = update(config, options, askpass, &mut log);
     let report = match done {
         Ok(report) => report,
         Err(why) => {
@@ -78,6 +87,24 @@ pub fn run(config: &Config, options: &Options, s: &Styles) -> anyhow::Result<()>
         "failed" => Err(Kind::Failed.said()),
         _ => Ok(()),
     }
+}
+
+/// Only our own sudo is told of a way in: not the scans, hooks and tools.
+fn take_askpass() -> Option<OsString> {
+    let program = std::env::var_os("SUDO_ASKPASS");
+    // SAFETY: nothing else runs yet but the log writer, which reads no
+    // variables.
+    unsafe { std::env::remove_var("SUDO_ASKPASS") };
+    program.filter(|p| !p.is_empty())
+}
+
+fn say(json: bool, line: &str) {
+    // stdout is for the one JSON object. A reader that went away is no
+    // reason to stop.
+    let _ = match json {
+        true => writeln!(io::stderr(), "{line}"),
+        false => writeln!(io::stdout(), "{line}"),
+    };
 }
 
 /// What would run, and whether it could with nobody there.
@@ -104,6 +131,11 @@ fn prepare(config: &Config, options: &Options) -> anyhow::Result<Ready> {
         !filter.only.contains(&aur.0),
         Kind::NeedsPerson.stop("AUR updates run build scripts from strangers: a person reads them. `paclens update aur`")
     );
+    let flatpak = SourceId::flatpak();
+    anyhow::ensure!(
+        !filter.only.contains(&flatpak.0),
+        Kind::NeedsPerson.stop("a Flatpak update also removes runtimes that are out of support: a person looks at it. `paclens update flatpak`")
+    );
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     let mut scan = scanner::scan_and_store(&runner, config)?;
     let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
@@ -111,7 +143,9 @@ fn prepare(config: &Config, options: &Options) -> anyhow::Result<Ready> {
     if filter.allows(&SourceId::npm()) {
         scanner::check_npm(&mut scan, &runner);
     }
-    let plan = planner::plan_full_upgrade(&scan, |id| filter.allows(id) && *id != aur);
+    let plan = planner::plan_full_upgrade(&scan, |id| {
+        filter.allows(id) && *id != aur && *id != flatpak
+    });
     let mut plan = planner::only_packages(plan, &scan, &picks)?;
     plan.steps
         .retain(|step| !step.targets.is_empty() || unknown(&scan, &step.source_id));
@@ -130,27 +164,42 @@ fn unknown(scan: &ScanResult, id: &SourceId) -> bool {
 }
 
 fn locked(plan: &ActionPlan, tool: Option<&str>) -> Option<String> {
-    let lock = scanner::probe_db_lock();
-    lock.blocks(plan).then(|| lock.explain(tool)).flatten()
+    use crate::analyzer::dblock::LOCK_PATH;
+    let path = super::history::pacman_conf("DBPath", "/var/lib/pacman").join("db.lck");
+    let lock = scanner::probe_db_lock_at(&path, "/proc".as_ref());
+    let why = lock.blocks(plan).then(|| lock.explain(tool)).flatten();
+    why.map(|w| w.replace(LOCK_PATH, &path.display().to_string()))
 }
 
-fn preview(config: &Config, options: &Options, s: &Styles) -> anyhow::Result<()> {
+fn preview(config: &Config, options: &Options, askpass: bool, s: &Styles) -> anyhow::Result<()> {
     #[derive(Serialize)]
     struct Payload<'a> {
         unattended: bool,
+        /// How sudo would be asked: `-n`, `-A`, or null where it is not
+        /// needed or no way was found.
+        sudo: Option<&'static str>,
         update: Vec<String>,
         #[serde(flatten)]
         run: Preview<'a>,
     }
     let Ready { plan, tool, .. } = prepare(config, options)?;
     // No SUDO_ASKPASS program for a preview: it may put up a window.
-    let root = Alone::new(config, true).root(&plan, tool, None);
+    let alone = Alone::new(config, true);
+    let hooks = alone.hooks(&plan);
+    let root = alone.root(&plan, tool, None);
+    let privileged = plan.steps.iter().any(|s| s.privileged);
+    let way = match &root {
+        Ok(_) if privileged => Some("-n"),
+        Err(_) if askpass && tool == Some("sudo") => Some("-A"),
+        _ => None,
+    };
     let blocked = (!config.update.unattended)
         .then(|| OFF.to_string())
         .or_else(|| locked(&plan, tool))
-        .or_else(|| match std::env::var_os("SUDO_ASKPASS") {
-            Some(_) if tool == Some("sudo") => None,
-            _ => root.err().map(|e| format!("{e:#}")),
+        .or_else(|| hooks.err().map(|e| format!("{e:#}")))
+        .or_else(|| match way {
+            Some(_) => None,
+            None => root.err().map(|e| format!("{e:#}")),
         });
     let mut run = Preview::of(
         &plan,
@@ -159,10 +208,11 @@ fn preview(config: &Config, options: &Options, s: &Styles) -> anyhow::Result<()>
         blocked.as_deref(),
         config,
     );
-    run.alone();
+    run.alone(way);
     if options.format == OutputFormat::Json {
         let payload = Payload {
             unattended: true,
+            sudo: way,
             update: executor::record::ids(&plan),
             run,
         };
@@ -175,20 +225,31 @@ fn preview(config: &Config, options: &Options, s: &Styles) -> anyhow::Result<()>
     if plan.is_empty() {
         println!("nothing to update");
     }
-    for step in &plan.steps {
-        let command = executor::effective_command(step, tool);
-        println!("$ {}", crate::format::display_command(&command));
+    match way {
+        Some("-A") => println!("SUDO_ASKPASS is not tried here"),
+        None if privileged => println!("not known yet: how sudo would be asked"),
+        _ => {}
+    }
+    for command in run.commands() {
+        println!("$ {}", crate::format::display_command(command));
     }
     Ok(())
 }
 
-fn update(config: &Config, options: &Options, log: &mut UpdateLog) -> anyhow::Result<Report> {
+fn update(
+    config: &Config,
+    options: &Options,
+    askpass: Option<OsString>,
+    log: &mut UpdateLog,
+) -> anyhow::Result<Report> {
     anyhow::ensure!(config.update.unattended, Kind::NeedsPerson.stop(OFF));
     let since = crate::analyzer::news::last_upgrade(&crate::analyzer::history::parse(
         &scanner::pacman_log(),
     ));
     let Ready { scan, plan, tool } = prepare(config, options)?;
     if plan.is_empty() {
+        let asked = log.asked.clone();
+        log.record = Some(Record::refused(log.started, asked, "nothing to update"));
         return Ok(Report {
             result: "done",
             steps: Vec::new(),
@@ -203,7 +264,8 @@ fn update(config: &Config, options: &Options, log: &mut UpdateLog) -> anyhow::Re
         anyhow::bail!("nothing ran: {why}");
     }
     let mut alone = Alone::new(config, options.format == OutputFormat::Json);
-    alone.login = alone.root(&plan, tool, std::env::var_os("SUDO_ASKPASS"))?;
+    alone.hooks(&plan)?;
+    alone.login = alone.root(&plan, tool, askpass)?;
     hold_signals();
     let ran = executor::execute(&plan, &alone, log, tool);
     for asker in alone.answered.borrow().iter() {
@@ -220,7 +282,8 @@ fn update(config: &Config, options: &Options, log: &mut UpdateLog) -> anyhow::Re
                 let mut seen = record.changed.iter();
                 seen.any(|k| k.name == c.name && k.to == c.to)
             };
-            let new = diff(&scan, after).into_iter().filter(|c| !known(c));
+            let new = diff(&scan, after, &sources_run(&plan, &ran));
+            let new = new.into_iter().filter(|c| !known(c));
             record.add(new.collect());
         }
         report.changed = record.changed.clone();
@@ -262,7 +325,7 @@ enum Login {
     /// `sudo -n`: it does not ask.
     Quiet,
     /// `sudo -A`: it asks this program.
-    Askpass(std::ffi::OsString),
+    Askpass(OsString),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -273,8 +336,8 @@ enum Stop {
 }
 
 /// How one command ended.
+#[derive(Default)]
 struct End {
-    argv: Vec<String>,
     code: Option<i32>,
     stop: Option<Stop>,
     /// Its last lines, cleaned.
@@ -292,9 +355,13 @@ impl End {
 struct Alone {
     login: Login,
     silence: Duration,
+    grace: Duration,
+    /// pacman's own log: it says when the writing begins.
+    log: PathBuf,
     /// Progress goes to stderr: stdout is for the one JSON object.
     json: bool,
     log_from: String,
+    /// One for each step that was started, in order.
     ends: RefCell<Vec<End>>,
     answered: RefCell<Vec<&'static str>>,
 }
@@ -313,6 +380,8 @@ impl Alone {
         Self {
             login: Login::Quiet,
             silence: Duration::from_secs(config.update.unattended_silence_secs.max(1)),
+            grace: GRACE,
+            log: super::history::pacman_log_path().into(),
             json,
             log_from: scanner::pacman_log_mark(),
             ends: RefCell::default(),
@@ -321,11 +390,46 @@ impl Alone {
     }
 
     fn say(&self, line: &str) {
-        // A reader that went away is no reason to stop.
-        let _ = match self.json {
-            true => writeln!(io::stderr(), "{line}"),
-            false => writeln!(io::stdout(), "{line}"),
-        };
+        say(self.json, line);
+    }
+
+    /// Does a rule let us run `command`, just so, without a password? A login
+    /// sudo remembers proves nothing: it may not hold on the step's terminal.
+    fn let_in(&self, command: &[String]) -> bool {
+        let rule = self.sudo_lists("-n", command, &[]);
+        rule.is_ok_and(|e| e.code == Some(0) && asks_nothing(&e.last))
+    }
+
+    fn sudo_lists(
+        &self,
+        way: &str,
+        command: &[String],
+        env: &[(&str, OsString)],
+    ) -> anyhow::Result<End> {
+        let words = ["sudo", way, "-l", "-l", "--"].map(String::from);
+        self.quietly(&[&words, command].concat(), env)
+    }
+
+    /// Your own commands that call sudo need a rule too: they run with no
+    /// terminal and no SUDO_ASKPASS.
+    fn hooks(&self, plan: &ActionPlan) -> anyhow::Result<()> {
+        for step in plan.steps.iter().filter(|s| super::preview::hook(s)) {
+            let text = step.command.last().map_or("", String::as_str);
+            let why = match asks_root(text) {
+                AsksRoot::No => continue,
+                AsksRoot::Command(command) if self.let_in(&command) => continue,
+                AsksRoot::Command(command) => rule(&[&command]),
+                AsksRoot::Unclear => {
+                    "paclens can only check a plain `sudo COMMAND`, with nothing around it".into()
+                }
+            };
+            return Err(Kind::NeedsPerson.stop(format!(
+                "{} may want a password (`{}`): nothing ran.\n{why}",
+                step.label,
+                one_line(text, 200)
+            )));
+        }
+        Ok(())
     }
 
     /// Find a way to root for every step that needs one, before the first.
@@ -333,7 +437,7 @@ impl Alone {
         &self,
         plan: &ActionPlan,
         tool: Option<&str>,
-        askpass: Option<std::ffi::OsString>,
+        askpass: Option<OsString>,
     ) -> anyhow::Result<Login> {
         let steps = plan.steps.iter().filter(|s| s.privileged);
         let commands: Vec<&[String]> = steps.map(|s| s.command.as_slice()).collect();
@@ -344,23 +448,10 @@ impl Alone {
             tool == Some("sudo"),
             Kind::NeedsPerson.stop("only sudo can let an unattended update in")
         );
-        let ask = |words: &[&str], command: &[String]| {
-            let words = words.iter().map(|w| w.to_string());
-            let argv: Vec<String> = words.chain(command.iter().cloned()).collect();
-            self.quietly(&argv, &[])
-        };
-        let let_in = |end: anyhow::Result<End>| end.is_ok_and(|e| e.code == Some(0));
-        if let_in(ask(&["sudo", "-n", "-v"], &[])) {
+        if commands.iter().all(|command| self.let_in(command)) {
             return Ok(Login::Quiet);
         }
-        // A rule for just these commands does not satisfy `-v`.
-        if commands.iter().all(|command| {
-            let rule = ask(&["sudo", "-n", "-l", "-l", "--"], command);
-            rule.is_ok_and(|e| e.code == Some(0) && asks_nothing(&e.last))
-        }) {
-            return Ok(Login::Quiet);
-        }
-        let Some(program) = askpass.filter(|p| !p.is_empty()) else {
+        let Some(program) = askpass else {
             return Err(Kind::NeedsPerson.stop(format!(
                 "sudo wants a password and nobody is here: nothing ran.\n{}",
                 rule(&commands)
@@ -368,7 +459,14 @@ impl Alone {
         };
         let once = AskOnce::new(&program)?;
         let argv = ["sudo", "-A", "-v"].map(String::from);
-        let end = self.quietly(&argv, &once.env())?;
+        let mut end = self.quietly(&argv, &once.env())?;
+        // The password is right. Does it cover each command?
+        for command in &commands {
+            if end.code == Some(0) {
+                let once = AskOnce::new(&program)?;
+                end = self.sudo_lists("-A", command, &once.env())?;
+            }
+        }
         if end.code == Some(0) {
             return Ok(Login::Askpass(program));
         }
@@ -379,14 +477,25 @@ impl Alone {
     }
 
     /// Run without a terminal and without showing it.
-    fn quietly(&self, argv: &[String], env: &[(&str, std::ffi::OsString)]) -> anyhow::Result<End> {
-        self.watch(piped(argv, env, false)?, argv, LOGIN, false)
+    fn quietly(&self, argv: &[String], env: &[(&str, OsString)]) -> anyhow::Result<End> {
+        self.watch(piped(argv, env)?, argv, LOGIN, false)
     }
 
     fn step(&self, argv: &[String], may_sudo: bool) -> anyhow::Result<Option<i32>> {
-        anyhow::ensure!(!STOP.load(Ordering::Relaxed), "stopped before it began");
+        let end = self.start(argv, may_sudo);
+        let code = match &end {
+            // Stopped is never a success, whatever it says itself.
+            Ok(end) if end.stop.is_some() => Ok(end.code.filter(|code| *code != 0)),
+            Ok(end) => Ok(end.code),
+            Err(err) => Err(anyhow::anyhow!("{err:#}")),
+        };
+        self.ends.borrow_mut().push(end.unwrap_or_default());
+        code
+    }
+
+    fn start(&self, argv: &[String], may_sudo: bool) -> anyhow::Result<End> {
         let from = (executor::LOG_FROM, self.log_from.clone().into());
-        let end = if may_sudo && argv.first().is_some_and(|p| p == "sudo") {
+        if may_sudo && argv.first().is_some_and(|p| p == "sudo") {
             let mut env = vec![from, ("LC_ALL", "C.UTF-8".into())];
             let mut argv = argv.to_vec();
             let once = match &self.login {
@@ -395,29 +504,11 @@ impl Alone {
             };
             argv.insert(1, if once.is_some() { "-A" } else { "-n" }.into());
             env.extend(once.iter().flat_map(AskOnce::env));
-            let mut pty = pty::spawn_in(&argv, 50, 200, None, &env)?;
-            let running = Running {
-                reader: std::mem::replace(&mut pty.reader, Box::new(io::empty())),
-                pid: pty.child.process_id().context("it has no pid")?,
-                child: std::mem::replace(&mut pty.child, Box::new(Gone)),
-                pty: Some(pty),
-            };
-            self.watch(running, &argv, self.silence, true)?
+            let running = on_terminal(pty::spawn_in(&argv, 50, 200, None, &env)?)?;
+            self.watch(running, &argv, self.silence, true)
         } else {
-            self.watch(piped(argv, &[from], !may_sudo)?, argv, self.silence, true)?
-        };
-        let code = match (&end.stop, end.code) {
-            // Stopped is never a success, whatever it says itself.
-            (Some(_), Some(0)) => None,
-            (_, code) => code,
-        };
-        let still_runs = end.still_runs;
-        self.ends.borrow_mut().push(End {
-            argv: argv.to_vec(),
-            ..end
-        });
-        anyhow::ensure!(!still_runs, "it did not stop and still runs");
-        Ok(code)
+            self.watch(piped(argv, &[from])?, argv, self.silence, true)
+        }
     }
 
     fn watch(
@@ -440,11 +531,11 @@ impl Alone {
         let start = Instant::now();
         // What pacman printed can be read back: `paclens transcript`.
         let pacman = run.pty.is_some() && argv.iter().any(|a| a == "pacman");
-        let mut transcript = pacman
+        let mut transcript = (pacman && show)
             .then(scanner::cache::cache_dir)
             .and_then(Result::ok)
             .and_then(|dir| Transcript::create(&dir, &argv.join(" "), 200).ok());
-        let mut log = LogTail::open(Path::new(super::history::PACMAN_LOG));
+        let mut log = LogTail::open(&self.log);
         let mut settler = Settler::new(200);
         let mut last: Vec<String> = Vec::new();
         let mut keep = |lines: Vec<String>| {
@@ -461,7 +552,9 @@ impl Alone {
             last.drain(..old);
         };
         let mut heard = Instant::now();
-        let (mut writing, mut judged) = (false, false);
+        // Once pacman may write, nothing cuts it off. `writing` lasts until it
+        // exits: the hooks run after "transaction completed".
+        let (mut agreed, mut writing, mut judged) = (false, false, false);
         let mut stop: Option<(Stop, Instant)> = None;
         let status = loop {
             while let Ok(bytes) = rx.try_recv() {
@@ -477,11 +570,7 @@ impl Alone {
                 });
             }
             for line in log.read() {
-                match classify_log(&line) {
-                    Some((_, LogEvent::TxStarted)) => writing = true,
-                    Some((_, LogEvent::TxCompleted | LogEvent::TxFailed)) => writing = false,
-                    _ => {}
-                }
+                writing |= pacman && matches!(classify_log(&line), Some((_, LogEvent::TxStarted)));
                 if let Some(t) = &mut transcript {
                     t.log_line(&line);
                 }
@@ -490,20 +579,27 @@ impl Alone {
                 break Some(status);
             }
             if let Some((_, since)) = &stop {
-                if since.elapsed() > GRACE {
+                // pacman's terminal stays open for as long as pacman lives:
+                // closing it would hang it up.
+                if !pacman && since.elapsed() > self.grace {
                     break None;
                 }
                 std::thread::sleep(TICK);
                 continue;
             }
-            let writing = writing && run.pty.is_some();
             let partial = settler.partial();
             let asks = run.pty.is_some() && may_be_question(&partial) && !writing;
-            let why = if STOP.load(Ordering::Relaxed) && !writing {
+            let hands_off = agreed || writing;
+            let why = if STOP.load(Ordering::Relaxed) && !hands_off {
                 Some(Stop::Signal)
-            } else if heard.elapsed() >= silence {
+            } else if heard.elapsed() >= silence && !hands_off {
                 Some(Stop::Silent)
-            } else if asks && heard.elapsed() >= full_auto::NOBODY_CAME {
+            } else if asks
+                && heard.elapsed() >= full_auto::NOBODY_CAME
+                // A yes was given, but it asks again before it writes (a key,
+                // a bad download). Only if pacman itself is what waits.
+                && (!agreed || pty::waits_alone(run.pid, "pacman"))
+            {
                 let rows = settler.tail(8);
                 let text = match partial.contains("[Y/n]") || partial.contains("[y/N]") {
                     true => partial.clone(),
@@ -524,32 +620,32 @@ impl Alone {
                 {
                     self.answered.borrow_mut().push("pacman");
                     run.type_in(full_auto::YES);
+                    agreed = true;
                 }
             }
             std::thread::sleep(TICK);
         };
-        let on_terminal = run.pty.is_some();
+        let has_terminal = run.pty.is_some();
         run.close(status.is_none());
         while let Ok(bytes) = rx.recv_timeout(Duration::from_millis(200)) {
             if let Some(t) = &mut transcript {
                 t.record(start.elapsed(), &bytes);
             }
-            keep(settler.feed(&if on_terminal { bytes } else { crlf(&bytes) }));
+            keep(settler.feed(&if has_terminal { bytes } else { crlf(&bytes) }));
         }
         let rest = settler.partial();
         let code = status.as_ref().and_then(pty::exit_code);
         let mut stop = stop.map(|(why, _)| why);
         // It asked, found no input and gave up.
-        if stop.is_none() && code != Some(0) && !on_terminal && may_be_question(&rest) {
+        if stop.is_none() && code != Some(0) && !has_terminal && may_be_question(&rest) {
             stop = Some(Stop::Question(one_line(&rest, 600)));
         }
         keep(vec![rest]);
         Ok(End {
-            argv: argv.to_vec(),
             code,
             stop,
             last,
-            still_runs: status.is_none() && on_terminal,
+            still_runs: status.is_none() && has_terminal,
         })
     }
 }
@@ -563,12 +659,8 @@ fn crlf(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// `argv` in a session of its own: no input, no terminal, one pipe for all it
-/// prints. `locked`: it has no use for sudo, so it is not told of a way in.
-fn piped(
-    argv: &[String],
-    env: &[(&str, std::ffi::OsString)],
-    locked: bool,
-) -> anyhow::Result<Running> {
+/// prints.
+fn piped(argv: &[String], env: &[(&str, OsString)]) -> anyhow::Result<Running> {
     let (program, args) = argv.split_first().context("empty command")?;
     let (reader, writer) = io::pipe()?;
     let mut cmd = std::process::Command::new(program);
@@ -579,9 +671,6 @@ fn piped(
         .stderr(writer);
     if program == "sudo" {
         cmd.env("LC_ALL", "C.UTF-8");
-    }
-    if locked {
-        cmd.env_remove("SUDO_ASKPASS");
     }
     let leave = || {
         // SAFETY: setsid takes nothing and is safe between fork and exec.
@@ -600,6 +689,15 @@ fn piped(
         child: Box::new(child),
         reader: Box::new(reader),
         pty: None,
+    })
+}
+
+fn on_terminal(mut pty: pty::Pty) -> anyhow::Result<Running> {
+    Ok(Running {
+        reader: std::mem::replace(&mut pty.reader, Box::new(io::empty())),
+        pid: pty.child.process_id().context("it has no pid")?,
+        child: std::mem::replace(&mut pty.child, Box::new(Gone)),
+        pty: Some(pty),
     })
 }
 
@@ -626,8 +724,7 @@ impl Running {
         }
     }
 
-    /// `alive`: it did not stop. A terminal is hung up; pacman is never
-    /// killed, so it can still end the package it is at.
+    /// `alive`: it did not stop, and it is not pacman.
     fn close(mut self, alive: bool) {
         match self.pty.take() {
             Some(pty) => {
@@ -684,6 +781,10 @@ impl StepRunner for Alone {
         Ok((self.run_locked(argv)?, String::new()))
     }
 
+    fn stopped(&self) -> Option<&'static str> {
+        STOP.load(Ordering::Relaxed).then_some(NOT_STARTED)
+    }
+
     fn announce(&self, header: &str) {
         self.say(header);
     }
@@ -692,34 +793,42 @@ impl StepRunner for Alone {
 /// sudo asks a SUDO_ASKPASS program again after a wrong password, and three
 /// of those can lock the account. This stands in front of it and works once.
 struct AskOnce {
-    script: PathBuf,
-    program: std::ffi::OsString,
+    /// Ours alone, and gone afterwards.
+    dir: PathBuf,
+    program: OsString,
 }
 
 impl AskOnce {
     fn new(program: &std::ffi::OsStr) -> anyhow::Result<Self> {
-        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let script =
-            scanner::cache::cache_dir()?.join(format!("askpass-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_file(&script);
+        let name = scanner::cache::cache_dir()?.join("askpass-XXXXXX");
+        let mut name = std::ffi::CString::new(name.as_os_str().as_bytes())?.into_bytes_with_nul();
+        // SAFETY: mkdtemp fills in the X's of a string that ends in NUL.
+        if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+            return Err(io::Error::last_os_error()).context("no private folder for sudo's helper");
+        }
+        name.pop();
+        let once = Self {
+            dir: OsString::from_vec(name).into(),
+            program: program.to_os_string(),
+        };
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o700)
-            .open(&script)?;
+            .open(once.script())?;
         file.write_all(
             b"#!/bin/sh\n/usr/bin/rm -- \"$0\" || exit 1\nexec \"$PACLENS_ASKPASS\" \"$@\"\n",
         )?;
-        Ok(Self {
-            script,
-            program: program.to_os_string(),
-        })
+        Ok(once)
     }
 
-    fn env(&self) -> Vec<(&'static str, std::ffi::OsString)> {
+    fn script(&self) -> PathBuf {
+        self.dir.join("askpass")
+    }
+
+    fn env(&self) -> Vec<(&'static str, OsString)> {
         vec![
-            ("SUDO_ASKPASS", self.script.clone().into_os_string()),
+            ("SUDO_ASKPASS", self.script().into_os_string()),
             ("PACLENS_ASKPASS", self.program.clone()),
         ]
     }
@@ -727,7 +836,34 @@ impl AskOnce {
 
 impl Drop for AskOnce {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.script);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum AsksRoot {
+    No,
+    Command(Vec<String>),
+    Unclear,
+}
+
+/// What a line of shell wants root for. Only the simplest form is read; what
+/// a script it starts does inside, nobody can see here.
+fn asks_root(line: &str) -> AsksRoot {
+    let part = |c: char| !(c.is_alphanumeric() || "-_.".contains(c));
+    let tools = ["sudo", "doas", "pkexec"];
+    if !line.split(part).any(|word| tools.contains(&word)) {
+        return AsksRoot::No;
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:=@,+% ".contains(c);
+    let mut words = line.split_whitespace().peekable();
+    let sudo = matches!(words.next(), Some("sudo" | "/usr/bin/sudo"));
+    words.next_if_eq(&"-n");
+    let command: Vec<String> = words.map(String::from).collect();
+    let named = |w: &String| !w.starts_with('-') && !w.contains('=');
+    match sudo && line.trim().chars().all(plain) && command.first().is_some_and(named) {
+        true => AsksRoot::Command(command),
+        false => AsksRoot::Unclear,
     }
 }
 
@@ -767,7 +903,7 @@ fn rule(commands: &[&[String]]) -> String {
 
 #[derive(Debug, Serialize)]
 struct Need {
-    /// question, password, stopped, aur, config_file, reboot, service, news
+    /// question, password, stopped, aur, flatpak, config_file, reboot, service, news
     kind: &'static str,
     what: String,
     items: Vec<String>,
@@ -789,7 +925,7 @@ struct Step {
     source: String,
     label: String,
     command: String,
-    /// done, failed, skipped, needs_person
+    /// done, failed, stopped, skipped, needs_person
     result: &'static str,
     detail: Option<String>,
     /// A failure `ignore_failures` leaves out of the exit code.
@@ -818,11 +954,15 @@ impl Report {
         tool: Option<&str>,
     ) -> Self {
         let ends = alone.ends.borrow();
+        let mut ends = ends.iter();
         let mut needs = Vec::new();
         let mut steps = Vec::new();
         for (step, done) in plan.steps.iter().zip(&ran.steps) {
             let argv = executor::effective_command(step, tool);
-            let end = ends.iter().find(|e| e.argv == argv);
+            let end = match done.status {
+                StepStatus::Skipped { .. } => None,
+                _ => ends.next(),
+            };
             let source = step.source_id.to_string();
             let again = match step.source_id.as_str() {
                 "pre-hook" | "post-hook" => "paclens update".to_string(),
@@ -830,6 +970,11 @@ impl Report {
             };
             let (result, detail) = match &done.status {
                 StepStatus::Succeeded => ("done", None),
+                StepStatus::Skipped { reason } if reason == NOT_STARTED => {
+                    let what = format!("{}: {reason}", step.label);
+                    needs.push(need("stopped", what, Vec::new(), &again));
+                    ("stopped", Some(reason.clone()))
+                }
                 StepStatus::Skipped { reason } => ("skipped", Some(reason.clone())),
                 StepStatus::Failed { detail } => {
                     let stop = end.and_then(|e| e.stop.as_ref());
@@ -840,15 +985,20 @@ impl Report {
                             needs.push(need("question", what, Vec::new(), &again));
                             ("needs_person", Some(text.clone()))
                         }
+                        (Some(stop), _) => {
+                            let why = match stop {
+                                Stop::Silent => "stopped: it was silent for too long",
+                                _ => "stopped from outside",
+                            };
+                            let what = format!("{} {why}", step.label);
+                            needs.push(need("stopped", what, Vec::new(), &again));
+                            ("stopped", Some(why.into()))
+                        }
                         (_, Some(e)) if e.password() => {
                             let what = format!("{} wanted a password", step.label);
                             needs.push(need("password", what, Vec::new(), &again));
                             ("needs_person", last.cloned())
                         }
-                        (Some(Stop::Silent), _) => {
-                            ("failed", Some("stopped: it was silent for too long".into()))
-                        }
-                        (Some(Stop::Signal), _) => ("failed", Some("stopped from outside".into())),
                         _ => (
                             "failed",
                             Some(last.map_or(detail.clone(), |l| format!("{detail}: {l}"))),
@@ -858,7 +1008,7 @@ impl Report {
             };
             if end.is_some_and(|e| e.still_runs) {
                 let what = format!("{} did not stop and may still run", step.label);
-                needs.push(need("stopped", what, Vec::new(), "pgrep -a pacman"));
+                needs.push(need("stopped", what, Vec::new(), ""));
             }
             steps.push(Step {
                 source,
@@ -869,7 +1019,7 @@ impl Report {
                 ignored: result == "failed" && config.update.ignores(&step.source_id),
             });
         }
-        // A post-command's failure never counts, but its question still does.
+        // Before `ignore_failures`: a failure can be ignored, a stop cannot.
         let result = if !needs.is_empty() {
             "needs_person"
         } else if ran.fatal(|id| config.update.ignores(id)) > 0 {
@@ -961,6 +1111,18 @@ fn left(scan: &ScanResult, since: Option<chrono::DateTime<chrono::FixedOffset>>)
         aur,
         "paclens update aur",
     );
+    let mut flatpaks = Vec::new();
+    for u in &scan.updates {
+        if u.source_id == SourceId::flatpak() && !flatpaks.contains(&u.package_name) {
+            flatpaks.push(u.package_name.clone());
+        }
+    }
+    add(
+        "flatpak",
+        "Flatpak updates are left to you",
+        flatpaks,
+        "paclens update flatpak",
+    );
     let files = crate::analyzer::pacfiles::review_order(&scan.pacfiles);
     let files = files.into_iter().map(|f| f.path.clone()).collect();
     add(
@@ -995,15 +1157,27 @@ fn left(scan: &ScanResult, since: Option<chrono::DateTime<chrono::FixedOffset>>)
     out
 }
 
+/// The sources with a step that was started.
+fn sources_run(plan: &ActionPlan, ran: &ExecutionReport) -> Vec<SourceId> {
+    let steps = plan.steps.iter().zip(&ran.steps);
+    let ran = steps.filter(|(_, end)| end.status.ran());
+    let mut ids: Vec<_> = ran.map(|(step, _)| step.source_id.clone()).collect();
+    // A package can move between the two while pacman runs.
+    if ids.contains(&SourceId::pacman()) {
+        ids.push(SourceId::aur());
+    }
+    ids
+}
+
 /// Versions that differ between two scans. A source that could not be read in
-/// one of them says nothing.
-fn diff(before: &ScanResult, after: &ScanResult) -> Vec<Change> {
+/// one of them says nothing, nor does one this run left alone.
+fn diff(before: &ScanResult, after: &ScanResult, ran: &[SourceId]) -> Vec<Change> {
     let read = |scan: &ScanResult, id: &SourceId| {
         let mut sources = scan.sources.iter();
         sources.any(|s| &s.id == id && s.available && s.scan_error.is_none())
     };
     let versions = |scan: &ScanResult| -> BTreeMap<_, _> {
-        let both = |id: &SourceId| read(before, id) && read(after, id);
+        let both = |id: &SourceId| ran.contains(id) && read(before, id) && read(after, id);
         let packages = scan.packages.iter().filter(|p| both(&p.source_id));
         let entry = |p: &crate::model::Package| {
             // A package can move between the two; it is one package.
@@ -1052,6 +1226,56 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plain_sudo_in_a_hook_can_be_checked() {
+        let command = |text: &str| AsksRoot::Command(text.split(' ').map(String::from).collect());
+        assert_eq!(asks_root("echo pseudo; sync"), AsksRoot::No);
+        assert_eq!(asks_root("sudo snapper create"), command("snapper create"));
+        assert_eq!(asks_root("/usr/bin/sudo -n x a=b"), command("x a=b"));
+        for line in [
+            "sudo -u me x",
+            "sudo A=b x",
+            "sudo x && y",
+            "cd /; sudo x",
+            "sudo x $HOME",
+            "sudo",
+            "doas x",
+            "echo $(pkexec x)",
+        ] {
+            assert_eq!(asks_root(line), AsksRoot::Unclear, "{line}");
+        }
+    }
+
+    #[test]
+    fn pacmans_terminal_stays_open_until_it_ends() {
+        let mut alone = Alone::new(&Config::default(), true);
+        alone.log = "/nowhere/pacman.log".into();
+        alone.grace = Duration::from_millis(100);
+        // It ignores ^C, and would die of a hang-up.
+        let script = "trap '' INT; sleep 2; echo ended";
+        let argv = ["/bin/sh", "-c", script, "pacman"].map(String::from);
+        let run = on_terminal(pty::spawn(&argv, 50, 200).unwrap()).unwrap();
+        let silence = Duration::from_millis(300);
+        let end = alone.watch(run, &argv, silence, false).unwrap();
+        assert_eq!((&end.stop, end.code), (&Some(Stop::Silent), Some(0)));
+        assert!(end.last.iter().any(|l| l.ends_with("ended")) && !end.still_runs);
+    }
+
+    #[test]
+    fn only_a_source_whose_step_ran_counts() {
+        let scan = |version: &str| {
+            let mut scan = crate::cli::overlaps::tests::scan();
+            for p in &mut scan.packages {
+                p.version = version.into();
+            }
+            scan
+        };
+        let (old, new) = (scan("1"), scan("2"));
+        assert!(diff(&old, &new, &[]).is_empty());
+        let some = diff(&old, &new, &[SourceId::pacman()]);
+        assert!(!some.is_empty() && some.iter().all(|c| c.source == "pacman"));
+    }
+
+    #[test]
     fn the_rule_names_the_exact_commands() {
         let update = ["pacman", "-Syu"].map(String::from);
         let odd = ["x", "a=b,c"].map(String::from);
@@ -1065,11 +1289,9 @@ mod tests {
     #[test]
     fn a_refused_password_is_told_from_other_failures() {
         let end = |code, line: &str| End {
-            argv: Vec::new(),
             code: Some(code),
-            stop: None,
             last: vec![line.into(), "bye".into()],
-            still_runs: false,
+            ..End::default()
         };
         assert!(end(1, "sudo: a password is required").password());
         assert!(!end(0, "sudo: a password is required").password());

@@ -59,8 +59,8 @@ pub struct Dashboard {
 
 impl Dashboard {
     pub fn new(plan: &ActionPlan, scan: &ScanResult, cols: u16, tool: Option<&str>) -> Self {
-        use crate::cli::history::{PACMAN_LOG, TAIL_BYTES, read_tail};
-        let medians = read_tail(PACMAN_LOG.as_ref(), TAIL_BYTES)
+        use crate::cli::history::{TAIL_BYTES, pacman_log_path, read_tail};
+        let medians = read_tail(pacman_log_path(), TAIL_BYTES)
             .map(|log| crate::update_view::medians::hook_medians(&log))
             .unwrap_or_default();
         let installed = scan
@@ -93,7 +93,7 @@ impl Dashboard {
             retry: false,
             run: Run::new("pacman", medians, installed),
             pacman: None,
-            log: LogTail::open(PACMAN_LOG.as_ref()),
+            log: LogTail::open(pacman_log_path()),
             screen: Settler::new(cols.max(20)),
             // Wider than any line: `\r` returns to the start of a line, and a
             // wrapped one would only ever show its first figure.

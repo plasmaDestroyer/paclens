@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::analyzer::prompt;
 use crate::analyzer::sessions::{self, Session};
-use crate::cli::history::{PACMAN_LOG, TAIL_BYTES, read_tail};
+use crate::cli::history::{TAIL_BYTES, pacman_log_path, read_tail};
 use crate::executor::UpdateLog;
 use crate::model::ScanResult;
 use crate::update_view::live::TRANSCRIPT;
@@ -57,7 +57,7 @@ pub fn prompt(scan: Option<&ScanResult>) -> Result<Option<String>> {
     Ok(prompt::build(&prompt::Facts {
         output: transcript.and_then(|t| lines_of(&t, &session)),
         session: &session,
-        pacman_log: read_tail(Path::new(PACMAN_LOG), TAIL_BYTES).ok(),
+        pacman_log: read_tail(pacman_log_path(), TAIL_BYTES).ok(),
         scan,
         kernel: std::fs::read_to_string("/proc/sys/kernel/osrelease")
             .map_or("unknown".into(), |k| k.trim().to_string()),

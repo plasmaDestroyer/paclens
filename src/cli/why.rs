@@ -29,7 +29,7 @@ pub fn run(
     let mut report = analyzer::why(&scan, &graph, package, config.why.max_depth);
 
     let log = crate::cli::history::read_tail(
-        Path::new(crate::cli::history::PACMAN_LOG),
+        crate::cli::history::pacman_log_path(),
         crate::cli::history::TAIL_BYTES,
     )
     .map(|text| analyzer::history::parse(&text))

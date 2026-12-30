@@ -104,7 +104,7 @@ pub fn run(
     let mut scan = scanner::load_or_scan(&runner, config, refresh, config_path)?;
     filter.narrow(&mut scan)?;
     let since = crate::cli::history::read_tail(
-        Path::new(crate::cli::history::PACMAN_LOG),
+        crate::cli::history::pacman_log_path(),
         crate::cli::history::TAIL_BYTES,
     )
     .ok()

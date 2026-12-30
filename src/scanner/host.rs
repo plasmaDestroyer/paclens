@@ -187,13 +187,13 @@ pub fn boot_time() -> Option<DateTime<chrono::FixedOffset>> {
 
 /// The end of pacman's log, or nothing when it cannot be read.
 pub fn pacman_log() -> String {
-    use crate::cli::history::{PACMAN_LOG, TAIL_BYTES, read_tail};
-    read_tail(Path::new(PACMAN_LOG), TAIL_BYTES).unwrap_or_default()
+    use crate::cli::history::{TAIL_BYTES, pacman_log_path, read_tail};
+    read_tail(pacman_log_path(), TAIL_BYTES).unwrap_or_default()
 }
 
 /// Where pacman's log ends now, for [`pacman_log_after`].
 pub fn pacman_log_mark() -> String {
-    log_mark(Path::new(crate::cli::history::PACMAN_LOG))
+    log_mark(crate::cli::history::pacman_log_path())
 }
 
 pub(super) fn log_mark(path: &Path) -> String {
@@ -204,7 +204,7 @@ pub(super) fn log_mark(path: &Path) -> String {
 /// What pacman logged since `mark`. `None` when the log was replaced or cut
 /// since: nothing says then what is new.
 pub fn pacman_log_after(mark: &str) -> Option<String> {
-    log_after(Path::new(crate::cli::history::PACMAN_LOG), mark)
+    log_after(crate::cli::history::pacman_log_path(), mark)
 }
 
 pub(super) fn log_after(path: &Path, mark: &str) -> Option<String> {

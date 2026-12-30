@@ -216,7 +216,7 @@ fn install_reason(scan: &ScanResult, name: &str) -> Option<InstallReason> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::config::ColorTheme;
     use crate::model::Confidence;
@@ -229,7 +229,7 @@ mod tests {
         Styles::resolve(false, ColorTheme::Dark, false)
     }
 
-    fn scan() -> ScanResult {
+    pub fn scan() -> ScanResult {
         ScanResult {
             schema_version: SCHEMA_VERSION,
             scanned_at: Utc::now(),

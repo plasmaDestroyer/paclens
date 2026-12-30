@@ -52,6 +52,11 @@ pub trait StepRunner {
         true
     }
 
+    /// Why no further step may start.
+    fn stopped(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Where that header goes.
     fn announce(&self, header: &str) {
         println!("{header}");
@@ -128,6 +133,15 @@ pub enum StepStatus {
 }
 
 impl StepStatus {
+    /// Was its command really started?
+    pub fn ran(&self) -> bool {
+        match self {
+            Self::Succeeded => true,
+            Self::Failed { detail } => !detail.starts_with(NOT_LAUNCHED),
+            Self::Skipped { .. } => false,
+        }
+    }
+
     /// Only privileged steps receive this skip reason; held-back and
     /// cancelled steps do not fail the run by themselves.
     pub fn missing_privilege_tool(&self) -> bool {
@@ -135,6 +149,7 @@ impl StepStatus {
     }
 }
 
+const NOT_LAUNCHED: &str = "failed to launch";
 pub const NO_PRIVILEGE_TOOL: &str = "no privilege tool found (sudo/doas/pkexec)";
 
 /// One step's outcome, in plan order.
@@ -372,7 +387,7 @@ fn run_step(
             log_lines.push(format!("{}: failed to launch: {err:#}", step.label));
             tracing::error!(source = %step.source_id, %err, "update step failed to launch");
             StepStatus::Failed {
-                detail: format!("failed to launch: {err:#}"),
+                detail: format!("{NOT_LAUNCHED}: {err:#}"),
             }
         }
     };
@@ -425,7 +440,7 @@ fn foreground_steps<'a>(
     let mut done: Vec<(usize, &ActionStep, StepOutcome)> = Vec::new();
     let mut aborted = None;
     for (i, step) in steps {
-        let outcome = if let Some(reason) = aborted {
+        let outcome = if let Some(reason) = aborted.or_else(|| runner.stopped()) {
             skipped_step(step, reason)
         } else if held_back(step, done.iter().map(|(_, s, o)| (*s, &o.status))) {
             skipped_step(step, DB_NOT_FINISHED)
@@ -500,7 +515,8 @@ pub fn end_session(
     log.line(&format!("update session complete: {summary}"));
     let mut record =
         record::Record::of(log.started, log.asked.clone(), plan, report, tool, summary);
-    if plan.steps.iter().any(|s| s.pacman_db) {
+    let mut steps = plan.steps.iter().zip(&report.steps);
+    if steps.any(|(step, end)| step.pacman_db && end.status.ran()) {
         let new = crate::scanner::pacman_log_after(&log.mark).unwrap_or_default();
         record.add(record::alpm_changes(&new));
     }

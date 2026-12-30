@@ -19,7 +19,7 @@ pub fn probe_db_lock() -> crate::analyzer::dblock::DbLock {
 /// tests use. A read that fails for any reason but the process exiting
 /// counts as not seeing, never as "nothing there" — a failed look must not
 /// come out as "likely stale".
-pub(super) fn probe_db_lock_at(lock: &Path, proc_root: &Path) -> crate::analyzer::dblock::DbLock {
+pub fn probe_db_lock_at(lock: &Path, proc_root: &Path) -> crate::analyzer::dblock::DbLock {
     use crate::analyzer::dblock::{DbLock, LockProc, verdict};
     // Only "no such file" is free: a failed stat is a look that did not
     // happen, and must not let an update start.

@@ -132,9 +132,16 @@ impl<'a> Preview<'a> {
 }
 
 impl Preview<'_> {
-    /// Nobody is there: sudo is asked inside each step, and never prompts.
-    pub fn alone(&mut self) {
+    /// Nobody is there: sudo is asked inside each step, `way` says how.
+    pub fn alone(&mut self, way: Option<&str>) {
         (self.authenticate, self.keep_unlocked) = (None, None);
+        for step in self.steps.iter_mut().filter(|s| s.root) {
+            step.command.splice(1..1, way.map(String::from));
+        }
+    }
+
+    pub fn commands(&self) -> impl Iterator<Item = &[String]> {
+        self.steps.iter().map(|s| s.command.as_slice())
     }
 }
 

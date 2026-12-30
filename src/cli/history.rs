@@ -21,8 +21,24 @@ use crate::executor::record::Record;
 /// second to parse, while a full log on a years-old install can be 50 MB.
 /// Reading the tail is what keeps a history question cheap; the parser is
 /// built to start mid-file for exactly this reason.
-pub const PACMAN_LOG: &str = "/var/log/pacman.log";
 pub const TAIL_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Where pacman logs: `pacman-conf LogFile`, asked once, else its default.
+pub fn pacman_log_path() -> &'static Path {
+    static PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| pacman_conf("LogFile", "/var/log/pacman.log"))
+}
+
+/// One path from pacman's own configuration.
+pub fn pacman_conf(key: &str, default: &str) -> std::path::PathBuf {
+    use crate::providers::CommandRunner;
+    let out = crate::providers::SystemCommandRunner::new(5).run("pacman-conf", &[key]);
+    out.ok()
+        .filter(|o| o.exit_code == 0)
+        .map(|o| std::path::PathBuf::from(o.stdout.trim()))
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| default.into())
+}
 
 /// Read the last [`TAIL_BYTES`] of a log. The first line is likely cut in
 /// half, which the parser drops rather than guesses at.
@@ -41,10 +57,10 @@ pub fn read_tail(path: &Path, bytes: u64) -> Result<String> {
 }
 
 pub fn run(package: Option<&str>, limit: usize, styles: &Styles) -> Result<()> {
-    let text = read_tail(Path::new(PACMAN_LOG), TAIL_BYTES)?;
+    let text = read_tail(pacman_log_path(), TAIL_BYTES)?;
     let transactions = history::parse(&text);
     // Only a tail that really cut the log can have cut a session's row off.
-    let cut = std::fs::metadata(PACMAN_LOG).is_ok_and(|m| m.len() > TAIL_BYTES);
+    let cut = std::fs::metadata(pacman_log_path()).is_ok_and(|m| m.len() > TAIL_BYTES);
     // A package report reads only ALPM events. Session logs belong to runs.
     let sessions = if package.is_none() {
         let boot = std::fs::read_to_string("/proc/stat")

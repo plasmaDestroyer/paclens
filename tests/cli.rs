@@ -2368,16 +2368,24 @@ esac"#
         &[
             ("pacman", &pacman),
             ("checkupdates", "echo 'a 1-1 -> 2-1'"),
+            // Never this machine's own lock and log.
+            (
+                "pacman-conf",
+                r#"case "$1" in
+DBPath) echo "$HOME/db/" ;;
+LogFile) echo "$HOME/pacman.log" ;;
+esac"#,
+            ),
             (
                 "sudo",
                 r#"echo "$*" >> "$HOME/sudo"
 case "$*" in
-"-n -v") exit 1 ;;
+"-n -v") exit 0 ;; # a remembered login: proves nothing
 "-n -l -l -- "*) [ -e "$HOME/norule" ] && { echo "sudo: a password is required" >&2; exit 1; }
   printf 'Sudoers entry: x\n    Options: !authenticate\n    Commands:\n\t/usr/bin/pacman -Syu\n' ;;
 "-A "*) word=$("$SUDO_ASKPASS" prompt)
   [ "$word" = right ] || { word=$("$SUDO_ASKPASS" again); [ "$word" = right ] || { echo "sudo: no password was provided" >&2; exit 1; }; }
-  shift; [ "$1" = -v ] && exit 0; exec "$@" ;;
+  shift; [ "$1" = -v -o "$1" = -l ] && exit 0; exec "$@" ;;
 "-n "*) shift; [ -e "$HOME/late" ] && { echo "sudo: a password is required" >&2; exit 1; }; exec "$@" ;;
 *) echo "would prompt" >> "$HOME/ran"; exit 1 ;;
 esac"#,
@@ -2386,7 +2394,9 @@ esac"#,
     )?;
     let config = home.join("config/paclens");
     std::fs::create_dir_all(&config)?;
+    std::fs::create_dir_all(home.join("db"))?;
     std::fs::write(config.join("config.toml"), "[update]\nunattended = true\n")?;
+    std::fs::write(home.join("pacman.log"), "")?;
     Ok(home)
 }
 
@@ -2430,7 +2440,7 @@ fn unattended_answers_the_routine_question_and_reports() -> anyhow::Result<()> {
     )?;
     let preview = run_isolated(&home, &["update", "--unattended", "--dry-run"]);
     let shown = String::from_utf8_lossy(&preview.stdout);
-    assert!(shown.starts_with("$ sudo pacman -Syu\n"), "{shown}");
+    assert!(shown.starts_with("$ sudo -n pacman -Syu\n"), "{shown}");
     assert!(shown.ends_with("restart --auto\n") && !shown.contains("paru"));
     let (json, code) = answer(&run_isolated(
         &home,
@@ -2575,7 +2585,8 @@ fn unattended_stops_a_silent_tool_and_never_hangs() -> anyhow::Result<()> {
         &home,
         &[(
             "pipx",
-            r#"[ "$1" = upgrade-all ] || exit 0
+            r#"[ -z "$SUDO_ASKPASS" ] || echo leaked >> "$HOME/ran"
+[ "$1" = upgrade-all ] || exit 0
 [ -t 1 ] || (: </dev/tty) 2>/dev/null || echo "blind [$SUDO_ASKPASS]" >> "$HOME/ran"
 printf 'Really? [y/N] '; read -r a || exit 1"#,
         )],
@@ -2589,16 +2600,226 @@ printf 'Really? [y/N] '; read -r a || exit 1"#,
         json["steps"][0]["detail"], "stopped: it was silent for too long",
         "{json}"
     );
+    assert_eq!(json["steps"][0]["result"], "stopped");
+    assert_eq!(json["needs_person"][0]["kind"], "stopped", "{json}");
     assert_eq!(
-        json["needs_person"][0]["what"], "pipx asked: Really? [y/N]",
+        json["needs_person"][1]["what"], "pipx asked: Really? [y/N]",
         "{json}"
     );
     assert_eq!(code, Some(3));
     assert!(
-        file(&home, "ran").contains("blind []\n"),
+        file(&home, "ran").contains("blind []\n") && !file(&home, "ran").contains("leaked"),
         "{}",
         file(&home, "ran")
     );
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// pacman writes from "transaction started" until it exits.
+const WRITES: &str = r#"say() { echo "[2026-12-31T10:00:0$1+0000] [ALPM] $2" >> "$HOME/pacman.log"; }
+printf ':: Proceed with installation? [Y/n] '; read -r a; echo
+say 0 "transaction started"; echo started >> "$HOME/ran"; /usr/bin/sleep 2.5
+say 1 "upgraded a (1-1 -> 2-1)"; say 2 "transaction completed"; /usr/bin/sleep 2.5
+echo "hooks done" >> "$HOME/ran""#;
+
+fn config(home: &Path, lines: &str) -> std::io::Result<()> {
+    let text = format!("[update]\nunattended = true\n{lines}\n");
+    std::fs::write(home.join("config/paclens/config.toml"), text)
+}
+
+#[test]
+fn unattended_silence_never_cuts_pacman_off() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-writing", WRITES)?;
+    config(&home, "unattended_silence_secs = 1")?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(file(&home, "ran"), "syu C.UTF-8\nstarted\nhooks done\n");
+    assert_eq!(json["changed"][0]["to"], "2-1", "{json}");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_stopped_from_outside_lets_pacman_end_and_starts_nothing() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-stop", WRITES)?;
+    config(&home, "post_commands = [\"echo post >> $HOME/ran\"]")?;
+    let child = isolated(&home)
+        .args(UNATTENDED)
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
+    let start = std::time::Instant::now();
+    while !file(&home, "ran").contains("started") {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Command::new("kill").arg(child.id().to_string()).status()?;
+    let (json, code) = answer(&child.wait_with_output()?);
+    assert_eq!(file(&home, "ran"), "syu C.UTF-8\nstarted\nhooks done\n");
+    assert_eq!(code, Some(3), "{json}");
+    let steps = json["steps"].as_array().expect("in the output");
+    let results: Vec<_> = steps.iter().map(|s| s["result"].as_str()).collect();
+    assert_eq!(results, ["done", "stopped", "stopped"].map(Some), "{json}");
+    assert_eq!(json["needs_person"][0]["kind"], "stopped");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn a_stopped_step_is_no_ignored_failure() -> anyhow::Result<()> {
+    // A hook never fails the update, and pipx is told to be ignored.
+    let home = unattended_stubs("alone-ignored", ROUTINE)?;
+    let silent = r#"[ "$1" = upgrade-all ] && exec /bin/sleep 300; exit 0"#;
+    stubs(&home, &[("pipx", silent)])?;
+    config(
+        &home,
+        "unattended_silence_secs = 1\nignore_failures = [\"pipx\"]\npost_commands = [\"exec /bin/sleep 300\"]",
+    )?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(code, Some(3), "{json}");
+    let kinds = [0, 1].map(|i| &json["needs_person"][i]["kind"]);
+    assert_eq!(kinds, ["stopped", "stopped"], "{json}");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_ends_a_question_that_follows_its_yes() -> anyhow::Result<()> {
+    let ask = format!("{ROUTINE}; printf ':: Import PGP key X? [Y/n] '; read -r a");
+    let home = unattended_stubs("alone-key", &ask)?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(code, Some(3), "{json}");
+    let what = &json["needs_person"][0]["what"];
+    assert_eq!(what, "pacman asked: :: Import PGP key X? [Y/n]");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_checks_the_root_your_hooks_want() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-hooks", ROUTINE)?;
+    let pre = |hook: &str| config(&home, &format!("pre_commands = [\"{hook}\"]"));
+    pre("cd / && sudo touch x")?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(code, Some(3), "{json}");
+    let why = json["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("pre-hook 1 may want a password"), "{why}");
+    assert_eq!(file(&home, "ran"), "");
+
+    pre("sudo -n touch x")?;
+    let preview = run_isolated(&home, &["update", "--unattended", "--dry-run"]);
+    let shown = String::from_utf8_lossy(&preview.stdout);
+    assert!(!shown.contains("cannot run"), "{shown}");
+    assert!(file(&home, "sudo").contains("-n -l -l -- touch x\n"));
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_counts_only_what_its_own_steps_changed() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-foreign", ROUTINE)?;
+    let line = "[2026-12-31T10:00:00+0000] [ALPM] upgraded b (1-1 -> 2-1)";
+    // Someone else's pacman, and then ours is never started.
+    config(
+        &home,
+        &format!("pre_commands = [\"echo '{line}' >> $HOME/pacman.log; false\"]"),
+    )?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(code, Some(1), "{json}");
+    assert_eq!(json["changed"], serde_json::json!([]), "{json}");
+    assert_eq!(file(&home, "ran"), "");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_leaves_flatpak_to_you_and_records_an_empty_run() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-flatpak", ROUTINE)?;
+    let rows = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/flatpak/");
+    stubs(
+        &home,
+        &[
+            ("checkupdates", "exit 2"),
+            (
+                "flatpak",
+                &format!(
+                    r#"case "$1 $2" in
+"list --app") /usr/bin/cat {rows}list_apps.txt ;;
+"list --runtime") /usr/bin/cat {rows}list_runtimes.txt ;;
+"remote-ls --updates") /usr/bin/cat {rows}remote_ls_updates.txt ;;
+update*) echo flatpak >> "$HOME/ran" ;;
+esac"#
+                ),
+            ),
+        ],
+    )?;
+    let args = [&UNATTENDED[..], &["--by=clock"]].concat();
+    let out = run_isolated(&home, &args);
+    let (json, code) = answer(&out);
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(json["steps"], serde_json::json!([]), "{json}");
+    let need = &json["needs_person"][0];
+    assert_eq!(
+        (&need["kind"], &need["command"]),
+        (&"flatpak".into(), &"paclens update flatpak".into()),
+        "{json}"
+    );
+    assert_eq!(file(&home, "ran"), "");
+    let logs: String = walk(&home.join("data"))
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    assert!(logs.contains(r#""result":"nothing to update""#), "{logs}");
+
+    let args = [&UNATTENDED[..], &["flatpak"]].concat();
+    assert_eq!(answer(&run_isolated(&home, &args)).1, Some(3));
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_says_who_asked_first_and_how_sudo_is_asked() -> anyhow::Result<()> {
+    let home = unattended_stubs("alone-who", ROUTINE)?;
+    let who = ["update", "--unattended", "--by=clock", "--reason=nightly"];
+    let out = run_isolated(&home, &who);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next().unwrap_or_default();
+    assert!(first.ends_with("says it is clock: nightly"), "{text}");
+
+    std::fs::write(home.join("norule"), "")?;
+    let args = [&UNATTENDED[..], &["--dry-run"]].concat();
+    let json = json_stdout(&run_isolated(&home, &args));
+    assert_eq!(json["sudo"], serde_json::Value::Null, "{json}");
+    assert!(json["blocked"].is_string(), "{json}");
+    let out = isolated(&home)
+        .args(args)
+        .env("SUDO_ASKPASS", "/nowhere")
+        .output()?;
+    let json = json_stdout(&out);
+    assert_eq!(json["sudo"], "-A", "{json}");
+    assert_eq!(json["steps"][0]["command"][1], "-A", "{json}");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn an_update_handed_over_keeps_full_auto() -> anyhow::Result<()> {
+    let home = sandbox("hand-over-auto");
+    install_stubs(&home, "")?;
+    let args = ["update", "--dry-run", "--auto", "--format", "json"];
+    let json = json_stdout(&run_isolated(&home, &args));
+    assert_eq!(json["hand_over"], "paclens update --auto");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn a_search_without_results_is_an_answer_in_json() -> anyhow::Result<()> {
+    let home = sandbox("search-empty");
+    install_stubs(&home, "")?;
+    let args = ["search", "nothing", "--only", "pacman", "--format", "json"];
+    let (json, code) = answer(&run_isolated(&home, &args));
+    assert_eq!((code, &json["total"]), (Some(0), &0.into()), "{json}");
     std::fs::remove_dir_all(home)?;
     Ok(())
 }

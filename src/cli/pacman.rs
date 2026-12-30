@@ -4,9 +4,8 @@
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
-use std::path::PathBuf;
 
-use crate::cli::history::PACMAN_LOG;
+use crate::cli::history::pacman_log_path;
 use crate::cli::output::Kind;
 use crate::cli::style::Styles;
 use crate::config::Config;
@@ -81,7 +80,7 @@ pub(crate) fn view_options(config: &Config, styles: &Styles, primed: bool) -> Vi
         live: std::io::stdout().is_terminal(),
         keys: true,
         installed: installed(config),
-        log: PathBuf::from(PACMAN_LOG),
+        log: pacman_log_path().into(),
         log_from: crate::scanner::pacman_log_mark(),
         transcript_dir: cache_dir().ok(),
         primed,

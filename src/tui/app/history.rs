@@ -6,7 +6,7 @@ use super::*;
 #[cfg(not(test))]
 pub(super) fn load_history() -> Vec<crate::analyzer::history::Transaction> {
     crate::cli::history::read_tail(
-        std::path::Path::new(crate::cli::history::PACMAN_LOG),
+        crate::cli::history::pacman_log_path(),
         crate::cli::history::TAIL_BYTES,
     )
     .map(|text| analyzer::history::parse(&text))

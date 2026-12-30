@@ -224,7 +224,7 @@ fn run_session(
         .find(|(_, argv, _)| is_pacman_transaction(argv))
         .and_then(|(_, argv, _)| {
             let dir = log_dir.or_else(|| crate::scanner::cache::cache_dir().ok())?;
-            let log = crate::cli::history::PACMAN_LOG.into();
+            let log = crate::cli::history::pacman_log_path().into();
             Some(Recorder::new(dir, log, display_command(argv), size.1))
         });
     let mut last = (String::new(), Vec::new());
