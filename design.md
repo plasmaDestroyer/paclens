@@ -3198,6 +3198,36 @@ YYYY-MM-DD | no --noconfirm for pacman
 2026-12-28 | go is a step only where go installed something
            | Its step is a shell loop over the bin directory, which put a
            | wall of text in every plan. A missing directory is success.
+
+2026-12-30 | Exit codes and errors an agent can read
+           | 0 done, 1 failed, 2 wrong usage, 3 needs a person, 4 refused by a
+           | rule, 5 not found or ambiguous. Older meanings stay: `status
+           | --check` 0/1/2 for status bars, 130 for ^C under full auto. With
+           | `--format json` an error is one object on stdout, the text still on
+           | stderr. Replaces "exit 1 with empty stdout" of 2026-11-24.
+
+2026-12-30 | An agent prepares, a person runs
+           | `--by` and `--reason` say who asks. They are shown before the tool's
+           | questions, as a claim. Previews carry `hand_over`, the one command.
+           | It looks everything up again when it runs: a preview is no promise.
+           | Each run adds one `run:` line to the update log, which now is private
+           | (0600) and at most 5 MiB, oldest days first. `history` shows the runs
+           | for someone else. Nothing reads from it what is installed.
+
+2026-12-30 | `update --unattended`: nobody is there
+           | Off until `unattended = true`, the explicit yes of §4. It answers
+           | what full auto answers. Any other question, a password or a long
+           | silence ends that step, and exit 3 says a person is needed.
+           | It scans first, against 2026-09-17: nobody reads the tools' own
+           | lists, and the report needs the versions before.
+           | The way to root is the user's and is tried before the first step,
+           | hooks included. sudo only, `-n` or its own SUDO_ASKPASS, which gets
+           | one try per command. No password passes through paclens. The
+           | process is short-lived and in the foreground of its clock, so §11's
+           | "no background privileged process" holds.
+           | pacman is never killed: ^C, and if that does not end it, the report
+           | says it may still run. A stop from outside waits while it writes.
+           | The AUR is left out, as the timer does.
 ```
 
 ---

@@ -211,6 +211,85 @@ paclens transcript --prompt     # the last failed run as a prompt for an AI chat
 
 (Or press `c` on the dashboard for the same report in the TUI.)
 
+Exit codes: 0 done, 1 failed, 2 wrong usage, 3 needs a person, 4 refused by a
+rule, 5 not found or ambiguous. `status --check` keeps its own: 0 up to date,
+1 updates, 2 unknown. ^C under full auto is 130. With `--format json` an error
+is a JSON object on stdout too.
+
+## For AI agents
+
+`paclens skill` prints a skill file; save it where your agent looks, for
+Claude Code `~/.claude/skills/paclens/SKILL.md`. The agent searches and
+previews, and hands you one command. You run it, and see who says they asked
+and why before the tool's own questions:
+
+```sh
+paclens install pacman:extra/ripgrep --by=claude '--reason=to search the code'
+```
+
+The name is a claim, not proof. `--dry-run --format json` on `install` and
+`update` gives the agent the commands and that line.
+
+Every run leaves one line in `~/.local/share/paclens/logs`: who asked, the
+commands, versions where known, the result. Private to you, 5 MiB at most.
+`paclens history` shows the runs someone else asked for.
+
+## Unattended updates
+
+```sh
+paclens update --unattended                 # nobody is here
+paclens update --unattended --dry-run       # what it would run, and whether it could
+paclens update --unattended --format json   # the report for a program
+```
+
+Off until `unattended = true` under `[update]`: nobody then looks at what gets
+installed. It answers pacman's "Proceed with installation?" and nothing else.
+Another question, a password, or an hour of silence ends that step. The report
+says what changed, what failed and what needs you: questions, `.pacnew` files,
+a reboot, services, news. Exit 3 means a question or a password was in the way.
+The AUR is left out, as with the timer. It never removes, X, or reboots. `restart_services = "never"` also stops
+it from restarting the few small helpers.
+
+pacman needs root. How is your choice; paclens never sees a password and never
+writes to `/etc`. With no way in, it exits 3 before anything has run.
+
+| Way | What it gives away |
+|---|---|
+| A sudoers rule for one command (below) | Any program running as you can start a full upgrade and answer its questions |
+| `SUDO_ASKPASS=/path/to/program` | Whatever can run that program has your password, so all of root. paclens lets it try once per command: a wrong password three times can lock the account |
+| `NOPASSWD: ALL` | Any program running as you is root, build scripts from cargo and npm included |
+| A group with a rule of its own | The same as its rule, for everyone in it |
+
+```
+# sudo visudo -f /etc/sudoers.d/paclens
+YOU ALL=(root) NOPASSWD: /usr/bin/pacman -Syu
+```
+
+The rule covers just that command. It does not cover AUR helpers (they call
+pacman with other arguments), `pacman -S NAME`, `sudo` in your own
+`pre_commands`, or restarting system services. `/usr/bin/pacman` without the
+arguments would be all of root: `pacman -U` runs any package's scripts.
+
+On a clock, as a systemd user timer:
+
+```ini
+# ~/.config/systemd/user/paclens-update.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/paclens update --unattended
+TimeoutStartSec=infinity
+
+# ~/.config/systemd/user/paclens-update.timer
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+Do not put a time limit around it: a kill in the middle of pacman can leave
+the system half updated. A normal stop waits until pacman is through.
+
 `--refresh` forces a re-scan, `--no-color` gives plain ASCII output,
 `--config <path>` uses an alternate config, `--debug` logs more. `search --limit`
 and every other flag: `paclens <command> --help`.
