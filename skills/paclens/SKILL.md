@@ -25,7 +25,7 @@ is a question, not a package to delete: read its `may_be_needed`.
 
 Only if the person set it up: `paclens update --unattended --format json`.
 Do not put a time limit on it; it ends by itself. Afterwards tell them what
-`changed`, and everything in `needs_person`. AUR and Flatpak updates are
+`changed` while it ran, and everything in `needs_person`. AUR and Flatpak updates are
 always left to them.
 
 ## Exit codes

@@ -80,7 +80,8 @@ pub struct Record {
     #[serde(flatten)]
     pub asked: Asked,
     pub steps: Vec<Step>,
-    /// Versions where they are known: pacman and the AUR helper log theirs.
+    /// What changed while it ran, where versions are known: pacman and the AUR
+    /// helper log theirs.
     pub changed: Vec<Change>,
     /// Changes left out of the list.
     pub more: usize,

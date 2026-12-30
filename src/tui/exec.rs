@@ -376,7 +376,7 @@ fn run_session(
         steps,
         log_path: log.path().to_path_buf(),
     };
-    executor::end_session(&plan, &report, &mut log, tool);
+    executor::end_session(&plan, &report, &mut log, tool, false);
     if let Some(line) = executor::ignored_line(&report, |id| update.ignores(id)) {
         log.line(&line);
     }

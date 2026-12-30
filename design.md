@@ -3233,11 +3233,15 @@ YYYY-MM-DD | no --noconfirm for pacman
            | not end it, and a stop from outside waits for it and starts nothing
            | more. "transaction completed" is not the end: hooks follow. Its
            | terminal stays open while it lives. One question still ends with ^C
-           | after the yes: one pacman itself asks before it writes, like a key.
+           | after the yes: `:: … [Y/n]` from pacman itself, before it writes.
            | Flatpak is left out: its update removes end-of-life runtimes, and
            | --noninteractive says yes. Nothing is removed that was not asked for.
            | Each root command needs a rule sudo itself names, or SUDO_ASKPASS;
            | a remembered login proves nothing. A hook's sudo needs a rule too.
+           | paclens prints a sudoers line for its own steps only.
+           | pacman.log's changes count if our pacman ended well or was seen to
+           | start writing. They are what changed while it ran, not proof of who.
+           | Log writes and the cut share one file lock.
            | A stopped step is exit 3 before `ignore_failures` is looked at.
            | pacman's log is where `pacman-conf LogFile` says.
            | A JSON search that finds nothing is exit 0, as before.

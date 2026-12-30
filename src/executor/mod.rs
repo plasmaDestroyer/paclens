@@ -57,6 +57,11 @@ pub trait StepRunner {
         None
     }
 
+    /// Did it see pacman, on its yes, start to write?
+    fn saw_transaction(&self) -> bool {
+        false
+    }
+
     /// Where that header goes.
     fn announce(&self, header: &str) {
         println!("{header}");
@@ -478,6 +483,7 @@ fn close_session(
     outcomes: Vec<StepOutcome>,
     log: &mut UpdateLog,
     tool: Option<&str>,
+    wrote: bool,
 ) -> ExecutionReport {
     let steps = plan
         .steps
@@ -500,23 +506,26 @@ fn close_session(
         steps,
         log_path: log.path().to_path_buf(),
     };
-    end_session(plan, &report, log, tool);
+    end_session(plan, &report, log, tool, wrote);
     report
 }
 
-/// The last lines of a run, shared with the dashboard's.
+/// The last lines of a run, shared with the dashboard's. `wrote`:
+/// [`StepRunner::saw_transaction`].
 pub fn end_session(
     plan: &ActionPlan,
     report: &ExecutionReport,
     log: &mut UpdateLog,
     tool: Option<&str>,
+    wrote: bool,
 ) {
     let summary = session_summary(report);
     log.line(&format!("update session complete: {summary}"));
     let mut record =
         record::Record::of(log.started, log.asked.clone(), plan, report, tool, summary);
     let mut steps = plan.steps.iter().zip(&report.steps);
-    if steps.any(|(step, end)| step.pacman_db && end.status.ran()) {
+    // One that failed on the lock would claim what another pacman did.
+    if wrote || steps.any(|(step, end)| step.pacman_db && end.status == StepStatus::Succeeded) {
         let new = crate::scanner::pacman_log_after(&log.mark).unwrap_or_default();
         record.add(record::alpm_changes(&new));
     }
@@ -539,7 +548,7 @@ pub fn execute(
         .into_iter()
         .map(|(_, o)| o)
         .collect();
-    close_session(plan, outcomes, log, tool)
+    close_session(plan, outcomes, log, tool, runner.saw_transaction())
 }
 
 /// Execute a plan with every step that declared `interactive: false` running
@@ -585,7 +594,7 @@ pub fn execute_concurrent(
                 .iter()
                 .map(|s| skipped_step(s, "pre-hook failed")),
         );
-        return close_session(plan, outcomes, log, tool);
+        return close_session(plan, outcomes, log, tool, runner.saw_transaction());
     }
     let in_background: Vec<bool> = plan
         .steps
@@ -661,7 +670,7 @@ pub fn execute_concurrent(
             .into_iter()
             .map(|(_, o)| o),
     );
-    close_session(plan, outcomes, log, tool)
+    close_session(plan, outcomes, log, tool, runner.saw_transaction())
 }
 
 /// The log line that marks the failures the user chose to ignore (#23), or

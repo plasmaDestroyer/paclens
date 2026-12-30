@@ -2513,7 +2513,10 @@ fn unattended_without_a_way_to_root_changes_nothing() -> anyhow::Result<()> {
     let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
     assert_eq!(code, Some(3), "{json}");
     let why = json["error"]["message"].as_str().unwrap_or_default();
-    assert!(why.contains("NOPASSWD: /usr/bin/pacman -Syu"), "{why}");
+    // No line to paste where there is no pacman: CI is not Arch.
+    let here = Path::new("/usr/bin/pacman").exists();
+    let rule = why.contains("NOPASSWD: /usr/bin/pacman -Syu");
+    assert_eq!(rule, here, "{why}");
     assert_eq!(file(&home, "ran"), "", "not even the hook");
 
     // Let in at first, refused at the step: still nothing to answer.
@@ -2706,6 +2709,15 @@ fn unattended_checks_the_root_your_hooks_want() -> anyhow::Result<()> {
     assert!(why.contains("pre-hook 1 may want a password"), "{why}");
     assert_eq!(file(&home, "ran"), "");
 
+    // A plain one without a rule: yours to write, no line to paste.
+    std::fs::write(home.join("norule"), "")?;
+    pre("sudo touch x")?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(code, Some(3), "{json}");
+    let why = json["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("a rule of its own") && !why.contains("NOPASSWD"));
+    std::fs::remove_file(home.join("norule"))?;
+
     pre("sudo -n touch x")?;
     let preview = run_isolated(&home, &["update", "--unattended", "--dry-run"]);
     let shown = String::from_utf8_lossy(&preview.stdout);
@@ -2821,5 +2833,42 @@ fn a_search_without_results_is_an_answer_in_json() -> anyhow::Result<()> {
     let (json, code) = answer(&run_isolated(&home, &args));
     assert_eq!((code, &json["total"]), (Some(0), &0.into()), "{json}");
     std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+/// After the yes, with a log that says nothing: `line` goes quiet for longer
+/// than an unanswered question may.
+fn quiet_after_the_yes(tag: &str, line: &str) -> anyhow::Result<()> {
+    let ask =
+        format!("{ROUTINE}; printf '{line}'; read -r -t 12 a; echo; echo ended >> \"$HOME/ran\"");
+    let home = unattended_stubs(tag, &ask)?;
+    let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(file(&home, "ran"), "syu C.UTF-8\nended\n");
+    std::fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[test]
+fn unattended_waits_for_a_quiet_progress_line() -> anyhow::Result<()> {
+    quiet_after_the_yes("alone-progress", "(3/9) installing foo:")
+}
+
+#[test]
+fn unattended_waits_for_a_scriptlets_question() -> anyhow::Result<()> {
+    quiet_after_the_yes("alone-scriptlet", "Continue?")
+}
+
+#[test]
+fn unattended_claims_changes_only_from_its_own_transaction() -> anyhow::Result<()> {
+    let log = r#"for l in "transaction started" "upgraded b (1-1 -> 2-1)"; do echo "[2026-12-31T10:00:00+0000] [ALPM] $l" >> "$HOME/pacman.log"; done; /usr/bin/sleep 0.5; echo; exit 1"#;
+    // Another pacman holds the lock and writes; then ours writes and fails.
+    for (asks, changes) in [(log.to_string(), 0), (format!("{ROUTINE}; {log}"), 1)] {
+        let home = unattended_stubs(&format!("alone-claims-{changes}"), &asks)?;
+        let (json, code) = answer(&run_isolated(&home, &UNATTENDED));
+        assert_eq!(code, Some(1), "{json}");
+        assert_eq!(json["changed"].as_array().map(Vec::len), Some(changes));
+        std::fs::remove_dir_all(home)?;
+    }
     Ok(())
 }

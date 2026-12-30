@@ -232,7 +232,7 @@ The name is a claim, not proof. `--dry-run --format json` on `install` and
 `update` gives the agent the commands and that line.
 
 Every run leaves one line in `~/.local/share/paclens/logs`: who asked, the
-commands, versions where known, the result. Private to you, 5 MiB at most.
+commands, what changed while it ran, the result. Private to you, 5 MiB at most.
 `paclens history` shows the runs someone else asked for.
 
 ## Unattended updates
@@ -247,7 +247,7 @@ Off until `unattended = true` under `[update]`: nobody then looks at what gets
 installed. It answers pacman's "Proceed with installation?" and nothing else.
 Another question, a password, or an hour of silence ends that step. Once
 pacman has its yes, silence never ends it: paclens waits until it is through. The report
-says what changed, what failed and what needs you: questions, `.pacnew` files,
+says what changed while it ran, what failed and what needs you: questions, `.pacnew` files,
 a reboot, services, news. Exit 3 means a question, a password or a stop was in the way.
 The AUR is left out, as with the timer, and so is Flatpak: its update also
 removes runtimes that are out of support. The report lists what waits there. It
@@ -273,7 +273,7 @@ paclens asks sudo about each command first (`sudo -n -ll -- COMMAND`) and runs
 nothing unless a NOPASSWD rule covers it, or `SUDO_ASKPASS` gets it in. With
 `Defaults listpw=always` sudo will not say, so the answer is no. Your own
 `pre_commands` and `post_commands` get no `SUDO_ASKPASS`: a plain
-`sudo COMMAND` there needs a rule, anything more involved is refused. A `sudo`
+`sudo COMMAND` there needs a rule of its own, anything more involved is refused. A `sudo`
 inside a script they start is not seen.
 
 With no way in, the error shows the rule for the steps that were due. It covers

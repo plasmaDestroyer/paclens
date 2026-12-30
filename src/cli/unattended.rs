@@ -3,13 +3,13 @@
 //! password or a silence that lasts ends that step, and the exit code says a
 //! person is needed.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -282,7 +282,7 @@ fn update(
                 let mut seen = record.changed.iter();
                 seen.any(|k| k.name == c.name && k.to == c.to)
             };
-            let new = diff(&scan, after, &sources_run(&plan, &ran));
+            let new = diff(&scan, after, &sources_run(&plan, &ran, alone.wrote.get()));
             let new = new.into_iter().filter(|c| !known(c));
             record.add(new.collect());
         }
@@ -361,6 +361,8 @@ struct Alone {
     /// Progress goes to stderr: stdout is for the one JSON object.
     json: bool,
     log_from: String,
+    /// Our pacman was seen to start a transaction.
+    wrote: Cell<bool>,
     /// One for each step that was started, in order.
     ends: RefCell<Vec<End>>,
     answered: RefCell<Vec<&'static str>>,
@@ -384,6 +386,7 @@ impl Alone {
             log: super::history::pacman_log_path().into(),
             json,
             log_from: scanner::pacman_log_mark(),
+            wrote: Cell::new(false),
             ends: RefCell::default(),
             answered: RefCell::default(),
         }
@@ -418,9 +421,9 @@ impl Alone {
             let why = match asks_root(text) {
                 AsksRoot::No => continue,
                 AsksRoot::Command(command) if self.let_in(&command) => continue,
-                AsksRoot::Command(command) => rule(&[&command]),
+                AsksRoot::Command(_) => "it needs a rule of its own, and that is yours to write",
                 AsksRoot::Unclear => {
-                    "paclens can only check a plain `sudo COMMAND`, with nothing around it".into()
+                    "paclens can only check a plain `sudo COMMAND`, with nothing around it"
                 }
             };
             return Err(Kind::NeedsPerson.stop(format!(
@@ -454,7 +457,8 @@ impl Alone {
         let Some(program) = askpass else {
             return Err(Kind::NeedsPerson.stop(format!(
                 "sudo wants a password and nobody is here: nothing ran.\n{}",
-                rule(&commands)
+                rule(&commands, Path::exists)
+                    .unwrap_or_else(|| "README, \"Unattended updates\", has the ways in.".into())
             )));
         };
         let once = AskOnce::new(&program)?;
@@ -570,7 +574,11 @@ impl Alone {
                 });
             }
             for line in log.read() {
-                writing |= pacman && matches!(classify_log(&line), Some((_, LogEvent::TxStarted)));
+                if pacman && matches!(classify_log(&line), Some((_, LogEvent::TxStarted))) {
+                    writing = true;
+                    // Without our yes it is someone else's.
+                    self.wrote.set(self.wrote.get() || agreed);
+                }
                 if let Some(t) = &mut transcript {
                     t.log_line(&line);
                 }
@@ -596,9 +604,10 @@ impl Alone {
                 Some(Stop::Silent)
             } else if asks
                 && heard.elapsed() >= full_auto::NOBODY_CAME
-                // A yes was given, but it asks again before it writes (a key,
-                // a bad download). Only if pacman itself is what waits.
-                && (!agreed || pty::waits_alone(run.pid, "pacman"))
+                // A yes was given, but it asks again before it writes, like for
+                // a key. Only if it is surely pacman that waits.
+                && (!agreed
+                    || pacmans_own(&partial) && pty::waits_alone(run.pid, "pacman"))
             {
                 let rows = settler.tail(8);
                 let text = match partial.contains("[Y/n]") || partial.contains("[y/N]") {
@@ -785,6 +794,10 @@ impl StepRunner for Alone {
         STOP.load(Ordering::Relaxed).then_some(NOT_STARTED)
     }
 
+    fn saw_transaction(&self) -> bool {
+        self.wrote.get()
+    }
+
     fn announce(&self, header: &str) {
         self.say(header);
     }
@@ -874,8 +887,16 @@ fn asks_nothing(lines: &[String]) -> bool {
     options.any(|l| l.split(',').any(|o| o.trim() == "!authenticate"))
 }
 
-/// A sudoers line for exactly these commands. Shown, never written.
-fn rule(commands: &[&[String]]) -> String {
+/// `:: … [Y/n]` and nothing after it: how pacman words a question. A scriptlet
+/// or a progress line may end in `?` or `:` too.
+fn pacmans_own(partial: &str) -> bool {
+    let line = partial.trim_end_matches(' ');
+    line.starts_with(":: ") && (line.ends_with("[Y/n]") || line.ends_with("[y/N]"))
+}
+
+/// A sudoers line for exactly these commands of paclens. Shown, never written.
+/// `None` where a program is not where the line would say.
+fn rule(commands: &[&[String]], exists: impl Fn(&Path) -> bool) -> Option<String> {
     let user = std::env::var("USER").unwrap_or_default();
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
     let user = match !user.is_empty() && user.chars().all(plain) {
@@ -888,15 +909,21 @@ fn rule(commands: &[&[String]]) -> String {
             .flat_map(|c| special(c).then_some('\\').into_iter().chain([c]))
             .collect::<String>()
     };
-    let commands: Vec<String> = commands
-        .iter()
-        .map(|c| c.iter().map(escape).collect::<Vec<_>>().join(" "))
-        .map(|c| format!("/usr/bin/{c}"))
-        .collect();
-    format!(
+    let line = |command: &&[String]| {
+        let (program, args) = command.split_first()?;
+        // An absolute path stays as it is.
+        let program = Path::new("/usr/bin").join(program);
+        let mut words = vec![escape(&program.to_str()?.to_string())];
+        words.extend(args.iter().map(escape));
+        // Without it the rule would allow any arguments.
+        words.extend(args.is_empty().then(|| "\"\"".into()));
+        exists(&program).then(|| words.join(" "))
+    };
+    let commands: Vec<String> = commands.iter().map(line).collect::<Option<_>>()?;
+    Some(format!(
         "One way in, a rule you add yourself with `sudo visudo -f /etc/sudoers.d/paclens`:\n{user} ALL=(root) NOPASSWD: {}\nREADME, \"Unattended updates\", has the others and what each gives away.",
         commands.join(", ")
-    )
+    ))
 }
 
 // --- the report ------------------------------------------------------------
@@ -1061,6 +1088,9 @@ impl Report {
                 detail.unwrap_or_default()
             ));
         }
+        if !self.changed.is_empty() {
+            out.push_str("  changed while it ran\n");
+        }
         for c in &self.changed {
             let none = || "-".to_string();
             out.push_str(&format!(
@@ -1157,10 +1187,14 @@ fn left(scan: &ScanResult, since: Option<chrono::DateTime<chrono::FixedOffset>>)
     out
 }
 
-/// The sources with a step that was started.
-fn sources_run(plan: &ActionPlan, ran: &ExecutionReport) -> Vec<SourceId> {
+/// The sources whose step can have changed something. pacman's must have ended
+/// well or been seen to write: one that failed on the lock did nothing.
+fn sources_run(plan: &ActionPlan, ran: &ExecutionReport, wrote: bool) -> Vec<SourceId> {
     let steps = plan.steps.iter().zip(&ran.steps);
-    let ran = steps.filter(|(_, end)| end.status.ran());
+    let ran = steps.filter(|(step, end)| match step.pacman_db {
+        true => wrote || end.status == StepStatus::Succeeded,
+        false => end.status.ran(),
+    });
     let mut ids: Vec<_> = ran.map(|(step, _)| step.source_id.clone()).collect();
     // A package can move between the two while pacman runs.
     if ids.contains(&SourceId::pacman()) {
@@ -1279,11 +1313,45 @@ mod tests {
     fn the_rule_names_the_exact_commands() {
         let update = ["pacman", "-Syu"].map(String::from);
         let odd = ["x", "a=b,c"].map(String::from);
-        let text = rule(&[&update, &odd]);
+        let rule = |commands: &[&[String]]| super::rule(commands, |p| !p.ends_with("gone"));
+        let text = rule(&[&update, &odd]).unwrap();
         assert!(
             text.contains("NOPASSWD: /usr/bin/pacman -Syu, /usr/bin/x a\\=b\\,c\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_rule_is_never_wider_than_the_command() {
+        let rule = |command: &str| {
+            let command = [command.to_string()];
+            super::rule(&[&command], |p| !p.ends_with("gone"))
+        };
+        assert!(
+            rule("sync")
+                .unwrap()
+                .contains("NOPASSWD: /usr/bin/sync \"\"\n")
+        );
+        let own = rule("/opt/x").unwrap();
+        assert!(own.contains("NOPASSWD: /opt/x \"\"\n"), "{own}");
+        assert_eq!(rule("gone"), None);
+    }
+
+    #[test]
+    fn only_pacmans_wording_is_its_question() {
+        for yes in [":: Import PGP key X? [Y/n] ", ":: Replace a with b? [y/N]"] {
+            assert!(pacmans_own(yes), "{yes}");
+        }
+        for no in [
+            "(3/9) installing foo:",
+            "Continue?",
+            "Continue? [Y/n] ",
+            ":: Continue?",
+            ":: Really? [Y/n] y",
+            "[1/3]",
+        ] {
+            assert!(!pacmans_own(no), "{no}");
+        }
     }
 
     #[test]
