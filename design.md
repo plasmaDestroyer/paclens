@@ -3225,9 +3225,22 @@ YYYY-MM-DD | no --noconfirm for pacman
            | one try per command. No password passes through paclens. The
            | process is short-lived and in the foreground of its clock, so §11's
            | "no background privileged process" holds.
-           | pacman is never killed: ^C, and if that does not end it, the report
-           | says it may still run. A stop from outside waits while it writes.
+           | pacman is never killed: ^C at most, and paclens waits for it.
            | The AUR is left out, as the timer does.
+
+2026-12-31 | Unattended, after review
+           | Once pacman has its yes or logs "transaction started", silence does
+           | not end it, and a stop from outside waits for it and starts nothing
+           | more. "transaction completed" is not the end: hooks follow. Its
+           | terminal stays open while it lives. One question still ends with ^C
+           | after the yes: one pacman itself asks before it writes, like a key.
+           | Flatpak is left out: its update removes end-of-life runtimes, and
+           | --noninteractive says yes. Nothing is removed that was not asked for.
+           | Each root command needs a rule sudo itself names, or SUDO_ASKPASS;
+           | a remembered login proves nothing. A hook's sudo needs a rule too.
+           | A stopped step is exit 3 before `ignore_failures` is looked at.
+           | pacman's log is where `pacman-conf LogFile` says.
+           | A JSON search that finds nothing is exit 0, as before.
 ```
 
 ---

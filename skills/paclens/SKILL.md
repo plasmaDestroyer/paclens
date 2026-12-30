@@ -25,7 +25,8 @@ is a question, not a package to delete: read its `may_be_needed`.
 
 Only if the person set it up: `paclens update --unattended --format json`.
 Do not put a time limit on it; it ends by itself. Afterwards tell them what
-`changed`, and everything in `needs_person`.
+`changed`, and everything in `needs_person`. AUR and Flatpak updates are
+always left to them.
 
 ## Exit codes
 
@@ -34,7 +35,8 @@ Do not put a time limit on it; it ends by itself. Afterwards tell them what
 - 2 wrong usage
 - 3 needs a person: hand it over
 - 4 refused by a rule: do not work around it
-- 5 not found, or ambiguous: `error.ids` has what may be meant
+- 5 not found, or ambiguous: `error.ids` has what may be meant. A JSON search
+  that finds nothing is 0, with empty `results`
 
 `paclens status --check` is different: 0 up to date, 1 updates, 2 unknown.
 

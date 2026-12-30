@@ -212,7 +212,8 @@ paclens transcript --prompt     # the last failed run as a prompt for an AI chat
 (Or press `c` on the dashboard for the same report in the TUI.)
 
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 needs a person, 4 refused by a
-rule, 5 not found or ambiguous. `status --check` keeps its own: 0 up to date,
+rule, 5 not found or ambiguous. `search --format json` that finds nothing is 0,
+with an empty list. `status --check` keeps its own: 0 up to date,
 1 updates, 2 unknown. ^C under full auto is 130. With `--format json` an error
 is a JSON object on stdout too.
 
@@ -244,13 +245,15 @@ paclens update --unattended --format json   # the report for a program
 
 Off until `unattended = true` under `[update]`: nobody then looks at what gets
 installed. It answers pacman's "Proceed with installation?" and nothing else.
-Another question, a password, or an hour of silence ends that step. The report
+Another question, a password, or an hour of silence ends that step. Once
+pacman has its yes, silence never ends it: paclens waits until it is through. The report
 says what changed, what failed and what needs you: questions, `.pacnew` files,
-a reboot, services, news. Exit 3 means a question or a password was in the way.
-The AUR is left out, as with the timer. It never removes, X, or reboots. `restart_services = "never"` also stops
+a reboot, services, news. Exit 3 means a question, a password or a stop was in the way.
+The AUR is left out, as with the timer, and so is Flatpak: its update also
+removes runtimes that are out of support. The report lists what waits there. It never removes, X, or reboots. `restart_services = "never"` also stops
 it from restarting the few small helpers.
 
-pacman and system-wide Flatpaks need root. How is your choice; paclens never sees a password and never
+pacman needs root. How is your choice; paclens never sees a password and never
 writes to `/etc`. With no way in, it exits 3 before anything has run.
 
 | Way | What it gives away |
@@ -263,9 +266,14 @@ writes to `/etc`. With no way in, it exits 3 before anything has run.
 ```
 # sudo visudo -f /etc/sudoers.d/paclens
 YOU ALL=(root) NOPASSWD: /usr/bin/pacman -Syu
-# only with system-wide Flatpaks:
-YOU ALL=(root) NOPASSWD: /usr/bin/flatpak update --system --noninteractive
 ```
+
+paclens asks sudo about each command first (`sudo -n -ll -- COMMAND`) and runs
+nothing unless a NOPASSWD rule covers it, or `SUDO_ASKPASS` gets it in. With
+`Defaults listpw=always` sudo will not say, so the answer is no. Your own
+`pre_commands` and `post_commands` get no `SUDO_ASKPASS`: a plain
+`sudo COMMAND` there needs a rule, anything more involved is refused. A `sudo`
+inside a script they start is not seen.
 
 With no way in, the error shows the rule for the steps that were due. It covers
 just those commands. It does not cover AUR helpers (they call
@@ -281,6 +289,9 @@ On a clock, as a systemd user timer:
 Type=oneshot
 ExecStart=/usr/bin/paclens update --unattended
 TimeoutStartSec=infinity
+# Stopping the unit tells only paclens, which waits for pacman to end.
+KillMode=mixed
+TimeoutStopSec=infinity
 
 # ~/.config/systemd/user/paclens-update.timer
 [Timer]
