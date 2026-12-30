@@ -250,8 +250,9 @@ pacman has its yes, silence never ends it: paclens waits until it is through. Th
 says what changed, what failed and what needs you: questions, `.pacnew` files,
 a reboot, services, news. Exit 3 means a question, a password or a stop was in the way.
 The AUR is left out, as with the timer, and so is Flatpak: its update also
-removes runtimes that are out of support. The report lists what waits there. It never removes, X, or reboots. `restart_services = "never"` also stops
-it from restarting the few small helpers.
+removes runtimes that are out of support. The report lists what waits there. It
+never reboots. `restart_services = "never"` also stops it from restarting the
+few small helpers.
 
 pacman needs root. How is your choice; paclens never sees a password and never
 writes to `/etc`. With no way in, it exits 3 before anything has run.
