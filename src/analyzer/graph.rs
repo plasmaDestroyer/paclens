@@ -1,9 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use petgraph::Direction;
-use petgraph::graph::{DiGraph, NodeIndex};
-use petgraph::visit::EdgeRef;
-
 use crate::model::{
     Confidence, DependencyEdge, EdgeKind, InstallReason, Package, ScanResult, SourceId,
 };
@@ -12,9 +8,17 @@ pub(crate) fn has_dep_graph(scan: &ScanResult, source_id: &SourceId) -> bool {
     scan.capabilities(source_id).dependency_graph
 }
 
+#[derive(Default)]
 pub struct DepGraph {
-    graph: DiGraph<String, DependencyEdge>,
-    index: HashMap<String, NodeIndex>,
+    nodes: Vec<Node>,
+    index: HashMap<String, usize>,
+}
+
+/// One package. Edges point at positions in `DepGraph::nodes`.
+struct Node {
+    name: String,
+    requires: Vec<usize>,
+    required_by: Vec<(usize, DependencyEdge)>,
 }
 
 impl DepGraph {
@@ -44,10 +48,7 @@ impl DepGraph {
             })
             .collect();
 
-        let mut dep_graph = DepGraph {
-            graph: DiGraph::new(),
-            index: HashMap::new(),
-        };
+        let mut dep_graph = DepGraph::default();
         for pkg in &scan.packages {
             let from = dep_graph.get_or_insert(&pkg.name);
             let alpm = has_dep_graph(scan, &pkg.source_id);
@@ -85,18 +86,24 @@ impl DepGraph {
                 };
                 for target in targets {
                     let to = dep_graph.get_or_insert(target);
-                    dep_graph.graph.add_edge(from, to, edge);
+                    dep_graph.nodes[from].requires.push(to);
+                    dep_graph.nodes[to].required_by.push((from, edge));
                 }
             }
         }
         dep_graph
     }
 
-    fn get_or_insert(&mut self, name: &str) -> NodeIndex {
+    fn get_or_insert(&mut self, name: &str) -> usize {
         if let Some(&idx) = self.index.get(name) {
             idx
         } else {
-            let idx = self.graph.add_node(name.to_string());
+            let idx = self.nodes.len();
+            self.nodes.push(Node {
+                name: name.to_string(),
+                requires: Vec::new(),
+                required_by: Vec::new(),
+            });
             self.index.insert(name.to_string(), idx);
             idx
         }
@@ -107,11 +114,13 @@ impl DepGraph {
     }
 
     pub fn requires(&self, name: &str) -> Vec<String> {
-        self.neighbors(name, Direction::Outgoing)
+        self.names(name, |node| node.requires.clone())
     }
 
     pub fn required_by(&self, name: &str) -> Vec<String> {
-        self.neighbors(name, Direction::Incoming)
+        self.names(name, |node| {
+            node.required_by.iter().map(|(parent, _)| *parent).collect()
+        })
     }
 
     /// On duplicate edges the worst confidence wins.
@@ -120,9 +129,9 @@ impl DepGraph {
             return Vec::new();
         };
         let mut best: HashMap<String, Confidence> = HashMap::new();
-        for edge in self.graph.edges_directed(idx, Direction::Incoming) {
-            let parent = self.graph[edge.source()].clone();
-            let conf = edge.weight().confidence;
+        for (parent, edge) in &self.nodes[idx].required_by {
+            let parent = self.nodes[*parent].name.clone();
+            let conf = edge.confidence;
             best.entry(parent)
                 .and_modify(|c| *c = (*c).max(conf))
                 .or_insert(conf);
@@ -132,14 +141,13 @@ impl DepGraph {
         out
     }
 
-    fn neighbors(&self, name: &str, dir: Direction) -> Vec<String> {
+    fn names(&self, name: &str, of: impl Fn(&Node) -> Vec<usize>) -> Vec<String> {
         let Some(&idx) = self.index.get(name) else {
             return Vec::new();
         };
-        let mut out: Vec<String> = self
-            .graph
-            .neighbors_directed(idx, dir)
-            .map(|n| self.graph[n].clone())
+        let mut out: Vec<String> = of(&self.nodes[idx])
+            .into_iter()
+            .map(|n| self.nodes[n].name.clone())
             .collect();
         out.sort();
         out.dedup();
@@ -151,19 +159,22 @@ impl DepGraph {
         let Some(&start) = self.index.get(name) else {
             return Vec::new();
         };
-        let mut seen: HashSet<NodeIndex> = HashSet::new();
+        let mut seen: HashSet<usize> = HashSet::new();
         let mut queue = VecDeque::from([(start, 0)]);
         while let Some((node, depth)) = queue.pop_front() {
             if depth >= max_depth {
                 continue;
             }
-            for parent in self.graph.neighbors_directed(node, Direction::Incoming) {
+            for &(parent, _) in &self.nodes[node].required_by {
                 if parent != start && seen.insert(parent) {
                     queue.push_back((parent, depth + 1));
                 }
             }
         }
-        let mut out: Vec<String> = seen.into_iter().map(|n| self.graph[n].clone()).collect();
+        let mut out: Vec<String> = seen
+            .into_iter()
+            .map(|n| self.nodes[n].name.clone())
+            .collect();
         out.sort();
         out
     }
@@ -185,11 +196,11 @@ impl DepGraph {
             depth += 1;
             let mut next = Vec::new();
             for node in frontier {
-                for parent in self.graph.neighbors_directed(node, Direction::Incoming) {
+                for &(parent, _) in &self.nodes[node].required_by {
                     if !seen.insert(parent) {
                         continue;
                     }
-                    if is_explicit(&self.graph[parent]) {
+                    if is_explicit(&self.nodes[parent].name) {
                         return Some(depth);
                     }
                     next.push(parent);
