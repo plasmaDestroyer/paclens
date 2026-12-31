@@ -249,10 +249,6 @@ keep their ANSI colours. The embedded terminal preserves child colours.
 4. **The pipeline.** scan → analyze → plan → confirm → execute. No "fix all" button.
 5. **One source of truth.** Every view reads from the same scan.
 
-[`design.md`](design.md) is the full statement — what paclens will and will not
-do to your system, and the reasoning behind every rule. Worth reading before you
-let anything near your package manager.
-
 ## License
 
 MIT — see [LICENSE](LICENSE).
