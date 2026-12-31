@@ -1,8 +1,3 @@
-//! Restarting services that still run files an upgrade replaced: `paclens
-//! restart [UNIT…]`, the question after an update, and the few helpers full
-//! auto restarts by itself (design §13, 2026-12-24).
-//! Nothing is picked for the user: a stale service can be the app they work in.
-
 use std::io::Write;
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
@@ -24,8 +19,7 @@ struct Found {
     units: Vec<StaleUnit>,
     /// Stale but left out, by name.
     kept: Vec<String>,
-    /// The system's own could not be listed without a password, but
-    /// `checkservices` can be run to ask about them itself.
+    /// The system's own could not be listed without a password.
     unlisted: bool,
     listed: bool,
 }
@@ -114,9 +108,7 @@ fn restart(
     super::update::outcome(&report, &config.update.for_removal())
 }
 
-/// The end of `paclens update`, when it changed packages: is a reboot due,
-/// and which services should be restarted? `asks` is off when a step of the
-/// run already took care of them.
+/// `asks` is off when a step of the run already took care of the services.
 pub fn after_update(
     config: &Config,
     before: &Before,
@@ -170,8 +162,6 @@ fn offer(config: &Config, modules_gone: bool, s: &Styles) -> anyhow::Result<()> 
         println!("{line}");
     }
     let key = read_key(!quiet.is_empty())?;
-    // The choice is made: its result takes the menu's place, and the list
-    // that of the names above it too.
     let gone = menu.len() + if key == 'c' { text.len() } else { 0 };
     crossterm::execute!(
         std::io::stdout(),
@@ -201,8 +191,7 @@ fn width() -> usize {
     crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w))
 }
 
-/// One key press, no enter: `a`, `h`, `c`, or one that means later. What was
-/// typed while the update ran is thrown away, not taken for an answer.
+/// What was typed while the update ran is thrown away, not taken for an answer.
 fn read_key(helpers: bool) -> anyhow::Result<char> {
     // SAFETY: tcflush only discards this terminal's unread input.
     unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
@@ -218,8 +207,7 @@ fn read_key(helpers: bool) -> anyhow::Result<char> {
     }
 }
 
-/// The next key in raw mode. ^C and ^D are esc; a letter held with ctrl or
-/// alt is not that letter, so it is skipped.
+/// ^C and ^D are esc. A letter held with ctrl or alt is not that letter.
 fn next_key() -> anyhow::Result<KeyCode> {
     loop {
         let Event::Key(key) = read()? else { continue };
@@ -235,8 +223,7 @@ fn next_key() -> anyhow::Result<KeyCode> {
     }
 }
 
-/// A unit's name as a person would say it: `app-t3\\x2dtray@autostart.service`
-/// is `t3-tray`. For reading only, commands take the real one.
+/// For reading only: commands take the real name.
 fn short(unit: &StaleUnit) -> String {
     let name = unit.unit.replace("\\x2d", "-");
     let name = name.trim_end_matches(".service");
@@ -248,7 +235,6 @@ fn short(unit: &StaleUnit) -> String {
     name.to_string()
 }
 
-/// As many names as fit in `room` columns, then how many are left.
 fn fit(units: &[&StaleUnit], room: usize) -> String {
     let mut out = String::new();
     for (i, unit) in units.iter().enumerate() {
@@ -279,7 +265,6 @@ fn heading(n: usize, s: &Styles) -> String {
     format!("{} {}", s.warn("!"), s.title(&n))
 }
 
-/// How many still run old files, and whose they are.
 fn summary(found: &Found, width: usize, s: &Styles) -> Vec<String> {
     let mut out = vec![heading(found.units.len(), s)];
     for (whose, units) in groups(&found.units) {
@@ -305,7 +290,6 @@ fn all(found: &Found) -> &'static str {
     }
 }
 
-/// The keys, one a line, a blank one before them.
 fn menu(
     found: &Found,
     quiet: &[StaleUnit],
@@ -314,7 +298,6 @@ fn menu(
     s: &Styles,
 ) -> Vec<String> {
     let mut keys = vec![("a", format!("restart {}", all(found)))];
-    // Nothing to tell apart where they are all there is.
     if !quiet.is_empty() && quiet.len() < found.units.len() {
         let names = fit(&quiet.iter().collect::<Vec<_>>(), width.saturating_sub(14));
         keys.push(("h", format!("only {names}")));
@@ -334,8 +317,7 @@ fn menu(
         .collect()
 }
 
-/// Run as the last step of a full auto update (`restart --auto`): the quiet
-/// helpers go, the rest is named. A problem here is told, never guessed at.
+/// Restarts only the quiet helpers and names the rest.
 pub fn auto(config: &Config, s: &Styles) -> anyhow::Result<()> {
     let leave = |why: &str| println!("{}", s.dim(&format!("services skipped: {why}")));
     // Only what the run it belongs to added to the log: an earlier run's
@@ -444,7 +426,7 @@ fn ask(found: &Found, s: &Styles) -> anyhow::Result<(Vec<StaleUnit>, bool)> {
     }
 }
 
-/// What is typed until enter; esc at any point is an empty answer.
+/// Esc at any point is an empty answer.
 fn read_line() -> anyhow::Result<String> {
     let mut answer = String::new();
     let mut out = std::io::stdout();
@@ -474,7 +456,6 @@ fn number(n: usize, s: &Styles) -> String {
     s.summary_updates(&format!("{n:>2}"))
 }
 
-/// The numbered list, by whose they are, in as many columns as fit.
 fn numbered(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
     let widest = units.iter().map(|u| short(u).chars().count()).max();
     // Two before the number, two digits, one after it.
@@ -506,8 +487,7 @@ fn numbered(units: &[StaleUnit], width: usize, s: &Styles) -> Vec<String> {
     out
 }
 
-/// Zero-based picks from an answer over `count` numbered rows; `0` is the
-/// first `all`, and a range ends there too.
+/// Zero-based. `0` is the first `all` rows, and a range ends there too.
 fn picks(answer: &str, count: usize, all: usize) -> Result<Vec<usize>, String> {
     let answer = answer.trim();
     if answer == "0" {

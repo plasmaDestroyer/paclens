@@ -1,8 +1,3 @@
-//! The *plan* step (P4): turn a `ScanResult` + a per-source selection into an
-//! `ActionPlan`. Pure — same inputs, same output; never runs anything (that is
-//! the executor's job). Both `paclens update --dry-run` and the TUI
-//! update screen build their plan here, so they can never disagree (P5).
-
 use std::path::Path;
 
 use crate::analyzer::{DepGraph, Verdict, WhyDetail, WhyReport, why_package};
@@ -13,11 +8,8 @@ use crate::model::{
 };
 use crate::providers::{aur, cargo, flatpak, pacman};
 
-/// One step as the planner decided it, before it becomes an `ActionStep`.
-///
-/// A named struct rather than a tuple because `privileged` and `interactive`
-/// are both bools: transposed, they would run an AUR build as root and hand
-/// pacman's conflict prompt to a thread nobody is watching.
+/// Named fields: `privileged` and `interactive` swapped would run an AUR build as root and leave
+/// pacman's questions unseen.
 struct Built {
     command: Vec<String>,
     privileged: bool,
@@ -28,7 +20,7 @@ struct Built {
     label: String,
 }
 
-/// Wrap only runnable updates. A filter or retry cannot leave hooks alone.
+/// Wraps only runnable updates, so hooks never run alone.
 pub fn with_hooks(
     mut plan: ActionPlan,
     update: &crate::config::schema::Update,
@@ -66,11 +58,8 @@ pub fn with_hooks(
     plan
 }
 
-/// Restart the quiet helpers once packages are updated (`paclens restart
-/// --auto`, which checks for itself whether it should). Right after the last
-/// step on pacman's db, so sudo can be locked before anything else builds.
-/// Under the post-hook id: no failure of the update.
-/// `config_args`: [`crate::config::Config::file_args`].
+/// Right after the last step on pacman's db, so sudo can be locked before anything else builds.
+/// Under the post-hook id: its failure is not the update's.
 pub fn with_restarts(
     mut plan: ActionPlan,
     tool: Option<&str>,
@@ -102,21 +91,8 @@ pub fn with_restarts(
     plan
 }
 
-/// Build a plan that runs every available, enabled source's update command
-/// **without having checked what is pending** (user decision 2026-09-17).
-///
-/// `paclens update` used to scan first, which meant waiting on
-/// `checkupdates`, the AUR helper and `flatpak remote-ls` — every one of them
-/// a network round trip — to produce a list that pacman then recomputes for
-/// itself a second later. Someone who has typed `update` has already decided;
-/// the check only delays the thing they asked for.
-///
-/// P1 is untouched: the exact commands still print before anything runs, and
-/// the confirmation still gates them. What is gone is the package list, which
-/// was never what P1 asked for — "not a summary of it, the commands".
-///
-/// The TUI's `u` builds the same plan: a cached pending list can be an hour
-/// old, and planning from it skipped sources that had gained updates since.
+/// Plans every available source without a look at what is pending: the tools check for themselves,
+/// and a cached list may be old.
 pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bool) -> ActionPlan {
     let mut steps = Vec::new();
 
@@ -130,44 +106,26 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
             .filter(|u| u.source_id == source.id)
             .map(|u| u.package_name.clone())
             .collect();
-        // A source with no known updates still gets its command: the tool
-        // checks for itself, and says "nothing to do" faster than a scan.
-        // Most sources are one step. Flatpak is one source updated by one
-        // tool, but separate installations need separate commands with different
-        // privilege — so a source contributes a *list* of steps (design §13,
-        // 2026-09-07).
+        // Separate Flatpak installations need separate commands with different privilege.
         let built: Vec<Built> = match &source.kind {
             SourceKind::Pacman => vec![Built {
                 command: pacman::update_command(),
                 privileged: true,
-                // `-Syu` asks which provider to keep, what to replace, how to
-                // resolve a conflict. Answering those is the entire reason
-                // `--noconfirm` is banned (design §3), so the step owns the
-                // terminal.
+                // `-Syu` asks about conflicts and replacements; that is why `--noconfirm` is
+                // banned.
                 interactive: true,
                 pacman_db: true,
                 after: None,
                 targets,
                 label: source.id.to_string(),
             }],
-            // An AUR helper is never run under sudo — it self-elevates for the
-            // install step after building as the user.
-            //
-            // The helper comes from the scan rather than from `PATH`: this
-            // function is pure (P5), and a plan naming a helper the scan did
-            // not use would be a plan for a different machine. `None` should
-            // be unreachable here, since a scan with no helper marks the aur
-            // source unavailable and the loop already skipped it — but the
-            // plan is what the user is asked to confirm, so it invents nothing.
+            // Never under sudo: the helper builds as the user and elevates for the install itself.
             SourceKind::Aur => match scan.aur_helper.helper() {
                 Some(helper) => vec![Built {
                     command: aur::update_command(helper),
                     privileged: false,
-                    // A helper shows PKGBUILD diffs, asks whether to proceed,
-                    // and prompts for the password of the install step it
-                    // elevates for itself. It owns the terminal too.
+                    // It shows PKGBUILD diffs and asks, also for the password.
                     interactive: true,
-                    // Its full upgrade touches pacman's database.
                     pacman_db: true,
                     after: None,
                     targets,
@@ -175,15 +133,10 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                 }],
                 None => continue,
             },
-            // Everything cargo installs lives under `$HOME`, so no step it
-            // produces is ever privileged. `cargo-update` is what does the
-            // updating; without it the source has no update path and the scan
-            // records no updates, so this arm is not reached.
+            // Everything cargo installs lives under `$HOME`.
             SourceKind::Cargo => vec![Built {
                 command: cargo::update_command(),
                 privileged: false,
-                // `cargo install-update -a` asks nothing; it prints what it
-                // rebuilds and exits.
                 interactive: false,
                 pacman_db: false,
                 // It compiles with the toolchain rustup replaces.
@@ -191,8 +144,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                 targets,
                 label: source.id.to_string(),
             }],
-            // remote-ls reports IDs only. Include every installation holding
-            // an ID, once per installation even when several branches match.
+            // remote-ls reports IDs only: include every installation holding an ID, once each.
             SourceKind::Flatpak => {
                 let mut roots =
                     std::collections::BTreeMap::<&str, std::collections::HashSet<&str>>::new();
@@ -205,7 +157,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                         roots.entry(root).or_default().insert(&p.name);
                     }
                 }
-                // Preserve the unprivileged fallback for unplaced updates.
+                // An update that matches no installation goes to the unprivileged one.
                 for name in &targets {
                     if !roots.values().any(|ids| ids.contains(name.as_str())) {
                         roots.entry("user").or_default().insert(name);
@@ -230,9 +182,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                 steps.sort_by_key(|step| step.privileged);
                 steps
             }
-            // A simple-source row: unprivileged, and it asks nothing.
-            // Every other kind is a row of the simple-source table.
-            // A row with no update command is report-only: no step.
+            // A kind with no update command is report-only: no step.
             kind => match crate::providers::simple::for_kind(kind).and_then(|r| r.update) {
                 Some(update) => vec![Built {
                     command: {
@@ -273,14 +223,12 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
     ActionPlan { steps }
 }
 
-/// The Flatpak installation a package lives in.
 fn flatpak_root(p: &crate::model::Package) -> Option<&str> {
     let named = p.installation.as_deref().filter(|name| !name.is_empty());
     Some(named.unwrap_or(p.scope?.label()))
 }
 
-/// Rebuild these AUR packages. Never under sudo: the helper builds as you and
-/// elevates for the install itself.
+/// Never under sudo: the helper builds as you and elevates for the install itself.
 pub fn plan_rebuild(helper: aur::AurHelper, names: &[String]) -> ActionPlan {
     ActionPlan {
         steps: vec![ActionStep {
@@ -297,8 +245,7 @@ pub fn plan_rebuild(helper: aur::AurHelper, names: &[String]) -> ActionPlan {
     }
 }
 
-/// Narrow each picked source's step to the packages named for it (#88). An
-/// error names a source that only updates as a whole.
+/// An error names a source that only updates as a whole.
 pub fn only_packages(
     mut plan: ActionPlan,
     scan: &ScanResult,
@@ -309,8 +256,7 @@ pub fn only_packages(
         for step in plan.steps.iter_mut().filter(|s| &s.source_id == id) {
             let mut names = names.clone();
             match kind {
-                // One package ahead of the rest is a partial upgrade
-                // (design §3).
+                // One package ahead of the rest is a partial upgrade.
                 Some(SourceKind::Pacman | SourceKind::Aur) => {
                     return Err(Kind::Refused.stop(format!(
                         "{id} cannot update single packages: a partial upgrade can break the \
@@ -349,9 +295,7 @@ pub fn only_packages(
     Ok(plan)
 }
 
-/// The pairs a migration would actually copy: from-side exists, not a cache
-/// (regenerates). Shared by the plan builder and [`rollback_lines`] so the
-/// two can never disagree about indices.
+/// Shared with [`rollback_lines`], so the indices agree.
 fn actionable(report: &MigrationReport) -> Vec<(usize, &PathMapping)> {
     report
         .mappings
@@ -362,7 +306,6 @@ fn actionable(report: &MigrationReport) -> Vec<(usize, &PathMapping)> {
         .collect()
 }
 
-/// `~/…` → absolute, for the exact argv (display keeps the `~` form).
 fn expand(home: &Path, path: &str) -> String {
     home.join(path.trim_start_matches("~/"))
         .display()
@@ -376,18 +319,14 @@ pub fn migration_has_backup(report: &MigrationReport) -> bool {
         .any(|(_, m)| m.endpoints(report.direction).3.is_some())
 }
 
-/// Backup file name inside the backup dir: index-prefixed leaf, so two
-/// targets with the same last component cannot collide.
+/// Index-prefixed, so two targets with the same last component cannot collide.
 fn backup_leaf(index: usize, to: &str) -> String {
     let leaf = to.rsplit('/').next().unwrap_or(to);
     format!("{index}-{leaf}")
 }
 
-/// Build the migration copy plan: back up every target dir
-/// that already exists into `backup_dir`, then `cp -aT` each actionable pair.
-/// All commands run as the user — profile data under `~` is user-owned even
-/// for system-scope apps — and the plan never contains an `rm`: source data
-/// is never deleted (roadmap rule), rollback stays possible.
+/// Backs up every existing target, then copies. Never contains an `rm`: the source stays and
+/// rollback stays possible.
 pub fn plan_migration(
     report: &MigrationReport,
     candidate: &OverlapCandidate,
@@ -403,7 +342,6 @@ pub fn plan_migration(
         command,
         // Profile data under `~` is user-owned even for a system-scope app.
         privileged: false,
-        // `mkdir -p` and `cp -aT` ask nothing.
         interactive: false,
         pacman_db: false,
         after: None,
@@ -419,8 +357,8 @@ pub fn plan_migration(
             let parent = parent.display().to_string();
             steps.push(step(vec![parent.clone()], argv(&["mkdir", "-p", &parent])));
         }
-        // Claim exactly the directory shown at review. A collision must
-        // stop the run before cp can merge two sets of backups.
+        // Claims exactly the directory shown. A collision must stop the run before cp can merge two
+        // sets of backups.
         steps.push(step(vec![dir.clone()], argv(&["mkdir", "-m", "700", &dir])));
         for (i, m) in &pairs {
             let (_, _, to, Some(_)) = m.endpoints(report.direction) else {
@@ -441,8 +379,7 @@ pub fn plan_migration(
             let parent = parent.display().to_string();
             steps.push(step(vec![to.to_string()], argv(&["mkdir", "-p", &parent])));
         }
-        // A target absent at scan time has no backup. Refuse to merge
-        // into a profile created in the meantime.
+        // A target absent at scan time has no backup: refuse to merge into a profile created since.
         if existing.is_none() {
             steps.push(step(
                 vec![to.to_string()],
@@ -458,10 +395,7 @@ pub fn plan_migration(
     ActionPlan { steps }
 }
 
-/// The rollback instructions for a migration plan: shown after
-/// the run and never executed by paclens. Targets that were backed up restore
-/// from the backup; targets the run created fresh just get removed. Quoted,
-/// since these are pasted into a shell.
+/// Shown after the run, never executed by paclens. Quoted, since they are pasted into a shell.
 pub fn rollback_lines(report: &MigrationReport, home: &Path, backup_dir: &Path) -> Vec<String> {
     let line = |argv: &[&str]| {
         let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
@@ -482,8 +416,7 @@ pub fn rollback_lines(report: &MigrationReport, home: &Path, backup_dir: &Path) 
         .collect()
 }
 
-/// The command, target and privilege of one Flatpak app's uninstall. `None`
-/// when the scan does not say exactly which ref and installation it is.
+/// `None` when the scan does not say exactly which ref and installation it is.
 fn flatpak_uninstall(
     name: &str,
     scope: Option<FlatpakScope>,
@@ -512,8 +445,7 @@ fn flatpak_uninstall(
     Some((command, target, scope.needs_privilege()))
 }
 
-/// Packages the machine itself uses. No package requires them, so the graph
-/// calls them safe to remove, and it is wrong.
+/// No package requires these, so the graph wrongly calls them safe to remove.
 pub fn machine_needs(name: &str) -> bool {
     name.starts_with("linux")
         || [
@@ -528,27 +460,23 @@ pub fn machine_needs(name: &str) -> bool {
         .contains(&name)
 }
 
-/// What [`plan_install`] cannot read out of the picks.
 #[derive(Debug, Default)]
 pub struct InstallContext {
     pub helper: Option<aur::AurHelper>,
     /// npm's own prefix: without one of yours, a global install needs root.
     pub npm_prefix: Option<String>,
-    /// Update the system along with it. A package from a database newer than
-    /// the rest of the system is a partial upgrade (design §3).
+    /// A package from a newer database than the rest of the system is a partial upgrade.
     pub upgrade: bool,
 }
 
-/// Install what was picked from a search. One command for each tool; the
-/// ones that take a single name get one each.
+/// One command per tool; the ones that take a single name get one each.
 pub fn plan_install(
     picks: &[crate::providers::search::Hit],
     context: &InstallContext,
 ) -> Result<ActionPlan, String> {
     let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
     let mut steps: Vec<ActionStep> = Vec::new();
-    // pacman and the helper share a database: pacman first, the way an
-    // update runs them. It also goes when only the system needs updating.
+    // pacman first, the way an update runs them. It also goes when only the system needs updating.
     let mut add = |id: &SourceId, base: Vec<String>, name: String, target: Option<&str>| {
         let alpm = [SourceId::pacman(), SourceId::aur()].contains(id);
         let same = |s: &&mut ActionStep| &s.source_id == id && s.command.starts_with(&base);
@@ -622,9 +550,7 @@ pub fn plan_install(
     Ok(ActionPlan { steps })
 }
 
-/// Remove one package whose why report is on screen (#48). Only a confirmed
-/// "nothing needs it" gives a plan; everything else is the reason it does not
-/// (design §3).
+/// Only a confirmed "nothing needs it" gives a plan; everything else is the reason it does not.
 pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String> {
     let name = &pkg.name;
     match (&why.verdict, why.confidence) {
@@ -671,7 +597,6 @@ pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String>
             targets: vec![target],
             command,
             privileged,
-            // Both tools list what goes and ask before doing it.
             interactive: true,
             pacman_db: alpm,
             after: None,
@@ -679,8 +604,8 @@ pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String>
     })
 }
 
-/// Clean pacman's cache with the command the shown figure was measured for
-/// (#42). `None` when there is nothing it would free, or no figure.
+/// The command the shown figure was measured for. `None` when it would free nothing, or there is no
+/// figure.
 pub fn plan_clean_pacman(sizes: &crate::model::CacheSizes) -> Option<ActionPlan> {
     sizes.pacman_cache_reclaimable_bytes.filter(|n| *n > 0)?;
     let step = |command: &str| ActionStep {
@@ -695,8 +620,8 @@ pub fn plan_clean_pacman(sizes: &crate::model::CacheSizes) -> Option<ActionPlan>
         pacman_db: true,
         after: None,
     };
-    // This runs as root and comes from the cache file, which any program of
-    // the user's can edit: only the two commands the scanner writes pass.
+    // This runs as root and comes from the cache file, which any program of the user's can edit:
+    // only the two commands the scanner writes pass.
     let ours = |c: &str| {
         let count = c
             .strip_prefix("paccache -rk")
@@ -709,7 +634,6 @@ pub fn plan_clean_pacman(sizes: &crate::model::CacheSizes) -> Option<ActionPlan>
     })
 }
 
-/// Clean the AUR helper's build cache with its own command, which asks first.
 pub fn plan_clean_aur(helper: aur::AurHelper) -> ActionPlan {
     ActionPlan {
         steps: vec![ActionStep {
@@ -726,13 +650,11 @@ pub fn plan_clean_aur(helper: aur::AurHelper) -> ActionPlan {
     }
 }
 
-/// Why some stale services are missing from the restart list.
 pub fn kept_note(kept: &[String]) -> String {
     format!("{} not offered: {}", kept.len(), kept.join(", "))
 }
 
-/// Restart these units, and with `system` let `checkservices` look at the
-/// system's own, which it asks about itself.
+/// `system`: let `checkservices` look at the system's own, which it asks about itself.
 pub fn plan_restart(units: &[crate::analyzer::StaleUnit], system: bool) -> ActionPlan {
     use crate::analyzer::services::{UnitScope, system_check_command};
     let step = |targets: Vec<String>, command, privileged, interactive| ActionStep {
@@ -771,9 +693,7 @@ pub fn plan_restart(units: &[crate::analyzer::StaleUnit], system: bool) -> Actio
     ActionPlan { steps }
 }
 
-/// The source side's removal plan: offered only after the user verified the
-/// target works, always behind its own confirmation, and held to the same
-/// verdict as any other removal ([`plan_remove`]).
+/// Offered only after the user verified the target, and held to the same verdict as any removal.
 pub fn plan_removal(
     report: &MigrationReport,
     candidate: &OverlapCandidate,
@@ -807,8 +727,7 @@ pub fn source_side<'a>(
     })
 }
 
-/// Where a migration's backups land:
-/// `~/.local/share/paclens/backups/<native-name>/<timestamp>/`.
+/// `~/.local/share/paclens/backups/<native-name>/<timestamp>/`
 pub fn migration_backup_dir(home: &Path, candidate: &OverlapCandidate) -> std::path::PathBuf {
     let name = candidate
         .native_package
@@ -820,7 +739,6 @@ pub fn migration_backup_dir(home: &Path, candidate: &OverlapCandidate) -> std::p
         .join(chrono::Local::now().format("%Y%m%d-%H%M%S").to_string())
 }
 
-/// Whose files the copy steps touch, for honest labeling in logs/console.
 fn target_source_id(direction: Direction, candidate: &OverlapCandidate) -> SourceId {
     let side = match direction {
         Direction::ToFlatpak => candidate.flatpak_app.as_ref(),
@@ -851,7 +769,6 @@ mod tests {
             id,
             kind,
             available,
-            // A scanned source: what is installed in each scope is known.
             last_scanned: Some(Utc::now()),
             accurate_updates: true,
             scan_error: None,
@@ -1071,7 +988,6 @@ mod tests {
 
     #[test]
     fn an_unscanned_flatpak_updates_both_installations() {
-        // `paclens update` looked nothing up, so neither scope can be ruled out.
         let mut s = scan();
         s.sources[1].last_scanned = None;
         let plan = plan_full_upgrade(&s, |id| id == &SourceId::flatpak());
@@ -1081,8 +997,8 @@ mod tests {
 
     #[test]
     fn a_scanned_empty_system_installation_gets_no_step() {
-        // Listed, and nothing lives in the system installation: asking for
-        // root to update it would be a password prompt for nothing.
+        // Nothing lives in the system installation: updating it would ask for a password for
+        // nothing.
         let plan = plan_full_upgrade(&scan(), |id| id == &SourceId::flatpak());
         assert!(plan.steps.iter().all(|s| !s.privileged), "{plan:?}");
     }
@@ -1110,7 +1026,6 @@ mod tests {
         }
     }
 
-    /// pacman (2 updates) and flatpak (1 update, a user-scope app).
     fn scan() -> ScanResult {
         ScanResult {
             schema_version: SCHEMA_VERSION,
@@ -1154,7 +1069,6 @@ mod tests {
         true
     }
 
-    /// A scan with one pending AUR update, driven by `helper`.
     fn aur_scan(helper: Option<crate::providers::aur::AurHelper>) -> ScanResult {
         use crate::providers::aur::HelperChoice;
         let helper = match helper {
@@ -1193,11 +1107,9 @@ mod tests {
 
     #[test]
     fn no_recorded_helper_means_no_aur_step_rather_than_a_guess() {
-        // The scan found no helper. Defaulting to paru here would put a
-        // command in front of the user for a binary they do not have.
+        // Defaulting to paru would show a command for a binary the user does not have.
         let plan = plan_full_upgrade(&aur_scan(None), enable_all);
         assert!(aur_step(&plan).is_none());
-        // The other sources are unaffected — one bad source never aborts the rest.
         assert_eq!(plan.source_count(), 2);
     }
 
@@ -1218,7 +1130,6 @@ mod tests {
     #[test]
     fn one_step_per_enabled_source_with_updates() {
         let plan = plan_full_upgrade(&scan(), enable_all);
-        // pacman + flatpak-user have updates; flatpak-system has none → 2 steps.
         assert_eq!(plan.source_count(), 2);
         assert_eq!(plan.steps.iter().map(|s| s.targets.len()).sum::<usize>(), 3);
         assert_eq!(plan.steps[0].source_id, SourceId::pacman());
@@ -1235,10 +1146,6 @@ mod tests {
 
     #[test]
     fn a_cargo_step_is_never_privileged() {
-        // Everything cargo installs lives under $HOME. This is the first
-        // source whose steps are unprivileged by nature rather than by the
-        // helper self-elevating, and the old id-sniffing rule would have
-        // wrapped it in sudo (design §13, 2026-09-07).
         let mut s = scan();
         s.sources
             .push(source(SourceId::cargo(), SourceKind::Cargo, true));
@@ -1253,14 +1160,10 @@ mod tests {
 
     #[test]
     fn every_step_declares_its_own_privilege() {
-        // The planner is where privilege is decided now (design §13,
-        // 2026-09-07). Each step says so on its own, rather than the executor
-        // recognising an id and guessing.
         let plan = plan_full_upgrade(&scan(), enable_all);
         for step in &plan.steps {
             let expected = match (step.source_id.as_str(), step.command.get(2)) {
                 ("pacman", _) => true,
-                // The helper self-elevates after building as the user.
                 ("aur", _) => false,
                 ("flatpak", Some(flag)) => flag == "--system",
                 ("cargo", _) => false,
@@ -1281,7 +1184,6 @@ mod tests {
 
     #[test]
     fn only_pacman_and_the_helper_take_the_db_lock() {
-        // Declared like privilege (#5): the helper's install is a pacman -U.
         let plan = plan_full_upgrade(&scan(), enable_all);
         for step in &plan.steps {
             let expected = matches!(step.source_id.as_str(), "pacman" | "aur");
@@ -1330,8 +1232,6 @@ mod tests {
     }
     #[test]
     fn flatpak_system_with_updates_requires_sudo() {
-        // One source, two installations: the scope comes from the installed
-        // package, and only the system half asks for root.
         let mut s = scan();
         s.packages
             .push(flatpak_pkg("org.sys.App", FlatpakScope::System));
@@ -1360,9 +1260,8 @@ mod tests {
 
     #[test]
     fn a_flatpak_update_the_scan_cannot_place_stays_in_the_plan() {
-        // A stale cache can hold an update whose package is not in the scan.
-        // Dropping it would leave the plan showing fewer packages than the
-        // dashboard counted; it falls to the unprivileged half instead.
+        // A stale cache can hold an update whose package is not in the scan. It falls to the
+        // unprivileged half.
         let mut s = scan();
         s.updates.push(upd("org.ghost.App", SourceId::flatpak()));
         let plan = plan_full_upgrade(&s, |id| id == &SourceId::flatpak());
@@ -1438,7 +1337,6 @@ mod tests {
         assert!(plan.steps.iter().all(|s| s.targets.is_empty()));
     }
 
-    // --- migration plans ---
     use crate::model::{Confidence, MatchMethod, PackageRef, Tradeoff};
 
     fn candidate() -> OverlapCandidate {
@@ -1502,7 +1400,6 @@ mod tests {
         let r = report(
             Direction::ToFlatpak,
             vec![
-                // Target exists → must be backed up before the copy.
                 mapping(
                     PathKind::Profile,
                     "~/.mozilla",
@@ -1547,7 +1444,6 @@ mod tests {
             ],
             "{cmds:?}"
         );
-        // No rm anywhere, ever.
         assert!(cmds.iter().all(|c| !c.contains("rm ")), "{cmds:?}");
     }
 
@@ -1759,7 +1655,6 @@ mod tests {
 
     #[test]
     fn migration_plan_is_empty_when_nothing_is_actionable() {
-        // Only a cache pair, and a pair whose from-side is missing.
         let r = report(
             Direction::ToFlatpak,
             vec![
@@ -1885,7 +1780,6 @@ mod tests {
         );
     }
 
-    /// Design §3: nothing ahead of the rest of the system.
     #[test]
     fn with_updates_pending_the_system_goes_first() {
         let context = InstallContext {
@@ -1907,7 +1801,7 @@ mod tests {
             commands(&[aur, repo]),
             ["pacman -Syu extra/fd", "yay -S aur/x"]
         );
-        // A failed update holds the helper back, as in an update (#85).
+        // A failed update holds the helper back, as in an update.
         let plan = plan_install(&[found(SourceId::aur(), "x", "aur")], &context).unwrap();
         assert!(plan.steps.iter().all(|s| s.pacman_db));
     }
@@ -1926,7 +1820,6 @@ mod tests {
         }
     }
 
-    /// [`plan_removal`] on a scan that holds both sides of `c`.
     fn removal(r: &MigrationReport, c: &OverlapCandidate) -> Result<ActionPlan, String> {
         removal_with(r, c, |_| {})
     }
@@ -1978,7 +1871,6 @@ mod tests {
         assert_eq!(step.kind, ActionKind::Remove);
         assert_eq!(step.source_id, SourceId::pacman());
         assert_eq!(step.command, vec!["pacman", "-Rns", "firefox"]);
-        // Kind Remove keeps the source-based privilege rule.
         assert!(step.privileged);
     }
 
@@ -2003,8 +1895,6 @@ mod tests {
 
     #[test]
     fn removal_plan_system_flatpak_is_privileged() {
-        // The scope flag follows the package, not the source id — there is
-        // one flatpak id and it cannot answer this.
         let mut c = candidate();
         let app = c.flatpak_app.as_mut().unwrap();
         app.scope = Some(FlatpakScope::System);
@@ -2034,10 +1924,7 @@ mod tests {
         assert!(removal(&r, &c).is_err());
     }
 
-    /// The split `--parallel` runs on, declared per step and never read out
-    /// of the source id — the same rule as `privileged` (design §13,
-    /// 2026-09-07), with the same failure mode if it breaks: a pacman prompt
-    /// handed to a thread with no terminal hangs the whole run.
+    /// A pacman prompt handed to a thread with no terminal would hang the whole run.
     #[test]
     fn only_the_sources_that_ask_questions_own_the_terminal() {
         let mut s = scan();

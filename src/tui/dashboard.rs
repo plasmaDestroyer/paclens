@@ -1,5 +1,5 @@
-//! What the dashboard knows during one update. Only the worker can arm
-//! password input. Terminal output can request a review, never authenticate.
+//! Only the worker can arm password input. Terminal output can request a review, never
+//! authenticate.
 use std::time::Instant;
 
 use crate::executor::{ExecutionReport, StepStatus, full_auto};
@@ -24,7 +24,6 @@ pub enum Focus {
 pub struct Lane {
     pub source_id: crate::model::SourceId,
     pub name: String,
-    /// As the terminal prints it above the step's output.
     pub command: String,
     pub pacman: bool,
     pub start: Option<Instant>,
@@ -155,7 +154,6 @@ impl Dashboard {
         }
     }
 
-    /// Follow a tool that is not pacman.
     pub fn follow(&mut self, bytes: &[u8]) {
         let lines = self.others.feed(bytes);
         let live = self.others.partial();
@@ -261,9 +259,8 @@ impl Dashboard {
     }
 }
 
-/// The tool's own error and the reasons it prints under it, else its last
-/// line. Only a line that starts as an error is one: cargo compiles
-/// `thiserror`, and pacman ends with "Errors occurred".
+/// Only a line that starts as an error is one: cargo compiles `thiserror`, and pacman ends with
+/// "Errors occurred".
 fn failure(contents: &str) -> Vec<String> {
     let lines: Vec<&str> = contents.lines().map(str::trim).collect();
     let is_error = |l: &&str| {

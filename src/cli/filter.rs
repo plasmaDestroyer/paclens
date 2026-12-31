@@ -1,7 +1,3 @@
-//! `--only` / `--disable`: which sources one run covers (#30). The CLI's
-//! version of the dashboard's `space` toggles — it narrows what a command
-//! looks at, never what a source's own step does (pacman is still `-Syu`).
-
 use std::collections::BTreeMap;
 
 use super::output::Kind;
@@ -23,7 +19,6 @@ pub struct SourceFilter {
     pub disable: Vec<String>,
 }
 
-/// The packages named in each source.
 pub type Picks = BTreeMap<SourceId, Vec<String>>;
 
 /// `paclens update` targets: `flatpak`, or `uv:ruff,black` for packages.
@@ -62,7 +57,6 @@ pub fn parse_targets(targets: &[String]) -> anyhow::Result<(Vec<String>, Picks)>
 }
 
 impl SourceFilter {
-    /// The flags that say the same again, for a command written elsewhere.
     pub fn to_args(&self) -> Vec<String> {
         let flag = |name: &str, ids: &[String]| match ids {
             [] => Vec::new(),
@@ -81,8 +75,7 @@ impl SourceFilter {
         }
     }
 
-    /// Every id named must be one the scan has: a typo that filters
-    /// nothing would run, or report, more than was asked for.
+    /// A typo that filters nothing would run, or report, more than was asked for.
     pub fn check(&self, known: &[&str]) -> anyhow::Result<()> {
         if let Some(bad) = self
             .only
@@ -98,17 +91,14 @@ impl SourceFilter {
         Ok(())
     }
 
-    /// [`check`](Self::check), then drop the sources left out and their
-    /// pending updates, so every count after it covers only what was asked.
+    /// Also drops the pending updates of the sources left out.
     pub fn narrow(&self, scan: &mut ScanResult) -> anyhow::Result<()> {
         let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
         self.check(&known)?;
         scan.sources.retain(|s| self.allows(&s.id));
         scan.updates.retain(|u| self.allows(&u.source_id));
-        // Packages stay: the reboot check reads the installed kernel. But
-        // repo architecture, mirror freshness and outranked repos are about
-        // pacman's repos: with pacman left out they say nothing about what
-        // was asked for.
+        // Packages stay: the reboot check reads the installed kernel. The fields cleared are about
+        // pacman's repos.
         if !self.allows(&SourceId::pacman()) {
             scan.pacman_estimate = None;
             scan.repo_arch = Default::default();
@@ -135,7 +125,6 @@ mod tests {
         assert_eq!(only, ["cargo", "uv"]);
         assert_eq!(picks[&SourceId::uv()], ["ruff", "black", "hf"]);
         assert_eq!(picks.len(), 1);
-        // All of a source, asked for beside one package of it, is all of it.
         for order in [["uv", "uv:ruff"], ["uv:ruff", "uv"]] {
             let (only, picks) = parse_targets(&ids(&order)).unwrap();
             assert_eq!((only.len(), picks.len()), (1, 0));

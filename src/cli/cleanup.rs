@@ -1,12 +1,4 @@
-//! `paclens cleanup` — print the reclaimable-space report to stdout.
-//!
-//! The headless twin of the TUI cleanup screen, reading the same analyzer
-//! output so the two can never disagree about what is reclaimable (P5).
-//!
-//! **Advisory only.** Every suggestion is copiable text for the reader to run,
-//! never something paclens executes — the cleanup screen deliberately has no
-//! action keys, and a headless version that quietly gained `--yes` would be a
-//! way around that rather than a feature (design §5).
+//! Advisory only: every suggestion is text for the reader to run.
 
 use std::path::Path;
 
@@ -61,14 +53,13 @@ pub fn run(
 struct CleanupLists<'a> {
     #[serde(skip)]
     orphans: Vec<(String, Option<u64>)>,
-    /// Orphans only needed to build AUR packages, and which (#34).
+    /// Orphans only needed to build AUR packages, and which.
     build_only: std::collections::BTreeMap<String, Vec<String>>,
     unused: Vec<&'a crate::model::Package>,
     largest: Vec<&'a crate::model::Package>,
 }
 
-/// An orphan is a question, not an answer: each one says why it may still be
-/// needed, so that nobody reads the list as one to delete.
+/// Each one says why it may still be needed, so that nobody reads the list as one to delete.
 #[derive(serde::Serialize)]
 struct Orphan {
     name: String,
@@ -113,7 +104,6 @@ fn cleanup_lists<'a>(
             .find(|p| p.name == name)
             .and_then(|p| p.size_bytes)
     };
-    // Largest first: size is what makes an orphan worth a look.
     let mut orphans: Vec<(String, Option<u64>)> = graph
         .orphans_ignoring(scan, orphan_ignore)
         .into_iter()
@@ -130,8 +120,6 @@ fn cleanup_lists<'a>(
             .then_with(|| a.name.cmp(&b.name))
     });
     let names: Vec<String> = orphans.iter().map(|(n, _)| n.clone()).collect();
-    // Installed size is a package's own files, and no two packages own the
-    // same file, so these figures do not overlap (design §3).
     let mut largest: Vec<&crate::model::Package> = scan
         .packages
         .iter()
@@ -146,8 +134,7 @@ fn cleanup_lists<'a>(
     }
 }
 
-// The text caveat accompanies every nonempty stale-services block, regardless
-// of uid; expose that same coverage rather than infer it from a unit's scope.
+// The scan sees only this user's services, whatever a unit's scope says.
 fn stale_services_scope(stale: &[crate::analyzer::StaleUnit]) -> Option<&'static str> {
     (!stale.is_empty()).then_some("user")
 }
@@ -193,14 +180,10 @@ fn render_json(
     )
 }
 
-/// How many names a list shows before "… n more" — `--all` lifts it.
+/// `--all` lifts it.
 const SHOWN: usize = 5;
 
-/// The whole report: one block per finding, its figure on the first line and
-/// what to run right under it, so a command never sits far from the thing it
-/// fixes. Every finding gets its first line even when the answer is "none" —
-/// a report that only speaks up when something is wrong leaves you wondering
-/// whether it looked. Pure (no IO), so the plain rendering is testable.
+/// Every finding gets its first line, even when the answer is "none".
 fn render_cleanup_with(
     scan: &ScanResult,
     graph: &DepGraph,
@@ -250,7 +233,6 @@ fn render_cleanup_with(
             s,
         );
     }
-    // --- caches ---
     head(
         &mut out,
         "pacman cache",
@@ -260,20 +242,17 @@ fn render_cleanup_with(
             s,
         ),
     );
-    // Only suggest what would do something: an 11 GiB cache that reclaims
-    // nothing carries no command.
+    // Only suggest what would do something: a cache that reclaims nothing carries no command.
     if sizes.pacman_cache_reclaimable_bytes.is_some_and(|b| b > 0) {
         findings += 1;
         command(&mut out, sizes.paccache.clone());
     }
-    // Named for the helper in use, not paru. No helper, no figure.
     if let (Some(b), Some(helper)) = (sizes.aur_cache_bytes, scan.aur_helper.helper()) {
         findings += 1;
         head(&mut out, &format!("{} cache", helper.bin()), human_bytes(b));
         command(&mut out, helper.clean_command().join(" "));
     }
 
-    // --- orphans ---
     if orphans.is_empty() {
         head(&mut out, "orphans", s.dim("none"));
     } else {
@@ -299,7 +278,7 @@ fn render_cleanup_with(
             let names: Vec<String> = other.into_iter().map(sized).collect();
             detail(&mut out, names.join(", "));
         }
-        // What an AUR build left behind: nothing at runtime needs it (#34).
+        // What an AUR build left behind: nothing at runtime needs it.
         for orphan in built {
             let users = build_only
                 .get(&orphan.0)
@@ -314,11 +293,10 @@ fn render_cleanup_with(
                 ),
             );
         }
-        // Per item, never batched (design §3): read why, then remove one.
+        // One at a time, never as a group.
         command(&mut out, "paclens why <name>".to_string());
     }
 
-    // --- unused runtimes ---
     if unused.is_empty() {
         head(&mut out, "unused runtimes", s.dim("none"));
     } else {
@@ -339,7 +317,6 @@ fn render_cleanup_with(
         command(&mut out, "flatpak uninstall --unused".to_string());
     }
 
-    // --- config leftovers ---
     if pacfiles.is_empty() {
         head(&mut out, "config files", s.dim("none"));
     } else {
@@ -362,7 +339,6 @@ fn render_cleanup_with(
         command(&mut out, pacfiles::review_all_command(&diff));
     }
 
-    // --- stale services ---
     if stale_services_scope(&stale).is_none() {
         head(&mut out, "stale services", s.dim("none"));
     } else {
@@ -392,8 +368,7 @@ fn render_cleanup_with(
                     s.dim(&format!("({})", u.processes.join(", ")))
                 ),
             );
-            // A scope cannot be restarted, and a session-critical service
-            // must not become a casual command (design §3).
+            // A scope cannot be restarted, and a session-critical service gets no command.
             match u.restart_command() {
                 Some(cmd) => command(&mut out, cmd),
                 None => relog.push(u.unit.as_str()),
@@ -411,7 +386,6 @@ fn render_cleanup_with(
         );
     }
 
-    // --- what takes the space (#47) ---
     if !largest.is_empty() {
         let total: u64 = largest.iter().filter_map(|p| p.size_bytes).sum();
         head(
@@ -433,7 +407,6 @@ fn render_cleanup_with(
         detail(&mut out, names.join(", "));
     }
 
-    // --- no repository ---
     if unowned.is_empty() {
         head(&mut out, "no repository", s.dim("none"));
     } else {
@@ -463,12 +436,11 @@ fn render_cleanup_with(
     format!("{}\n{out}", headline)
 }
 
-/// What the one-line-per-finding report needs.
 struct CompactInput<'a> {
     cache: &'a crate::model::CacheSizes,
     helper: Option<crate::providers::aur::AurHelper>,
     orphans: (usize, u64),
-    /// How many of those were only needed to build AUR packages (#34).
+    /// How many of those were only needed to build AUR packages.
     build_only: usize,
     unused: (usize, u64),
     pacfiles: usize,
@@ -477,8 +449,7 @@ struct CompactInput<'a> {
     review: String,
 }
 
-/// The default report: one line per finding — the figure, then the command
-/// that acts on it. Clean findings are left out; `--all` lists everything.
+/// Clean findings are left out; `--all` lists everything.
 fn compact_report(c: CompactInput, s: &Styles) -> String {
     let mut rows: Vec<(String, String, String)> = Vec::new();
     // The total can be unreadable (pacman's leftover download folders belong
@@ -575,8 +546,7 @@ fn compact_report(c: CompactInput, s: &Styles) -> String {
     out
 }
 
-/// The pacman cache figure with its honest reclaimable number beside it. A
-/// large cache that frees nothing says so rather than implying a win.
+/// A large cache that frees nothing says so.
 fn pacman_cache_value(total: Option<u64>, reclaimable: Option<u64>, s: &Styles) -> String {
     match (total, reclaimable) {
         (Some(b), Some(0)) => format!(
@@ -910,14 +880,10 @@ mod tests {
         let out = render(&s);
         assert!(out.contains("nothing to clean up"), "{out}");
         assert!(out.contains("nothing to reclaim"), "{out}");
-        // A cache that frees nothing must not carry a command that frees
-        // nothing (design §3 — no misleading numbers, and no busywork).
         assert!(!out.contains("paccache"), "{out}");
         assert!(!out.contains("pacman -Rns"), "{out}");
     }
 
-    /// An orphan is a package installed as a dependency that nothing now
-    /// requires. It is listed with its size and points at `why` for review.
     #[test]
     fn packages_with_no_repository_are_named_with_who_shipped_them() {
         let mut scan = scan(Vec::new(), CacheSizes::default());
@@ -946,8 +912,6 @@ mod tests {
 
         let out = render(&scan);
         assert!(out.contains("no repository"), "row missing:\n{out}");
-        // The packager is the explanation: 1 name is a mystery, "packaged by
-        // CachyOS" is an answer.
         assert!(out.contains("packaged by CachyOS"), "{out}");
         assert!(out.contains("cachyos-hello"), "{out}");
         // A package built here is an AUR package, not a stranded one.
@@ -986,11 +950,9 @@ mod tests {
         assert!(out.contains("stale services"), "row missing:\n{out}");
         assert!(out.contains("[inferred]"), "label missing:\n{out}");
         assert!(out.contains("pipewire.service"), "{out}");
-        // The file is named, which is what `checkservices` cannot tell you.
         assert!(out.contains(" replaced"), "no file named:\n{out}");
         assert!(out.contains("/usr/lib/libc.so.6"), "{out}");
-        // The one that would log you out is listed, warned about, and left
-        // out of the commands.
+        // The one that would log you out is listed and warned about, but gets no command.
         assert!(
             out.contains("log out and back in"),
             "advice missing:\n{out}"
@@ -1003,7 +965,6 @@ mod tests {
             !out.contains("restart session-9.scope"),
             "a command that logs you out must not be suggested:\n{out}"
         );
-        // And it says what it could not see.
         assert!(out.contains("need root to inspect"), "{out}");
     }
 
@@ -1029,11 +990,9 @@ mod tests {
         // Listed by the config they sit next to, not by the leftover's name.
         assert!(out.contains("/etc/pacman.conf "), "base missing:\n{out}");
         assert!(out.contains("pacnew"), "kind missing:\n{out}");
-        // Newest first.
         let first = out.find("/etc/pacman.conf").expect("listed");
         let second = out.find("/etc/locale.gen").expect("listed");
         assert!(first < second, "not newest-first:\n{out}");
-        // Copiable text, and nothing that merges anything by itself.
         assert!(
             out.contains("sudo DIFFPROG=meld pacdiff"),
             "suggestion missing:\n{out}"
@@ -1093,8 +1052,6 @@ mod tests {
         assert!(!out.contains("paclens why"), "{out}");
     }
 
-    /// The build-cache row and its clean command follow the detected helper,
-    /// exactly as the TUI pane does — and vanish entirely without one.
     #[test]
     fn the_build_cache_row_follows_the_helper() {
         let sizes = CacheSizes {
@@ -1118,8 +1075,6 @@ mod tests {
         assert!(!out.contains("-Sc"), "{out}");
     }
 
-    /// Nothing here may run anything. The report is copiable text, matching
-    /// the cleanup screen's deliberate lack of action keys.
     #[test]
     fn every_suggestion_is_text_the_reader_runs() {
         let s = scan(
@@ -1144,8 +1099,6 @@ mod tests {
         );
     }
 
-    /// `--no-color` output carries no ANSI escapes at all — it is what gets
-    /// piped into a file or another program.
     #[test]
     fn an_unreadable_cache_total_does_not_hide_what_can_be_freed() {
         let s = scan(
@@ -1191,7 +1144,6 @@ mod tests {
             line("config files").ends_with("sudo DIFFPROG=meld pacdiff"),
             "{out}"
         );
-        // Clean findings say nothing; the lists wait for --all.
         assert!(!out.contains("orphans"), "{out}");
         assert!(!out.contains("/etc/pacman.conf"), "{out}");
         assert!(out.contains("--all"), "{out}");

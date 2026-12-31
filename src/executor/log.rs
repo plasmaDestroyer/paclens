@@ -1,9 +1,3 @@
-//! The update log writer (design §11): a per-day, append-only
-//! record of every update session at `~/.local/share/paclens/logs/YYYY-MM-DD.log`.
-//!
-//! Separate from the tracing log: this file is the user-facing audit trail of
-//! what paclens executed and how it exited, in the spec's fixed line format.
-
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -47,15 +41,12 @@ impl Drop for UpdateLog {
 }
 
 impl UpdateLog {
-    /// Open (append, create) today's update log in the default XDG data dir.
     pub fn open_default() -> anyhow::Result<Self> {
         let dir = Self::default_dir()
             .ok_or_else(|| anyhow!("could not determine the data directory for this platform"))?;
         Self::open_in(&dir)
     }
 
-    /// Open (append, create) today's update log in `dir`. The injectable seam:
-    /// tests point this at a temp dir.
     pub fn open_in(dir: &Path) -> anyhow::Result<Self> {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("failed to create log directory: {}", dir.display()))?;
@@ -66,8 +57,7 @@ impl UpdateLog {
             .mode(0o600)
             .open(&path)
             .with_context(|| format!("failed to open update log: {}", path.display()))?;
-        // What was asked and why is nobody else's to read. Best effort: a
-        // folder that is not ours keeps its mode.
+        // What was asked is private. Best effort: a folder that is not ours keeps its mode.
         let private = std::fs::Permissions::from_mode;
         let _ = std::fs::set_permissions(dir, private(0o700));
         let _ = file.set_permissions(private(0o600));
@@ -97,14 +87,11 @@ impl UpdateLog {
         &self.path
     }
 
-    /// The newest update log on disk, if any session ever ran (for the TUI's
-    /// `L` log viewer). Update logs are named `YYYY-MM-DD.log`, so the lexical
-    /// maximum is the newest.
+    /// Files are named `YYYY-MM-DD.log`, so the lexical maximum is the newest.
     pub fn latest_path() -> Option<PathBuf> {
         Self::latest_in(&Self::default_dir()?)
     }
 
-    /// Where [`UpdateLog::open_default`] writes.
     pub fn default_dir() -> Option<PathBuf> {
         // A test must never write into the log of the machine it runs on.
         if cfg!(test) {
@@ -127,8 +114,7 @@ impl UpdateLog {
             .map(|name| dir.join(name))
     }
 
-    /// Append one spec-format line: `[<UTC timestamp> INFO] <msg>`. Best-effort:
-    /// a failed write must never abort a running update, so it is only traced.
+    /// Best effort: a failed write must never stop a running update.
     pub fn line(&mut self, msg: &str) {
         self.stamped(Utc::now(), msg);
     }
@@ -147,14 +133,12 @@ impl UpdateLog {
     }
 }
 
-/// Is this the name of one day's update log?
 fn is_day(name: &str) -> bool {
     name.strip_suffix(".log")
         .is_some_and(|day| chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok())
 }
 
-/// Delete the oldest days until the rest fits in `most`. `today` is never
-/// deleted: when it is too large by itself, its older part goes.
+/// `today` is never deleted: when it is too large by itself, its older part goes.
 fn prune(dir: &Path, today: &Path, most: u64) {
     let mut days: Vec<(PathBuf, u64)> = std::fs::read_dir(dir)
         .into_iter()
@@ -183,8 +167,7 @@ fn prune(dir: &Path, today: &Path, most: u64) {
     }
 }
 
-/// Cut a log larger than `most` to the whole lines of its last half `most`. In
-/// place, as another run may have it open, and under the lock its writes take.
+/// In place, as another run may have it open, and under the lock its writes take.
 fn keep_end(path: &Path, most: u64) -> std::io::Result<()> {
     // Closing the file unlocks it.
     let mut file = OpenOptions::new().read(true).append(true).open(path)?;
@@ -300,7 +283,6 @@ mod tests {
             s.spawn(|| write("a"));
             write("b")
         });
-        // The cut takes the oldest lines, so what is left has no gap.
         let text = std::fs::read_to_string(path).unwrap();
         let mut last = std::collections::HashMap::new();
         for line in text.lines() {

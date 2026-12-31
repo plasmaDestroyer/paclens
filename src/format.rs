@@ -1,10 +1,5 @@
-//! Small human-facing formatters shared by the CLI (`paclens status`) and the
-//! TUI dashboard. Pure and directly unit-tested, so neither caller re-implements
-//! byte/time formatting (principle P5: one source of truth).
-
 use chrono::{DateTime, Utc};
 
-/// Format a byte count as a human-readable size (binary units).
 pub fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
@@ -20,12 +15,10 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
-/// `1 update`, `3 updates`.
 pub fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
-/// A coarse "N minutes ago" rendering of a past timestamp.
 pub fn relative_time(when: DateTime<Utc>) -> String {
     let secs = Utc::now().signed_duration_since(when).num_seconds().max(0);
     let ago = |unit: i64, noun| format!("{} ago", count((secs / unit) as usize, noun));
@@ -37,8 +30,7 @@ pub fn relative_time(when: DateTime<Utc>) -> String {
     }
 }
 
-/// Text from a tool or a caller as one safe line of at most `most` characters:
-/// no control characters, none that draw nothing.
+/// No control characters, and none that draw nothing.
 pub fn one_line(text: &str, most: usize) -> String {
     let text = text.replace(|c| !crate::analyzer::prompt::visible(c), " ");
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -48,13 +40,11 @@ pub fn one_line(text: &str, most: usize) -> String {
     }
 }
 
-/// Quote one argument for `sh`.
 pub fn sh_quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }
 
 /// Bash ANSI-C quoting keeps control characters visible on one line.
-/// Escape UTF-8 bytes separately for non-ASCII controls.
 fn quote_controls(arg: &str) -> String {
     let mut out = String::from("$'");
     for ch in arg.chars() {
@@ -76,7 +66,7 @@ fn quote_controls(arg: &str) -> String {
     out
 }
 
-/// Display only. The session script still passes the original arguments to sh.
+/// Display only: the script still passes the original arguments to sh.
 pub fn display_command(argv: &[String]) -> String {
     argv.iter()
         .map(|arg| {

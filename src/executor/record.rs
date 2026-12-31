@@ -1,6 +1,4 @@
-//! One line per run in the update log: who asked for what, the commands, and
-//! what came of it (design §13, 2026-12-30). A log and nothing else: what is
-//! installed is never read from here.
+//! One line per run in the update log. What is installed is never read from here.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -10,28 +8,23 @@ use crate::analyzer::history::{self, EventKind};
 use crate::format::one_line;
 use crate::model::{ActionKind, ActionPlan};
 
-/// In front of the JSON on its line.
 pub const PREFIX: &str = "run: ";
 /// A first upgrade in a year can change a thousand packages.
 const MOST_CHANGES: usize = 200;
 
-/// What was asked, and by whom.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Asked {
-    /// The command line paclens was started with.
     pub command: String,
     /// What the caller calls itself: a claim, not proof.
     pub by: Option<String>,
     pub reason: Option<String>,
-    /// Nobody was there.
     pub unattended: bool,
     /// Packages as `install` takes them, or whole sources.
     pub ids: Vec<String>,
 }
 
 impl Asked {
-    /// From this process's own arguments.
     pub fn here() -> Self {
         let mut args: Vec<String> = std::env::args().skip(1).collect();
         // What full auto tells the run it starts is nobody's request.
@@ -45,7 +38,6 @@ impl Asked {
         }
     }
 
-    /// `says it is claude: needed for the tests`, or nothing to say.
     pub fn who(&self) -> Option<String> {
         let by = self.by.as_ref().map(|by| format!("says it is {by}"));
         match (by, &self.reason) {
@@ -80,8 +72,7 @@ pub struct Record {
     #[serde(flatten)]
     pub asked: Asked,
     pub steps: Vec<Step>,
-    /// What changed while it ran, where versions are known: pacman and the AUR
-    /// helper log theirs.
+    /// Only where versions are known: pacman and the AUR helper log theirs.
     pub changed: Vec<Change>,
     /// Changes left out of the list.
     pub more: usize,
@@ -89,7 +80,6 @@ pub struct Record {
 }
 
 impl Record {
-    /// A run that ended before its first step.
     pub fn refused(started: DateTime<Utc>, asked: Asked, why: &str) -> Self {
         Self {
             started,
@@ -159,8 +149,7 @@ pub fn ids(plan: &ActionPlan) -> Vec<String> {
     ids
 }
 
-/// The changes in a piece of pacman's log. It does not say which came from
-/// the AUR.
+/// The log does not say which came from the AUR.
 pub fn alpm_changes(log: &str) -> Vec<Change> {
     let events = log
         .lines()

@@ -1,5 +1,3 @@
-//! `paclens transcript`: the last recorded pacman run, as pacman printed it.
-
 use std::io::Write;
 use std::path::Path;
 
@@ -14,9 +12,7 @@ use crate::update_view::live::TRANSCRIPT;
 use crate::update_view::replay;
 use crate::update_view::screen::Settler;
 
-/// Copy the last run's transcript to `out`, minus the `Script started …`
-/// header line. A terminal gets the raw bytes and renders pacman's colours;
-/// a file or a pipe gets the lines as they ended up on the screen.
+/// A terminal gets the raw bytes; a file or a pipe gets the lines as they ended up on the screen.
 pub fn run(dir: &Path, terminal: bool, out: &mut impl Write) -> Result<()> {
     let path = dir.join(TRANSCRIPT);
     let bytes = match std::fs::read(&path) {
@@ -37,8 +33,7 @@ pub fn run(dir: &Path, terminal: bool, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-/// The last run as a prompt for an AI chat; `None` when nothing in it failed
-/// (#84). The dashboard shows this same text.
+/// `None` when nothing in the last run failed.
 pub fn prompt(scan: Option<&ScanResult>) -> Result<Option<String>> {
     let Some(path) = UpdateLog::latest_path() else {
         bail!("no update log yet — nothing has been executed");
@@ -65,8 +60,7 @@ pub fn prompt(scan: Option<&ScanResult>) -> Result<Option<String>> {
     }))
 }
 
-/// The transcript as settled lines, if it was made during `session`: the one
-/// on disk may be from another run.
+/// `None` when the transcript on disk is from another run.
 fn lines_of(transcript: &[u8], session: &Session) -> Option<Vec<String>> {
     let start = replay::script_start(transcript)?;
     if start < session.started || session.ended.is_some_and(|end| start > end) {
@@ -75,7 +69,6 @@ fn lines_of(transcript: &[u8], session: &Session) -> Option<Vec<String>> {
     Some(settled(transcript))
 }
 
-/// What was left on the screen, line by line, without colours or redraws.
 fn settled(transcript: &[u8]) -> Vec<String> {
     let cols = replay::header_field(transcript, "COLUMNS").and_then(|c| c.parse().ok());
     let mut settler = Settler::new(cols.unwrap_or(200));
@@ -87,7 +80,6 @@ fn settled(transcript: &[u8]) -> Vec<String> {
     lines
 }
 
-/// Everything after the `Script started …` header line.
 fn body(transcript: &[u8]) -> &[u8] {
     transcript
         .iter()
@@ -126,7 +118,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// pacman's real words for the failure in #84, from a throwaway root.
+    /// pacman's real words, from a throwaway root.
     #[test]
     fn a_real_dependency_failure_as_a_prompt() {
         use crate::model::{InstallReason, Package, SourceId};

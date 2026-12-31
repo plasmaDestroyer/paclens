@@ -1,7 +1,5 @@
-//! `paclens update --unattended`: an update with nobody there (design §13,
-//! 2026-12-30). It answers only what full auto answers. Any other question, a
-//! password or a silence that lasts ends that step, and the exit code says a
-//! person is needed.
+//! `paclens update --unattended`: any question but the routine one, a password or a long silence
+//! ends the step.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -99,15 +97,13 @@ fn take_askpass() -> Option<OsString> {
 }
 
 fn say(json: bool, line: &str) {
-    // stdout is for the one JSON object. A reader that went away is no
-    // reason to stop.
+    // stdout is for the one JSON object. A reader that went away is no reason to stop.
     let _ = match json {
         true => writeln!(io::stderr(), "{line}"),
         false => writeln!(io::stdout(), "{line}"),
     };
 }
 
-/// What would run, and whether it could with nobody there.
 struct Ready {
     scan: ScanResult,
     plan: ActionPlan,
@@ -175,8 +171,7 @@ fn preview(config: &Config, options: &Options, askpass: bool, s: &Styles) -> any
     #[derive(Serialize)]
     struct Payload<'a> {
         unattended: bool,
-        /// How sudo would be asked: `-n`, `-A`, or null where it is not
-        /// needed or no way was found.
+        /// `-n`, `-A`, or null where it is not needed or no way was found.
         sudo: Option<&'static str>,
         update: Vec<String>,
         #[serde(flatten)]
@@ -298,8 +293,6 @@ fn update(
     Ok(report)
 }
 
-// --- running ---------------------------------------------------------------
-
 static STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn note_stop(_: libc::c_int) {
@@ -335,12 +328,10 @@ enum Stop {
     Signal,
 }
 
-/// How one command ended.
 #[derive(Default)]
 struct End {
     code: Option<i32>,
     stop: Option<Stop>,
-    /// Its last lines, cleaned.
     last: Vec<String>,
     still_runs: bool,
 }
@@ -363,17 +354,14 @@ struct Alone {
     log_from: String,
     /// Our pacman was seen to start a transaction.
     wrote: Cell<bool>,
-    /// One for each step that was started, in order.
     ends: RefCell<Vec<End>>,
     answered: RefCell<Vec<&'static str>>,
 }
 
-/// A command and the ways into it.
 struct Running {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     reader: Box<dyn Read + Send>,
     pid: u32,
-    /// Set for a command on its own terminal.
     pty: Option<pty::Pty>,
 }
 
@@ -435,7 +423,6 @@ impl Alone {
         Ok(())
     }
 
-    /// Find a way to root for every step that needs one, before the first.
     fn root(
         &self,
         plan: &ActionPlan,
@@ -480,7 +467,6 @@ impl Alone {
         )))
     }
 
-    /// Run without a terminal and without showing it.
     fn quietly(&self, argv: &[String], env: &[(&str, OsString)]) -> anyhow::Result<End> {
         self.watch(piped(argv, env)?, argv, LOGIN, false)
     }
@@ -533,7 +519,6 @@ impl Alone {
             }
         });
         let start = Instant::now();
-        // What pacman printed can be read back: `paclens transcript`.
         let pacman = run.pty.is_some() && argv.iter().any(|a| a == "pacman");
         let mut transcript = (pacman && show)
             .then(scanner::cache::cache_dir)
@@ -556,8 +541,8 @@ impl Alone {
             last.drain(..old);
         };
         let mut heard = Instant::now();
-        // Once pacman may write, nothing cuts it off. `writing` lasts until it
-        // exits: the hooks run after "transaction completed".
+        // Once pacman may write, nothing cuts it off until it exits: hooks run after "transaction
+        // completed".
         let (mut agreed, mut writing, mut judged) = (false, false, false);
         let mut stop: Option<(Stop, Instant)> = None;
         let status = loop {
@@ -604,9 +589,8 @@ impl Alone {
                 Some(Stop::Silent)
             } else if asks
                 && heard.elapsed() >= full_auto::NOBODY_CAME
-                // A yes was given, but it asks again before it writes, like for
-                // a key. Only if it is surely pacman that waits, and its log
-                // would show a transaction.
+                // It asks again after our yes and before it writes, like for a key. Only if it is
+                // surely pacman that waits, and its log would show a transaction.
                 && (!agreed
                     || pacmans_own(&partial)
                         && log.follows(&self.log)
@@ -670,8 +654,7 @@ fn crlf(bytes: &[u8]) -> Vec<u8> {
     bytes.iter().flat_map(line).collect()
 }
 
-/// `argv` in a session of its own: no input, no terminal, one pipe for all it
-/// prints.
+/// In a session of its own: no input, no terminal, one pipe for all it prints.
 fn piped(argv: &[String], env: &[(&str, OsString)]) -> anyhow::Result<Running> {
     let (program, args) = argv.split_first().context("empty command")?;
     let (reader, writer) = io::pipe()?;
@@ -755,7 +738,6 @@ impl Running {
     }
 }
 
-/// Stands in for a child that was moved out.
 #[derive(Debug)]
 struct Gone;
 
@@ -806,8 +788,8 @@ impl StepRunner for Alone {
     }
 }
 
-/// sudo asks a SUDO_ASKPASS program again after a wrong password, and three
-/// of those can lock the account. This stands in front of it and works once.
+/// A second try could lock the account: sudo asks a SUDO_ASKPASS program again after a wrong
+/// password.
 struct AskOnce {
     /// Ours alone, and gone afterwards.
     dir: PathBuf,
@@ -883,15 +865,13 @@ fn asks_root(line: &str) -> AsksRoot {
     }
 }
 
-/// Does the rule `sudo -ll <command>` printed need no password?
 fn asks_nothing(lines: &[String]) -> bool {
     let options = |l: &String| l.trim_start().strip_prefix("Options:").map(String::from);
     let mut options = lines.iter().filter_map(options);
     options.any(|l| l.split(',').any(|o| o.trim() == "!authenticate"))
 }
 
-/// `:: … [Y/n]` and nothing after it: how pacman words a question. A scriptlet
-/// or a progress line may end in `?` or `:` too.
+/// How pacman words a question. A scriptlet or a progress line may end in `?` or `:` too.
 fn pacmans_own(partial: &str) -> bool {
     let line = partial.trim_end_matches(' ');
     // The second line of its question about a corrupt download.
@@ -899,8 +879,7 @@ fn pacmans_own(partial: &str) -> bool {
         || line.starts_with(":: ") && (line.ends_with("[Y/n]") || line.ends_with("[y/N]"))
 }
 
-/// A sudoers line for exactly these commands of paclens. Shown, never written.
-/// `None` where a program is not where the line would say.
+/// Shown, never written. `None` where a program is not where the line would say.
 fn rule(commands: &[&[String]], exists: impl Fn(&Path) -> bool) -> Option<String> {
     let user = std::env::var("USER").unwrap_or_default();
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
@@ -932,8 +911,6 @@ fn rule(commands: &[&[String]], exists: impl Fn(&Path) -> bool) -> Option<String
         commands.join(", ")
     ))
 }
-
-// --- the report ------------------------------------------------------------
 
 #[derive(Debug, Serialize)]
 struct Need {
@@ -1128,7 +1105,6 @@ impl Report {
     }
 }
 
-/// What waits for a person, whatever this run did.
 fn left(scan: &ScanResult, since: Option<chrono::DateTime<chrono::FixedOffset>>) -> Vec<Need> {
     let mut out = Vec::new();
     let mut add = |kind, what: &str, items: Vec<String>, command: &str| {
@@ -1194,8 +1170,7 @@ fn left(scan: &ScanResult, since: Option<chrono::DateTime<chrono::FixedOffset>>)
     out
 }
 
-/// The sources whose step can have changed something. pacman's must have ended
-/// well or been seen to write: one that failed on the lock did nothing.
+/// pacman's must have ended well or been seen to write: one that failed on the lock did nothing.
 fn sources_run(plan: &ActionPlan, ran: &ExecutionReport, wrote: bool) -> Vec<SourceId> {
     let steps = plan.steps.iter().zip(&ran.steps);
     let ran = steps.filter(|(step, end)| match step.pacman_db {
@@ -1210,8 +1185,8 @@ fn sources_run(plan: &ActionPlan, ran: &ExecutionReport, wrote: bool) -> Vec<Sou
     ids
 }
 
-/// Versions that differ between two scans. A source that could not be read in
-/// one of them says nothing, nor does one this run left alone.
+/// A source that could not be read in one of the scans says nothing, nor does one this run left
+/// alone.
 fn diff(before: &ScanResult, after: &ScanResult, ran: &[SourceId]) -> Vec<Change> {
     let read = |scan: &ScanResult, id: &SourceId| {
         let mut sources = scan.sources.iter();

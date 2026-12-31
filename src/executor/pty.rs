@@ -1,16 +1,10 @@
-//! One pty spawn, shared by the TUI console and the pacman view (#81).
-//!
-//! A pty means sudo, doas, pkexec and pacman all see a real terminal: their
-//! own prompts, echo control, colors and progress bars work untouched.
-
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 
 use anyhow::anyhow;
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 
-/// A command running on its own pty. Read its output from `reader`, type into
-/// `writer`; [`Pty::close`] once the child exits so `reader` sees EOF.
+/// Call [`Pty::close`] once the child exits, or `reader` never sees EOF.
 pub struct Pty {
     pub child: Box<dyn Child + Send + Sync>,
     pub reader: Box<dyn Read + Send>,
@@ -19,7 +13,6 @@ pub struct Pty {
 }
 
 impl Pty {
-    /// pacman's terminal follows ours when the pane is resized.
     pub fn resize(&self, rows: u16, cols: u16) {
         let _ = self.master.resize(portable_pty::PtySize {
             rows,
@@ -29,13 +22,12 @@ impl Pty {
         });
     }
 
-    /// The pty master, for [`mute_eof`].
     pub fn master_fd(&self) -> Option<std::os::fd::RawFd> {
         self.master.as_raw_fd()
     }
 
-    /// Drop the writer and the master — closes the pty, which unblocks a
-    /// reader on EOF/EIO. Hands back the child for whoever still needs it.
+    /// Closes the pty, which unblocks a reader. The child is handed back for whoever still needs
+    /// it.
     pub fn close(self) -> Box<dyn Child + Send + Sync> {
         drop(self.writer);
         drop(self.master);
@@ -43,14 +35,12 @@ impl Pty {
     }
 }
 
-/// Spawn `argv` on a fresh `rows`×`cols` pty (clamped to at least 2×20).
 /// The child leads a new session with the pty as its terminal.
 pub fn spawn(argv: &[String], rows: u16, cols: u16) -> anyhow::Result<Pty> {
     spawn_in(argv, rows, cols, None, &[])
 }
 
-/// [`spawn`] in `dir`, with `env` on top; without a `dir` the command starts
-/// in the home directory.
+/// Without a `dir` the command starts in the home directory.
 pub fn spawn_in(
     argv: &[String],
     rows: u16,
@@ -80,23 +70,13 @@ pub fn spawn_in(
     finish(pair.master, child)
 }
 
-/// Started from an app menu there is no `TERM`, and `less` needs one. What
-/// reads this pty understands xterm.
+/// Started from an app menu there is no `TERM`, and `less` needs one.
 fn term(own: Option<&str>) -> Option<&'static str> {
     matches!(own, None | Some("" | "dumb")).then_some("xterm-256color")
 }
 
-/// Like [`spawn`], but the child stays in our session: its stdio is the pty,
-/// its controlling terminal is still ours (#82). sudo keys its timestamp on
-/// the controlling terminal and the session, so a `sudo -v` done here covers
-/// it, while pacman still writes to and reads from the pty.
-///
-/// The pty is nobody's terminal, so ^C typed into it signals no one: the
-/// caller sends it as a signal ([`signal`]). With sudo's default
-/// `use_pty`, sudo also gives the command a hidden terminal of its own,
-/// relayed to ours: a program under it that opens `/dev/tty` (pinentry, a
-/// scriptlet's `stty`) reaches the user's terminal, not this pty. And
-/// sudoers I/O logging turns the logged streams into pipes.
+/// The child stays in our session, where sudo finds its timestamp. ^C typed here signals no one:
+/// use [`signal`]. What opens `/dev/tty` reaches the user's terminal, not this pty.
 pub fn spawn_shared(argv: &[String], rows: u16, cols: u16) -> anyhow::Result<Pty> {
     let (program, args) = argv.split_first().ok_or_else(|| anyhow!("empty command"))?;
     let pair = open(rows, cols)?;
@@ -147,9 +127,8 @@ fn finish(
     })
 }
 
-/// Clear the pty's EOF character. portable-pty's writer writes `\n` and EOF
-/// to the child when dropped, unless EOF is unset: muted first, the writer
-/// closes without answering anything for the user. `false`: not muted.
+/// portable-pty's writer sends `\n` and EOF when dropped, which would answer a question. Muted
+/// first, it sends nothing. `false`: not muted.
 pub fn mute_eof(fd: std::os::fd::RawFd) -> bool {
     // SAFETY: termios is plain data, filled by tcgetattr before use.
     unsafe {
@@ -162,8 +141,7 @@ pub fn mute_eof(fd: std::os::fd::RawFd) -> bool {
     }
 }
 
-/// Is there something to read, or an end to see, within `ms`? An error counts:
-/// the read that follows reports it.
+/// An error counts as readable: the read that follows reports it.
 pub fn readable(fd: std::os::fd::RawFd, ms: i32) -> bool {
     let mut poll = libc::pollfd {
         fd,
@@ -180,10 +158,8 @@ pub fn readable(fd: std::os::fd::RawFd, ms: i32) -> bool {
     }
 }
 
-/// Give up the controlling terminal, for a child about to run in the
-/// background: with `/dev/tty` it could draw a question over the one that
-/// waits there, and full auto would answer it (#27). It stays in our process
-/// group, so ^C still reaches it.
+/// With `/dev/tty` a background child could draw a question over the one that waits there, and full
+/// auto would answer it. It stays in our process group, so ^C still reaches it.
 pub fn leave_terminal() -> io::Result<()> {
     // SAFETY: plain system calls, safe between fork and exec.
     unsafe {
@@ -217,8 +193,8 @@ pub fn reap(pid: u32) {
     }
 }
 
-/// Send `sig` to `pid`, a child not yet reaped. For a [`spawn_shared`] child
-/// that is sudo, which passes it on to the command it runs.
+/// `pid`: a child not yet reaped. For a [`spawn_shared`] child that is sudo, which passes the
+/// signal on.
 pub fn signal(pid: u32, sig: i32) {
     // Never 0: kill(0, …) is our own process group.
     if let Ok(pid @ 1..) = i32::try_from(pid) {
@@ -227,18 +203,14 @@ pub fn signal(pid: u32, sig: i32) {
     }
 }
 
-/// Is a `name` running somewhere under `root`, waiting, with nothing else
-/// that could have drawn its question or be reading the answer? pacman and
-/// paru wait for every program they start, so one that sits at a question has
-/// no live child, and nothing beside it reads the terminal (#27).
+/// Is `name` waiting under `root`, with nothing else that could have drawn its question or read the
+/// answer? pacman and paru wait for what they start, so one that asks has no live child.
 pub fn waits_alone(root: u32, name: &str) -> bool {
     asker(&processes(), root, name, reads_terminal).is_some()
 }
 
-/// Is it the real sudo that reads the terminal `root` was started on? A
-/// program can call itself sudo, but only the setuid one runs as root. And
-/// nothing else may hold that terminal but those that wait for sudo: a
-/// process left behind by a build would read along.
+/// Only the real, setuid sudo runs as root. Nothing else may hold that terminal but those that wait
+/// for sudo: a process left behind by a build would read along.
 pub fn sudo_waits(root: u32) -> bool {
     let procs = processes();
     let find = |pid| procs.iter().find(|p| p.pid == pid);
@@ -256,7 +228,7 @@ pub fn sudo_waits(root: u32) -> bool {
         waiting.push(p.parent);
     }
     let holds = |p: &Proc| {
-        // On it for sure: one we may not look into counts as reading.
+        // One we may not look into counts as reading.
         if p.tty == first.tty {
             return reads_terminal(p);
         }
@@ -300,7 +272,6 @@ struct Proc {
     name: String,
 }
 
-/// `/proc/<pid>/stat`, or `None` for a process that has already ended.
 fn parse_stat(stat: &str) -> Option<Proc> {
     // The name is in parentheses and may hold any character itself.
     let (pid, rest) = stat.split_once(" (")?;
@@ -324,10 +295,8 @@ fn parse_stat(stat: &str) -> Option<Proc> {
     })
 }
 
-/// Does this process hold a terminal open, on any descriptor? A program can
-/// ask on its output as well. One of a terminal's that we may not look at
-/// counts as yes, except `sudo -n`, which never asks: the loop that keeps
-/// sudo unlocked.
+/// On any descriptor: a program can ask on its output too. One we may not look at counts as yes,
+/// except `sudo -n`, which never asks.
 fn reads_terminal(process: &Proc) -> bool {
     let proc = std::path::PathBuf::from(format!("/proc/{}", process.pid));
     if std::fs::read(proc.join("cmdline")).is_ok_and(|c| c.starts_with(b"sudo\0-n\0"))
@@ -346,7 +315,6 @@ fn reads_terminal(process: &Proc) -> bool {
 
 fn asker(procs: &[Proc], root: u32, name: &str, reads: impl Fn(&Proc) -> bool) -> Option<u32> {
     let children = |pid| procs.iter().filter(move |p| p.parent == pid);
-    // A process and everything below it.
     let tree = |top: u32| {
         let mut pids = vec![top];
         let mut i = 0;
@@ -399,8 +367,7 @@ pub fn wipe(bytes: &mut [u8]) {
     std::hint::black_box(bytes);
 }
 
-/// Typed bytes on their way to a program: wiped wherever they end up, a
-/// queue nobody reads any more included.
+/// Typed bytes, wiped wherever they end up: they may be a password.
 pub struct Typed(pub Vec<u8>);
 
 impl Drop for Typed {
@@ -409,8 +376,7 @@ impl Drop for Typed {
     }
 }
 
-/// End the run the way ^C ends it when no view reads the keys: a SIGINT for
-/// our whole process group, background steps included.
+/// For our whole process group, background steps included, as ^C does when no view reads the keys.
 pub fn interrupt_group() {
     // SAFETY: kill(2) takes no pointers; 0 is our own process group.
     unsafe { libc::kill(0, libc::SIGINT) };
@@ -498,7 +464,6 @@ mod tests {
         Ok(())
     }
 
-    /// What the child printed until it exited.
     fn output(mut pty: Pty) -> anyhow::Result<(ExitStatus, String)> {
         let status = pty.child.wait()?;
         let mut reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
@@ -508,11 +473,9 @@ mod tests {
         Ok((status, String::from_utf8_lossy(&out).into_owned()))
     }
 
-    /// Session id and controlling terminal (/proc/self/stat fields 6 and 7):
-    /// the two sudo keys its timestamp on.
+    /// Session id and controlling terminal: the two sudo keys its timestamp on.
     const SID_CTTY: &str = "cut -d' ' -f6,7 /proc/self/stat";
 
-    /// The child's `<sid> <tty_nr>`, then `tty` if its stdout is a terminal.
     fn probe() -> Vec<String> {
         let script = format!("echo $({SID_CTTY}); test -t 1 && echo tty || echo notty");
         ["sh", "-c", &script]
@@ -528,8 +491,6 @@ mod tests {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    /// #82: sudo finds a `sudo -v` done here only from our own session and
-    /// terminal; the pty is still the child's stdout.
     #[test]
     fn a_shared_child_keeps_our_session_and_writes_to_the_pty() -> anyhow::Result<()> {
         let (_, out) = output(spawn_shared(&probe(), 5, 40)?)?;
@@ -556,8 +517,6 @@ mod tests {
         Ok(())
     }
 
-    /// Dropping portable-pty's writer sends `\n` and EOF; muted, it sends
-    /// nothing and a child waiting for an answer is still waiting.
     #[test]
     fn a_muted_writer_closes_without_answering() -> anyhow::Result<()> {
         let argv: Vec<String> = ["sh", "-c", "read -r a"]
@@ -706,7 +665,6 @@ mod tests {
         assert_eq!(parse_stat("7 (curl) Z 3 7 7 0 -1"), None);
     }
 
-    /// ^C typed into a shared pty raises nothing, so it is sent instead.
     #[test]
     fn a_signal_reaches_a_shared_child() -> anyhow::Result<()> {
         let argv: Vec<String> = ["sleep", "10"].iter().map(|s| s.to_string()).collect();

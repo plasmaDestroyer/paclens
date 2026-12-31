@@ -1,14 +1,5 @@
-//! The inline execution console's engine: runs a plan on a worker thread with
-//! a **pty**, streaming the raw byte stream to the TUI (which feeds a vt100
-//! screen) and forwarding typed keys verbatim — exact passthrough, no
-//! terminal suspend (user decision 2026-07-08, design §13).
-//!
-//! A pty means sudo, doas, pkexec and pacman all see a real terminal: their
-//! own prompts, echo control, colors and progress bars work untouched. The
-//! password is handled by the child's echo-off, never stored (design §11).
-//!
-//! Logging records commands and exit codes (design §11); the output stream
-//! itself is terminal noise (escape codes, progress redraws) and stays out.
+//! Runs a plan on a worker thread with a pty. Passwords are never stored, and output is never
+//! logged.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +19,6 @@ enum Guard {
     Migration,
 }
 
-/// What the worker streams back to the event loop.
 pub enum ExecEvent {
     Step(String),
     Status(String, Vec<(usize, String)>),
@@ -40,9 +30,7 @@ pub enum ExecEvent {
     },
     /// A routine question could not be tied to its program: the user answers.
     Unanswered,
-    /// A chunk of raw pty output (escape codes included — vt100 renders it).
     Bytes(Vec<u8>),
-    /// The whole session finished; the report is final.
     Done(ExecutionReport),
     /// The session could not even start (e.g. the update log failed to open).
     Failed(String),
@@ -52,19 +40,17 @@ enum Input {
     Keys(pty::Typed),
     Secret(pty::Typed),
     Proceed(pty::Typed),
-    /// Say yes to the routine question this program is asking (#27).
+    /// Say yes to the routine question this program is asking.
     Yes(&'static str),
 }
 
-/// Handles to a running session: events out, forwarded key bytes in.
 pub struct ExecSession {
     pub events: mpsc::Receiver<ExecEvent>,
     input: mpsc::Sender<Input>,
 }
 
 impl ExecSession {
-    /// Forward raw bytes (typed keys) to the running command's pty.
-    /// Best-effort: after the command exits there is nobody to receive them.
+    /// Best effort: after the command exits nobody receives them.
     pub fn forward(&self, bytes: Vec<u8>) {
         let _ = self.input.send(Input::Keys(pty::Typed(bytes)));
     }
@@ -84,10 +70,7 @@ impl ExecSession {
     }
 }
 
-/// Start the session on a worker thread. `size` is the console viewport in
-/// (rows, cols) — the pty is created to match so full-screen output wraps
-/// correctly. `log_dir` overrides the default update-log location (the
-/// hermetic seam for tests).
+/// `size` is (rows, cols). `log_dir` replaces the default log folder in tests.
 pub fn start(
     plan: ActionPlan,
     tool: Option<String>,
@@ -134,24 +117,20 @@ fn run_session(
         .collect();
     log.line(&format!("sources: [{}]", run_ids.join(", ")));
 
-    // The whole run is one shell session on one pty. sudo caches a password
-    // per terminal session, so a fresh pty per step asked again for pacman
-    // and again for the AUR helper; one session asks once (2026-10-08).
+    // One shell session on one pty: sudo caches a password per terminal session, so this asks once.
     let mut steps: Vec<StepReport> = Vec::new();
     let mut runnable: Vec<(usize, Vec<String>, Guard)> = Vec::new();
-    // A step on pacman's db skipped before the run still holds back the
-    // later ones (#85); one that runs is guarded inside the script.
+    // A step on pacman's db skipped before the run still holds back the later ones; one that runs
+    // is guarded inside the script.
     let mut db_skipped = false;
-    // What was skipped before the run, said on the console too, not only in
-    // the log: a skipped step is never hidden (#85).
+    // A skipped step is said on the console too, not only in the log.
     let mut notes = String::new();
     for (i, step) in plan.steps.iter().enumerate() {
         steps.push(StepReport {
             source_id: step.source_id.clone(),
             label: step.label.clone(),
             targets: step.targets.len(),
-            // Overwritten by the step's recorded exit code; a step with none
-            // never started, because the run was cancelled before it.
+            // A step with no recorded exit code never started.
             status: StepStatus::Skipped {
                 reason: "cancelled".to_string(),
             },
@@ -218,7 +197,7 @@ fn run_session(
             &status_file,
         );
     tracing::info!(steps = runnable.len(), "executing update session (pty)");
-    // The last pacman run is kept, whoever started it (#84).
+    // The last pacman run is kept, whoever started it.
     let recorder = runnable
         .iter()
         .find(|(_, argv, _)| is_pacman_transaction(argv))
@@ -275,8 +254,7 @@ fn run_session(
     let _ = std::fs::remove_file(&status_file);
     for i in lanes.iter().flatten() {
         let _ = std::fs::remove_file(output_file(&status_file, *i));
-        // Started, and the run ended under it: that is a failure, as it is
-        // for the step ^C landed in.
+        // Started, and the run ended under it: a failure.
         if recorded.lines().any(|l| l == format!("{i} background"))
             && !recorded.lines().filter_map(parse_status).any(|s| s.0 == *i)
         {
@@ -331,9 +309,8 @@ fn run_session(
         "migration-failed" => Some("migration stopped at an earlier step"),
         _ => None,
     });
-    // A run cut short (Ctrl-C) never reached the later steps; the ones on
-    // pacman's db behind a step that did not succeed were held back (#85),
-    // which is what retry needs to know.
+    // A run cut short never reached the later steps; those on pacman's db were held back, which
+    // retry needs to know.
     for i in 0..steps.len() {
         let never_started =
             matches!(&steps[i].status, StepStatus::Skipped { reason } if reason == "cancelled");
@@ -388,21 +365,8 @@ pub(super) const PRIME: &str = "sudo -v";
 pub(super) const REFRESH: &str = "sudo -n -v";
 pub(super) const LOCK: &str = "sudo -k";
 
-/// The shell script for one run: optionally one `sudo -v` (and a keepalive
-/// loop that dies with the script), then each step behind a `::` header,
-/// appending `<index> <exit code>` to `status_file` as it finishes. A step on
-/// pacman's db runs only while every earlier one exited 0; else it
-/// prints why and records `<index> held` (#85, design §3).
-///
-/// Behind step `lock`, sudo is locked again and the loop ends.
-///
-/// `lanes` start once the pre-hooks (before `updates`) are through and are
-/// waited for before the post-hooks (after it), their output held back until
-/// then: it would land in the middle of pacman's. A background step records
-/// `<index> background` as it starts. Each lane is a session of its own: with
-/// the run's `/dev/tty` it could draw a question over the one that waits
-/// there, and full auto would answer it (#27). So ^C and a hangup have to be
-/// passed on.
+/// A db step runs only while every earlier one exited 0. Lanes run between the pre- and post-hooks
+/// in sessions of their own: on `/dev/tty` one could draw a question that full auto would answer.
 fn session_script(
     steps: &[(usize, Vec<String>, Guard)],
     lanes: &[Vec<usize>],
@@ -413,9 +377,8 @@ fn session_script(
     status_file: &std::path::Path,
 ) -> String {
     let file = sh_quote(&status_file.to_string_lossy());
-    // Ctrl-C anywhere stops the run, not just the step it lands in; the step
-    // it lands in is recorded as exit 130, so it reads as failed, not as
-    // never started (#85).
+    // Ctrl-C stops the whole run. The step it lands in is recorded as exit 130, so it reads as
+    // failed, not as never started.
     let mut script = format!(
         "f={file}; cur=\ntrap 'echo interrupted >> \"$f\"; [ -n \"$cur\" ] && echo \"$cur 130\" >> \"$f\"; exit 130' INT\ndb=0\n"
     );
@@ -426,8 +389,8 @@ fn session_script(
         ));
         if let Some(every) = keepalive {
             script.push_str(&format!(
-                // Not on INT: that would replace the trap above, and Ctrl-C
-                // would carry on to the next step.
+                // Not on INT: that would replace the trap above, and Ctrl-C would carry on to the
+                // next step.
                 "(while sleep {}; do {REFRESH}; done) >/dev/null 2>&1 & ka=$!\ntrap 'kill $ka 2>/dev/null' EXIT\ntrap 'exit 143' TERM\n",
                 every.as_secs().max(1)
             ));
@@ -542,19 +505,16 @@ fn echo_off(pty: &pty::Pty) -> bool {
     }
 }
 
-/// sudo asks again when a long build outlives it, or under an AUR helper. A
-/// build can print the same words, so what counts is who reads the answer.
+/// A build can print the same words, so what counts is who reads the answer.
 fn sudo_asks(pty: &pty::Pty) -> bool {
     pty.child.process_id().is_some_and(pty::sudo_waits)
 }
 
-/// Where background step `i` writes until the terminal is free.
 fn output_file(status_file: &std::path::Path, i: usize) -> std::path::PathBuf {
     format!("{}.{i}", status_file.display()).into()
 }
 
-/// A foreground and a background step can exit in either order. A held
-/// step never ran. Ignore a partial last write and duplicate interrupt records.
+/// Ignores held steps, a partial last write and duplicate interrupt records.
 fn exited_steps(status: &str) -> usize {
     status
         .split_inclusive('\n')
@@ -565,8 +525,7 @@ fn exited_steps(status: &str) -> usize {
         .len()
 }
 
-/// The step that has the terminal: the last one said to be running, until
-/// its exit code is there.
+/// The last one said to be running, until its exit code is there.
 pub(super) fn foreground(status: &str) -> Option<usize> {
     let mut now = None;
     for line in status.lines() {
@@ -579,8 +538,7 @@ pub(super) fn foreground(status: &str) -> Option<usize> {
     now
 }
 
-/// `<index> <exit code>` lines, as `session_script` writes them; `held` is
-/// `None` (#85).
+/// `<index> <exit code>`, as `session_script` writes them; `held` is `None`.
 pub(super) fn parse_status(l: &str) -> Option<(usize, Option<i32>)> {
     let (i, code) = l.split_once(' ')?;
     let code = match code.trim() {
@@ -596,11 +554,7 @@ fn report_session_error(log: &mut UpdateLog, events: &mpsc::Sender<ExecEvent>, e
     let _ = events.send(ExecEvent::Failed(detail));
 }
 
-/// Spawn one command on a fresh pty; pump its output bytes to `events` and
-/// forwarded key bytes from `input` into it until it exits.
-/// ponytail: pty size is fixed at spawn — a mid-run terminal resize keeps the
-/// old wrap width. Resize plumbing is the upgrade path if it ever bites.
-/// `current` is the step running now, from the status file.
+// ponytail: the pty keeps its first size; a terminal resized mid-run keeps the old wrap width.
 fn run_step<'a>(
     argv: &[String],
     (rows, cols): (u16, u16),
@@ -621,7 +575,6 @@ fn run_step<'a>(
         events.clone(),
     );
 
-    // Drain forwarded keys into the pty while the child runs.
     let mut previous = None;
     let mut password = false;
     let (mut looked, mut asks) = (Instant::now(), false);
@@ -704,11 +657,10 @@ fn run_step<'a>(
         .map_err(|err| format!("wait failed: {err}"))
 }
 
-/// How long to go on reading once the command itself has ended.
 const DRAIN: Duration = Duration::from_secs(1);
 
-/// Until the pty ends, or until it is quiet after `done`: a service that a
-/// command left behind keeps the pty open for as long as it lives.
+/// Or until it is quiet after `done`: a service left behind keeps the pty open for as long as it
+/// lives.
 fn spawn_pump(
     mut reader: Box<dyn Read + Send>,
     fd: Option<std::os::fd::RawFd>,
@@ -731,7 +683,7 @@ fn spawn_pump(
                 continue;
             }
             match reader.read(&mut buf) {
-                // 0 = EOF; Err = pty closed (EIO on Linux) — both are done.
+                // EIO is how Linux says the pty closed.
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if let Some(recorder) = &mut recorder {
@@ -808,7 +760,6 @@ mod tests {
         }
     }
 
-    /// A service a command left behind holds the pty for as long as it lives.
     #[test]
     fn a_left_behind_process_does_not_hold_the_run() {
         let started = Instant::now();
@@ -827,10 +778,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
-    /// The keepalive must not fire for a run that never escalates — a plan of
-    /// flatpak steps asks for no password, so priming one would be a prompt
-    /// the run does not need (#24). The privileged path is not exercised here
-    /// on purpose: it would ask the machine running the tests for a password.
+    /// The privileged path is not tested: it would ask this machine for a password.
     #[test]
     fn an_unprivileged_plan_is_never_primed() {
         let dir = std::env::temp_dir().join(format!("paclens-exec-noprime-{}", std::process::id()));
@@ -1019,7 +967,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// It could draw pacman's question over another one (#27).
     #[test]
     fn a_background_step_cannot_reach_the_terminal() {
         let dir = std::env::temp_dir().join(format!("paclens-exec-notty-{}", std::process::id()));
@@ -1161,9 +1108,6 @@ mod tests {
         assert!(script.contains("exit 130' INT"), "{script}");
     }
 
-    /// The bug this pins: each step got a fresh pty, and sudo caches a
-    /// password per terminal session, so pacman and paru each asked again.
-    /// Every step now shares one terminal.
     #[test]
     fn interrupt_logs_only_the_started_pre_hook_or_package() {
         for pre in [true, false] {
@@ -1188,7 +1132,7 @@ mod tests {
                     && log.contains("later: not run — cancelled"),
                 "{log}"
             );
-            // An interrupted database step still holds the next one for retry (#85).
+            // An interrupted database step still holds the next one.
             let expected = if pre {
                 "cancelled"
             } else {
@@ -1246,8 +1190,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// End-to-end through a real pty: `sh` echoes, reads forwarded input
-    /// (which the pty echoes back — a real terminal), and exits 0.
     #[test]
     fn session_streams_pty_output_and_forwards_keys() {
         let dir = std::env::temp_dir().join(format!("paclens-exec-tui-{}", std::process::id()));

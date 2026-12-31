@@ -1,11 +1,5 @@
-//! The live view's run plumbing (#81): which steps get the view, and the
-//! last-run transcript it leaves behind.
-//!
-//! The transcript is written in `script(1)`'s format — a `.out` with a
-//! `Script started on …` header and a `.timing` of `<delta> <len>` lines — the
-//! same shape as the fixture in `tests/fixtures/pacman-run`, so
-//! `examples/replay` plays the last real run. Last run only, mode 0600,
-//! replaced each time.
+//! The live view's run, and the last-run transcript in `script(1)`'s format, which
+//! `examples/replay` plays.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -34,16 +28,13 @@ use super::render::closing;
 use super::screen::Settler;
 use super::screen_line::{answering, may_be_question, question_rows};
 
-/// The last run's raw pty output, `script(1)` style.
 pub const TRANSCRIPT: &str = "pacman-last.out";
-/// The `<delta> <len>` timing lines matching [`TRANSCRIPT`].
+/// `<delta> <len>` lines, for [`TRANSCRIPT`].
 pub const TRANSCRIPT_TIMING: &str = "pacman-last.timing";
 /// The pacman.log lines this run produced.
 pub const TRANSCRIPT_LOG: &str = "pacman-last.log";
 
-/// Does this step run a pacman transaction? An escalation tool in front
-/// (`sudo pacman …`) is skipped; anything else (`paru`, `flatpak`) is not
-/// pacman, whoever runs it.
+/// `sudo pacman …` counts; `paru` and `flatpak` do not.
 pub fn is_pacman_transaction(argv: &[String]) -> bool {
     let mut rest = argv.iter();
     let mut program = rest.next();
@@ -57,27 +48,22 @@ pub struct ViewOptions {
     pub styles: Styles,
     /// stdout is a TTY: draw the live region. Otherwise print settled lines.
     pub live: bool,
-    /// stdin is a TTY: raw mode and key polling only then — crossterm fails
-    /// with "Failed to initialize input reader" without one.
+    /// Raw mode and key polling only on a TTY: crossterm fails without one.
     pub keys: bool,
-    /// name → version from the scan cache; empty if there is none.
+    /// Name to version; empty without a scan cache.
     pub installed: HashMap<String, String>,
-    /// pacman.log.
     pub log: PathBuf,
     /// Where it ended before the run, for [`crate::executor::LOG_FROM`].
     pub log_from: String,
     pub transcript_dir: Option<PathBuf>,
-    /// `sudo -v` was done on our terminal before the run (`update`): a
-    /// `sudo` step shares our session so it finds that timestamp, and the
-    /// run asks for one password, not two (#82).
+    /// `sudo -v` was done on our terminal: a `sudo` step then shares our session, and the run asks
+    /// for one password.
     pub primed: bool,
-    /// Full auto is on (#27): the `--auto-session` file that says which kind
-    /// of step runs. pacman's routine question is answered here.
+    /// The `--auto-session` file that says which kind of step runs. pacman's routine question is
+    /// answered here.
     pub auto: Option<PathBuf>,
 }
 
-/// Runs pacman transactions under the live view, every other step as the
-/// plain terminal runner does.
 pub struct ViewRunner {
     pub opts: ViewOptions,
 }
@@ -126,20 +112,18 @@ impl StepRunner for ViewRunner {
         InteractiveRunner.run_captured(argv)
     }
 
-    /// The view's own title names the command.
     fn announces(&self, argv: &[String]) -> bool {
         !is_pacman_transaction(argv)
     }
 }
 
 const TICK: Duration = Duration::from_millis(50);
-/// An unfinished line and no output for this long: pacman waits for an
-/// answer.
+/// An unfinished line and no output for this long: pacman waits for an answer.
 const IDLE: Duration = Duration::from_millis(300);
 /// How long keys typed at no question keep full auto from answering the next.
 const TYPED_AHEAD: Duration = Duration::from_secs(2);
 
-/// Raw mode for as long as it lives — restored on every return path and on
+/// Raw mode for as long as it lives, restored on every return path and on
 /// unwinding.
 pub(crate) struct RawGuard;
 
@@ -156,7 +140,6 @@ impl Drop for RawGuard {
     }
 }
 
-/// pacman.log from where it ended when the run started.
 pub(crate) struct LogTail {
     file: Option<File>,
     lines: LineBuffer,
@@ -174,8 +157,7 @@ impl LogTail {
         }
     }
 
-    /// Can what `path` gets now be seen? Not when it is unreadable, was
-    /// rotated away or cut in place.
+    /// Not when it is unreadable, was rotated away or cut in place.
     pub(crate) fn follows(&self, path: &Path) -> bool {
         let Some(mut file) = self.file.as_ref() else {
             return false;
@@ -197,9 +179,7 @@ impl LogTail {
     }
 }
 
-/// Run `argv` on a pty under the live view and return its exit code (`None`
-/// for a signal). The child sees a real terminal the size of ours; keys go
-/// to it unchanged, Ctrl-C included.
+/// `None`: ended by a signal. Keys go to the child unchanged, Ctrl-C included.
 pub fn run(
     argv: &[String],
     opts: &ViewOptions,
@@ -226,8 +206,7 @@ pub fn run(
             })
             .ok()
     });
-    // Folded is not hidden only if it can be read back (design §13,
-    // 2026-10-16): with no transcript, pacman's lines stay as printed.
+    // Folding pacman's lines hides them unless there is a transcript to read them back from.
     let live = opts.live && transcript.is_some();
     if let Some(err) = &lost {
         writeln!(
@@ -253,10 +232,8 @@ pub fn run(
         }
     });
 
-    // After the reader and its channel, so it drops before them: an early
-    // return waits for the child while its output is still drained (a child
-    // blocked on a full pty would never exit), and before `pty`, whose
-    // master fd it borrows.
+    // Declared after the reader and `pty`, so it drops first: an early return waits for the child,
+    // which would never exit on a full pty nobody drains.
     let mut input = Input {
         writer: pty.writer.take(),
         pid: pty.child.process_id(),
@@ -274,7 +251,6 @@ pub fn run(
     };
     let mut model = Run::new(&shown, medians, opts.installed.clone());
     let mut painter = Painter::new(live, rows, cols);
-    // The painter hides the cursor; this shows it again on any way out.
     // Lazy: an eager guard would drop at once and write to stdout in plain mode.
     let _cursor = live.then(|| CursorGuard);
     if opts.keys {
@@ -363,9 +339,8 @@ pub fn run(
         {
             size = (c, r);
             painter.resize(r, c);
-            // A shared sudo saw the resize on our terminal first and told
-            // pacman, which may read this pty's size before it changes: its
-            // width then catches up on the next resize (sudo 1.9.17p2).
+            // A shared sudo may tell pacman of the resize before this pty changes; its width then
+            // catches up on the next one.
             pty.resize(r, c);
             settler.resize(c);
         }
@@ -378,9 +353,7 @@ pub fn run(
     };
 
     drop(input);
-    // The child is gone: close the pty so the reader sees EOF, take what it
-    // still had, then the log to its end — pacman can write `transaction
-    // started` and exit between two ticks.
+    // The reader needs the closed pty to see EOF, and pacman can log and exit between two ticks.
     drop(pty.close());
     let now = start.elapsed();
     while let Ok(bytes) = rx.recv_timeout(Duration::from_millis(200)) {
@@ -413,8 +386,7 @@ pub fn run(
         .unwrap_or_default();
     let lines = closing(&model, cols, &transcript_path, &opts.styles);
     painter.close(out, &model, &lines)?;
-    // Folded is not hidden only if it can be read back (design §13,
-    // 2026-10-16): a transcript that stopped short says so.
+    // A transcript that stopped short says so: the folded lines cannot be read back.
     drop(_raw);
     if let Some(err) = transcript.as_ref().and_then(|t| t.lost.as_ref()) {
         writeln!(out, "paclens: the transcript is incomplete ({err})")?;
@@ -422,25 +394,20 @@ pub fn run(
     Ok(code)
 }
 
-/// Does this step share our session ([`spawn_shared`])? Only a `sudo` step
-/// after a `sudo -v` here, and only if `fresh` — checked now, not at priming:
-/// the timestamp may have lapsed since. Lapsed, the step gets its own session
-/// and sudo asks inside the view.
+/// `fresh` is checked now, as the timestamp may have lapsed. Then the step gets its own session and
+/// sudo asks inside the view.
 fn shares(primed: bool, argv: &[String], fresh: impl FnOnce() -> bool) -> bool {
     primed && argv.first().is_some_and(|p| p == "sudo") && fresh()
 }
 
-/// `sudo -n …`: a shared sudo that would still ask (the timestamp went
-/// between the check and the step, or the command's rule wants its own
-/// password) would ask on our terminal, where the raw view reads the keys.
-/// `-n` makes it fail instead, with sudo's own message on the pty.
+/// A shared sudo that still asks would do so on our terminal, where the view reads the keys. `-n`
+/// makes it fail instead.
 fn never_ask(argv: &[String]) -> Vec<String> {
     let mut out = argv.to_vec();
     out.insert(1, "-n".to_string());
     out
 }
 
-/// The keys' way into the child, and what an early return does with it.
 struct Input {
     writer: Option<Box<dyn Write + Send>>,
     /// The child, until it is reaped: after that its pid may be reused.
@@ -468,10 +435,8 @@ impl Input {
 }
 
 impl Drop for Input {
-    /// On an early return the child still runs. Its input closes without a
-    /// word (portable-pty would send `\n` and EOF, and a waiting `[Y/n]`
-    /// reads that as yes), it is hung up, and waited for: the next step must
-    /// not start while pacman still holds its lock.
+    /// The child still runs. Its input closes without a word, as `\n` would answer yes; it is hung
+    /// up and waited for, so no next step starts while pacman holds its lock.
     fn drop(&mut self) {
         if let Some(pid) = self.pid {
             let writer = self.writer.take();
@@ -487,9 +452,8 @@ impl Drop for Input {
     }
 }
 
-/// The signal a key stands for when the pty is nobody's terminal and the
-/// line discipline cannot raise it ([`spawn_shared`]). Not ^Z: it would stop
-/// sudo, and sudo stops our whole process group with it.
+/// For a [`spawn_shared`] pty, which raises no signals itself. Not ^Z: it would stop sudo, and with
+/// it our whole process group.
 fn signal_for(bytes: &[u8]) -> Option<i32> {
     match bytes {
         [0x03] => Some(libc::SIGINT),
@@ -498,8 +462,6 @@ fn signal_for(bytes: &[u8]) -> Option<i32> {
     }
 }
 
-/// pty output that arrived `at`: into the transcript, the screen, the model
-/// and (plain mode) stdout.
 fn take(
     bytes: &[u8],
     at: Duration,
@@ -535,9 +497,7 @@ pub(crate) fn read_log(
     }
 }
 
-/// The last-run transcript. Writes after [`Transcript::create`] are best
-/// effort: a failure never stops the run, but the first one is kept in
-/// `lost` so the end can say the transcript is incomplete.
+/// Best effort: a failed write never stops the run, but the first error is kept in `lost`.
 pub struct Transcript {
     out: File,
     timing: File,
@@ -547,8 +507,6 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    /// Create (or replace) the three files in `dir`, private to the user, and
-    /// write the `Script started on …` header naming `command` and the width.
     pub fn create(dir: &Path, command: &str, cols: u16) -> io::Result<Self> {
         let mut out = private_file(&dir.join(TRANSCRIPT))?;
         let timing = private_file(&dir.join(TRANSCRIPT_TIMING))?;
@@ -567,7 +525,7 @@ impl Transcript {
         })
     }
 
-    /// Append pty output that arrived `at` (since the run started).
+    /// `at`: since the run started.
     pub fn record(&mut self, at: Duration, bytes: &[u8]) {
         let delta = at.saturating_sub(self.last);
         self.last = at;
@@ -581,7 +539,6 @@ impl Transcript {
         }
     }
 
-    /// Append one pacman.log line.
     pub fn log_line(&mut self, line: &str) {
         if let Err(err) = writeln!(self.log, "{line}") {
             tracing::warn!(error = %err, "transcript log write failed");
@@ -590,13 +547,12 @@ impl Transcript {
     }
 }
 
-/// Bracket pacman's step in a session where every step shares one pty (the
-/// dashboard's console). A terminal ignores an OSC it does not know.
+/// Marks around pacman's step where all steps share one pty. A terminal ignores an OSC it does not
+/// know.
 pub const RECORD: &str = "\x1b]7727;record\x07";
 pub const RECORD_END: &str = "\x1b]7727;ended_\x07";
 
-/// Keeps the transcript of the step between the two marks, as [`run`] does
-/// for its own pty, so a failure in the dashboard can be read back too (#84).
+/// Keeps the transcript of the step between the two marks.
 pub struct Recorder {
     dir: PathBuf,
     log: PathBuf,
@@ -669,8 +625,7 @@ impl Recorder {
     }
 }
 
-/// Open `path` for writing, truncated, mode 0600 — also when it already
-/// existed with wider permissions, so a replaced file stays private.
+/// 0600 even when the file already existed with wider permissions.
 fn private_file(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .create(true)
@@ -740,8 +695,6 @@ mod tests {
         );
     }
 
-    /// An early return hangs the child up, reaps it, and closes its input
-    /// without an answer.
     #[test]
     fn an_early_return_hangs_up_and_reaps() -> anyhow::Result<()> {
         let dir = temp_dir("early");
@@ -760,9 +713,8 @@ mod tests {
             shared: false,
         });
         assert_eq!(fs::read_to_string(&seen)?.trim(), "hup");
-        // The hangup wins the race to the child either way: what proves no
-        // answer went is the muted EOF the writer's drop checks.
-        // SAFETY: termios is plain data, filled by tcgetattr.
+        // The hangup reaches the child first either way; only the muted EOF proves that no answer
+        // went. SAFETY: termios is plain data, filled by tcgetattr.
         let mut t: libc::termios = unsafe { std::mem::zeroed() };
         let fd = pty.master_fd().unwrap_or(-1);
         assert_eq!(unsafe { libc::tcgetattr(fd, &mut t) }, 0);
@@ -783,7 +735,6 @@ mod tests {
         assert_eq!(signal_for(&[0x03, 0x03]), None);
     }
 
-    /// Whatever the reads cut in two, only the marked step is kept (#84).
     #[test]
     fn a_recorder_keeps_the_bytes_between_the_marks() {
         let dir = temp_dir("recorder");
@@ -851,7 +802,6 @@ mod tests {
     #[test]
     fn transcript_is_private_and_replaced() {
         let dir = temp_dir("replaced");
-        // A leftover with wide permissions must come back private.
         fs::write(dir.join(TRANSCRIPT), "old run").unwrap();
         fs::set_permissions(dir.join(TRANSCRIPT), fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -906,7 +856,6 @@ mod tests {
         assert!(chrono::DateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%:z").is_ok());
         assert_eq!(body, "[sudo] password for me: \r\n");
 
-        // Deltas since the previous record, six decimals, then byte count.
         assert_eq!(
             fs::read_to_string(dir.join(TRANSCRIPT_TIMING)).unwrap(),
             "0.226000 24\n4.122530 2\n"
@@ -958,7 +907,6 @@ mod tests {
         assert!(recorded.contains(" core"));
     }
 
-    /// A `Write` the test can read while `run` still holds it.
     #[derive(Clone, Default)]
     struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -990,8 +938,7 @@ mod tests {
     #[test]
     fn log_lines_written_just_before_exit_are_read() {
         let (o, _) = opts("log");
-        // ponytail: the race (log line, exit, between two ticks) cannot be
-        // forced from here; this pins the outcome, not the post-exit read.
+        // The race (log line and exit between two ticks) cannot be forced from here.
         let log = o.log.display();
         let script = format!(
             "echo '[2026-10-20T10:00:01+0530] [PACMAN] Running pacman -S foo' >> {log}; \

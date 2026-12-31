@@ -1,11 +1,3 @@
-//! `paclens migrate <name>` — the migration advisory report
-//! and, with `--run`, its execution.
-//!
-//! The report is read-only. `--run` executes exactly the copy plan it just
-//! showed — backups first, `cp -aT` per pair, never an `rm` — then prints the
-//! rollback instructions and offers the source-side removal behind its own
-//! `[y/N]` after the user has verified the target works.
-
 use std::io::Write;
 use std::path::Path;
 
@@ -63,9 +55,6 @@ pub fn run(
     execute_flow(config, &scan, &report, candidate, stdin_is_tty, styles)
 }
 
-/// The execution half: plan → confirm → copy → rollback block → offer
-/// the source removal in-flow (user decision 2026-07-14). P4 intact — the
-/// exact commands print before anything runs.
 fn execute_flow(
     config: &Config,
     scan: &ScanResult,
@@ -106,7 +95,7 @@ fn execute_flow(
 
     println!();
     let mut log = UpdateLog::open_default()?;
-    // No privilege tool: migration copy steps never escalate.
+    // Copy steps never escalate.
     let exec = executor::execute(&plan, &InteractiveRunner, &mut log, None);
     println!();
     if exec.succeeded() != plan.steps.len() {
@@ -120,7 +109,6 @@ fn execute_flow(
 
     print!("{}", render_rollback(report, &home, &backup_dir, styles));
 
-    // In-flow removal offer (roadmap: user confirms after verifying).
     println!(
         "\n{}",
         styles.summary_updates(&format!(
@@ -177,12 +165,10 @@ pub(super) fn read_answer() -> anyhow::Result<String> {
     Ok(answer)
 }
 
-/// Does this answer to `[y/N]` mean yes? Default is no.
 pub(super) fn accepts(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// The exact commands `--run` will execute (P1), pure for testing.
 fn render_exec_plan(plan: &ActionPlan, backup_dir: Option<&Path>, s: &Styles) -> String {
     let mut out = String::new();
     out.push_str(&format!("\n{}\n", s.title("execution plan")));
@@ -205,7 +191,6 @@ fn render_exec_plan(plan: &ActionPlan, backup_dir: Option<&Path>, s: &Styles) ->
     out
 }
 
-/// The rollback block shown after the copy run, pure for testing.
 fn render_rollback(report: &MigrationReport, home: &Path, backup_dir: &Path, s: &Styles) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -218,7 +203,6 @@ fn render_rollback(report: &MigrationReport, home: &Path, backup_dir: &Path, s: 
     out
 }
 
-/// Match by display name, native package name, or Flatpak app id.
 fn find<'a>(overlaps: &'a [OverlapCandidate], name: &str) -> Option<&'a OverlapCandidate> {
     let n = name.to_lowercase();
     let mut matches = overlaps.iter().filter(|o| {
@@ -234,9 +218,7 @@ fn find<'a>(overlaps: &'a [OverlapCandidate], name: &str) -> Option<&'a OverlapC
     matches.next().is_none().then_some(first)
 }
 
-/// The report. Under `--run` the execution plan follows with the exact,
-/// backed-up commands, so the manual steps — the same copy without the
-/// backup — are left out rather than shown twice with different safety.
+/// Under `--run` the manual steps are left out: they are the same copy without the backup.
 fn render_report(
     r: &MigrationReport,
     candidate: &OverlapCandidate,
@@ -325,8 +307,6 @@ fn render_report(
     out
 }
 
-/// The final step: what removing the *source* side would look like — phrased
-/// as something to consider, never a command paclens runs.
 fn removal_hint(direction: Direction, candidate: &OverlapCandidate) -> String {
     match direction {
         Direction::ToFlatpak => {
@@ -445,7 +425,6 @@ mod tests {
         assert!(text.contains("[confirmed]"), "{text}");
         assert!(text.contains("~/.mozilla  1.12 GiB"), "{text}");
         assert!(text.contains("(skip — cache regenerates)"), "{text}");
-        // Steps: close, one cp (cache skipped), verify, removal hint.
         assert!(text.contains("1. close Firefox everywhere"), "{text}");
         assert!(
             text.contains("2. cp -aT ~/.mozilla ~/.var/app/org.mozilla.firefox/.mozilla"),
@@ -455,13 +434,10 @@ mod tests {
         assert!(text.contains("3. launch the flatpak side"), "{text}");
         assert!(text.contains("paclens why firefox"), "{text}");
         assert!(text.contains("! close Firefox"), "{text}");
-        // The report never claims paclens copies nothing: --run does.
         assert!(!text.contains("advisory only"), "{text}");
         assert!(text.contains("--run creates new profiles"), "{text}");
         assert!(!text.contains("--run copies these with a backup"), "{text}");
 
-        // Under --run the backed-up plan follows, so the manual copy is not
-        // shown a second time — but the warnings still are.
         let run = render_report(&r, &candidate(), true, &plain());
         assert!(!run.contains("manual steps"), "{run}");
         assert!(!run.contains("cp -aT"), "{run}");

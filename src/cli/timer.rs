@@ -1,7 +1,3 @@
-//! `paclens timer on|off|status`: the systemd user timer, without copying
-//! files by hand (#88). paclens stays a program that runs and ends (design
-//! §5); systemd does the waiting.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -35,7 +31,6 @@ pub enum TimerCommand {
 
 const SERVICE: &str = "paclens.service";
 const TIMER: &str = "paclens.timer";
-/// First line of both files: what `on` replaces and `off` removes.
 const MARK: &str = "# Written by `paclens timer on`; `paclens timer off` removes it.\n";
 
 fn parse_every(text: &str) -> Result<String, String> {
@@ -49,8 +44,7 @@ fn parse_every(text: &str) -> Result<String, String> {
     }
 }
 
-/// A double-quoted value for a unit file, with systemd's `%` specifiers and
-/// the quoting characters escaped.
+/// Also escapes systemd's `%` specifiers.
 fn quoted(text: &str) -> String {
     let text = text
         .replace('\\', "\\\\")
@@ -59,8 +53,7 @@ fn quoted(text: &str) -> String {
     format!("\"{text}\"")
 }
 
-/// The service and the timer. `PATH` is written down because systemd's own
-/// does not have `~/.cargo/bin` and the like, where half the sources live.
+/// `PATH` is written down because systemd's own lacks `~/.cargo/bin` and the like.
 fn units(exe: &str, path: &str, every: &str, args: &[String]) -> (String, String) {
     let exe = quoted(exe).replace('$', "$$");
     let args: String = args.iter().map(|a| format!(" {a}")).collect();

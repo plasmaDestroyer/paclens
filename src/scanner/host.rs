@@ -1,22 +1,12 @@
 use super::*;
 
-/// Where a kernel's modules live. Gone means the running kernel's were
-/// removed by an upgrade — anything not already loaded cannot load (#3).
+/// When the running kernel's folder is gone, modules not already loaded cannot load.
 pub(super) const MODULES_DIR: &str = "/usr/lib/modules";
 
-/// `uname -r` without a subprocess.
 pub(super) const OSRELEASE: &str = "/proc/sys/kernel/osrelease";
 
-/// Processes still mapping files an upgrade deleted (#4).
-///
-/// Reads `/proc/<pid>/maps` and `/proc/<pid>/cgroup` directly rather than
-/// depending on `lsof` or `needrestart`. Another user's processes are not
-/// readable without privilege, and paclens does not take any to look — so
-/// this sees the caller's own processes, and the surfaces say so rather than
-/// implying the machine was searched.
-///
-/// ponytail: reads each `maps` file whole and stops at the first mapping that
-/// matters — one finding per process is all the report uses.
+/// Only the caller's own processes: others are unreadable without privilege, and the screens say
+/// so.
 pub(super) fn find_stale_processes() -> (Vec<crate::analyzer::services::StaleProcess>, bool) {
     use crate::analyzer::services::{StaleProcess, mapping_matters, unit_from_cgroup};
 
@@ -36,9 +26,6 @@ pub(super) fn find_stale_processes() -> (Vec<crate::analyzer::services::StalePro
             continue;
         };
         checked = true;
-        // The first mapping that matters is all the report uses: one file
-        // names the reason, and the rest of a process's maps say the same
-        // thing.
         let Some(file) = maps.lines().find_map(|line| {
             let line = line.strip_suffix(" (deleted)")?;
             let mut fields = line.split_whitespace();
@@ -66,7 +53,6 @@ pub(super) fn find_stale_processes() -> (Vec<crate::analyzer::services::StalePro
     (out, checked)
 }
 
-/// The units paclens itself runs inside.
 pub fn own_units() -> Vec<String> {
     crate::analyzer::services::own_units(std::process::id(), |pid| {
         let read = |file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}")).ok();
@@ -76,9 +62,8 @@ pub fn own_units() -> Vec<String> {
     })
 }
 
-/// Services of this user that can be restarted now, read live since a scan
-/// can predate the update; and the names of the stale ones left out, because
-/// a restart would end the session or paclens itself, or they are apps.
+/// Read live, since a scan can predate the update. Also names the stale ones left out: a restart
+/// would end the session or paclens, or they are apps.
 pub fn restartable_units() -> (Vec<crate::analyzer::StaleUnit>, Vec<String>) {
     let own = own_units();
     let (units, kept): (Vec<_>, Vec<_>) = crate::analyzer::stale_units(&find_stale_processes().0)
@@ -87,16 +72,8 @@ pub fn restartable_units() -> (Vec<crate::analyzer::StaleUnit>, Vec<String>) {
     (units, kept.into_iter().map(|u| u.unit).collect())
 }
 
-/// Walk the config dirs for `.pacnew` / `.pacsave` leftovers (#2).
-///
-/// Bounded rather than unlimited: `/etc` is shallow, and a runaway walk of a
-/// bind-mounted tree would turn a scan into a chore. Unreadable directories
-/// are skipped silently — several under `/etc` are root-only by design, and
-/// paclens does not elevate to look at configs.
-///
-/// ponytail: std::fs recursion, no walkdir dependency and no `find`
-/// subprocess. Symlinked directories are not followed, which is what keeps
-/// this from looping.
+/// Unreadable folders are skipped: paclens does not elevate to look at configs. Symlinks are not
+/// followed, or it could loop.
 pub(super) fn find_pacfiles(dirs: &[String]) -> (Vec<crate::analyzer::pacfiles::PacFile>, bool) {
     use crate::analyzer::pacfiles::{PacFile, PacFileKind};
     const MAX_DEPTH: usize = 8;
@@ -158,9 +135,6 @@ pub(super) fn find_pacfiles(dirs: &[String]) -> (Vec<crate::analyzer::pacfiles::
     (out, complete)
 }
 
-/// The running kernel, as two facts read from the system. Whether they add up
-/// to "reboot required" is the analyzer's call (P5) — this only measures, the
-/// way it measures cache sizes.
 pub fn read_running_kernel() -> Option<crate::analyzer::kernel::RunningKernel> {
     let release = std::fs::read_to_string(OSRELEASE).ok()?.trim().to_string();
     if release.is_empty() {
@@ -185,13 +159,11 @@ pub fn boot_time() -> Option<DateTime<chrono::FixedOffset>> {
     crate::analyzer::kernel::boot_time(&std::fs::read_to_string("/proc/stat").ok()?)
 }
 
-/// The end of pacman's log, or nothing when it cannot be read.
 pub fn pacman_log() -> String {
     use crate::cli::history::{TAIL_BYTES, pacman_log_path, read_tail};
     read_tail(pacman_log_path(), TAIL_BYTES).unwrap_or_default()
 }
 
-/// Where pacman's log ends now, for [`pacman_log_after`].
 pub fn pacman_log_mark() -> String {
     log_mark(crate::cli::history::pacman_log_path())
 }
@@ -201,8 +173,7 @@ pub(super) fn log_mark(path: &Path) -> String {
     std::fs::metadata(path).map_or_else(|_| String::new(), |m| format!("{}:{}", m.ino(), m.len()))
 }
 
-/// What pacman logged since `mark`. `None` when the log was replaced or cut
-/// since: nothing says then what is new.
+/// `None` when the log was replaced or cut since: nothing says then what is new.
 pub fn pacman_log_after(mark: &str) -> Option<String> {
     log_after(crate::cli::history::pacman_log_path(), mark)
 }
@@ -222,8 +193,6 @@ pub(super) fn log_after(path: &Path, mark: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&new).into_owned())
 }
 
-/// What a run is compared with once it is over: did it change packages, and
-/// is a reboot due that was not before?
 #[derive(PartialEq, Eq)]
 pub struct Before {
     pub(super) db: Option<std::time::SystemTime>,
@@ -246,9 +215,8 @@ impl Before {
     }
 }
 
-/// Why `name` must not be removed right now: one of its programs is running
-/// (#48). The graph cannot see this: a desktop session nothing depends on
-/// reads as "likely safe". Not being able to look is a reason too.
+/// The graph cannot see a running program: a desktop session reads as "likely safe". Not being able
+/// to look is a reason too.
 pub fn in_use(runner: &dyn CommandRunner, name: &str) -> Option<String> {
     in_use_at(runner, name, Path::new("/proc"))
 }

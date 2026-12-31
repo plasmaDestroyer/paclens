@@ -1,14 +1,3 @@
-//! `paclens status` — print a dashboard summary to stdout.
-//!
-//! Loads from the scan cache when fresh (else re-scans), then prints a headline
-//! (total pending updates) and an aligned per-source table: installed/update
-//! counts and availability, followed by the cache size and last-scan time. The
-//! `--check` prints just the cached count, for status bars.
-//!
-//! The per-source counts and the byte/time formatting are shared with the TUI
-//! dashboard (`crate::model::summarize`, `crate::format`) so the two never
-//! disagree (principle P5). Coloring goes through the shared `Styles`.
-
 use std::path::Path;
 
 use super::output::{self, OutputFormat};
@@ -38,8 +27,7 @@ fn notification(scan: &ScanResult, mode: Notifications) -> Option<String> {
     Some(format!("Updates found: {total}{suffix}"))
 }
 
-/// One timer tick. `update` also installs what needs no password and asks
-/// nothing, from the sources it allows (#88).
+/// `update` also installs what needs no password and asks nothing.
 pub fn background(config: &Config, update: Option<&SourceFilter>) -> anyhow::Result<()> {
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     let mut scan = scanner::scan_and_store(&runner, config)?;
@@ -69,7 +57,6 @@ pub fn background(config: &Config, update: Option<&SourceFilter>) -> anyhow::Res
     }
 }
 
-/// What an unattended update did, then what is still waiting.
 fn updated_line(report: &crate::executor::ExecutionReport, waiting: Option<String>) -> String {
     use crate::executor::StepStatus;
     let labels = |want: fn(&StepStatus) -> bool| {
@@ -109,7 +96,7 @@ pub fn run(
     )
     .ok()
     .and_then(|log| crate::analyzer::news::last_upgrade(&crate::analyzer::history::parse(&log)));
-    // Live, not from the scan: a lock outlives no cache (#5).
+    // Asked now: a lock in the scan would be out of date.
     let lock = scanner::probe_db_lock();
     let tool = crate::executor::sudo::detect(config);
     if format == OutputFormat::Json {
@@ -123,7 +110,7 @@ pub fn run(
     Ok(())
 }
 
-/// Counts use the same summary as the text table; unchecked is not zero.
+/// Unchecked is not zero.
 fn render_json(
     scan: &ScanResult,
     since: Option<chrono::DateTime<chrono::FixedOffset>>,
@@ -226,12 +213,8 @@ fn update_count(summary: &SourceSummary, failed: bool) -> Option<usize> {
     (summary.available && !failed).then_some(summary.updates)
 }
 
-/// `status --check`, for status bars: the pending count on one line, from
-/// the cache only — never a scan, so a bar can call it every few seconds.
-/// Exit 0 when up to date, 1 when updates are pending, 2 when the answer is
-/// unknown (no cache, a source whose check failed or never ran, or one read
-/// against a cached index — #17), or an `--only`/`--disable` id the cache
-/// does not know (#30).
+/// Reads only the cache, so a bar can call it every few seconds. Exit 0: up to date, 1: updates
+/// pending, 2: unknown.
 pub fn check(config: &Config, filter: &SourceFilter) -> std::process::ExitCode {
     let mut scan = scanner::cache::Cache::locate(config)
         .and_then(|c| c.read())
@@ -250,7 +233,6 @@ pub fn check(config: &Config, filter: &SourceFilter) -> std::process::ExitCode {
     std::process::ExitCode::from(code)
 }
 
-/// The pure half of [`check`].
 fn check_line(scan: Option<&ScanResult>) -> (String, u8) {
     let Some(scan) = scan else {
         return ("?".to_string(), 2);
@@ -266,22 +248,19 @@ fn check_line(scan: Option<&ScanResult>) -> (String, u8) {
     }) {
         return (format!("{total}+"), 2);
     }
-    // A cached index is a floor too, but what it found is pending (#17).
+    // A cached index is a floor too, but what it found is pending.
     if scan.sources.iter().any(|s| s.counts_floor()) {
         return (format!("{total}+"), if total > 0 { 1 } else { 2 });
     }
     (total.to_string(), u8::from(total > 0))
 }
 
-/// Build the whole status block. Pure (no IO) so the no-color rendering is
-/// deterministic and unit-testable.
 #[cfg(test)]
 fn render_status(scan: &ScanResult, s: &Styles) -> String {
     render_status_since(scan, None, &DbLock::Free, None, s, false)
 }
 
-/// [`render_status`], with news filtered to posts newer than `since` — the
-/// last upgrade, read from pacman's log by the caller.
+/// `since`: the last upgrade; older news is left out.
 fn render_status_since(
     scan: &ScanResult,
     since: Option<chrono::DateTime<chrono::FixedOffset>>,
@@ -323,7 +302,7 @@ fn render_status_since(
             unchecked.join(", ")
         ))
     } else if !cached.is_empty() {
-        // Not "up to date": nobody refreshed that index (#17).
+        // Not "up to date": nobody refreshed that index.
         let found = if total == 0 {
             "no updates found".to_string()
         } else {
@@ -354,19 +333,11 @@ fn render_status_since(
     )));
     out.push('\n');
 
-    // One row per source the scan found, in the order the scan lists them.
-    // Naming the sources here instead is how `cargo` came to be scanned,
-    // cached, and then invisible: a renderer that enumerates what it knows
-    // about cannot show a source added later (#11).
+    // One row per source in the scan; a list of names here would hide a source added later.
     for source in &sources {
         let id = source.id.clone();
         let summary = summarize(scan, |candidate| candidate == &id);
-        // Why a source cannot be updated, when that is more specific than
-        // "not found" — one answer, shared with the dashboard (P5).
         let reason = scan.unavailable_reason(&source.id);
-        // Flag the row itself whenever there is a note, working or not — a
-        // stale pin leaves the aur source fine, and the note alone is easy to
-        // read past.
         let warned = scan.source_warning(&source.id);
         out.push_str(&render_row_because(
             source.id.as_str(),
@@ -380,16 +351,13 @@ fn render_status_since(
     }
 
     out.push('\n');
-    // Why a source is degraded, and what fixes it. Shared with the TUI
-    // dashboard so the two can never word it differently (P5).
     for source in &sources {
         if let Some(note) = scan.source_note(&source.id) {
             out.push_str(&s.dim(&format!("  {note}")));
             out.push('\n');
         }
     }
-    // Packages no configured repo can reach: they never update again, and
-    // nothing else on this screen would say so (#78).
+    // Packages no configured repo can reach never update again.
     if let Some(line) = crate::analyzer::shadows::summary(&scan.shadows) {
         out.push_str(&s.dim(&format!("  {line}\n")));
     }
@@ -397,7 +365,6 @@ fn render_status_since(
         out.push_str(&s.summary_updates(&format!("  news: {}", r.item.title)));
         out.push_str(&s.dim(&format!(" {}\n", r.item.link)));
     }
-    // Same verdict the dashboard row reads (#6).
     let mirror = crate::analyzer::mirror::verdict(scan.mirror.as_ref());
     if let Some(note) = mirror.note() {
         let line = format!("  {note}");
@@ -420,12 +387,11 @@ fn render_status_since(
         out.push_str(&s.summary_updates(&format!("  {note}")));
         out.push('\n');
     }
-    // An update would stop on it, so it reads as an error (#5).
+    // An update would stop on it, so it reads as an error.
     if let Some(why) = lock.explain(tool) {
         out.push_str(&s.error(&format!("  {why}")));
         out.push('\n');
     }
-    // Same sentence the dashboard prints, from the same analyzer (#3).
     let reboot = crate::analyzer::reboot_status(scan.kernel.as_ref(), &scan.packages);
     if let Some(note) = reboot.note() {
         let line = format!("  reboot {note}");
@@ -450,9 +416,7 @@ fn render_status_since(
     out
 }
 
-/// One source's table row, right-aligning the numeric columns. The numbers are
-/// padded to the column width *before* styling so ANSI codes never break the
-/// alignment.
+/// Padded before styling, because escape codes would break the column width.
 #[cfg(test)]
 fn render_row(name: &str, summary: &SourceSummary, s: &Styles) -> String {
     render_row_because(
@@ -470,8 +434,7 @@ fn render_row(name: &str, summary: &SourceSummary, s: &Styles) -> String {
     )
 }
 
-/// [`render_row`], with an optional reason replacing the generic "not found"
-/// and a `warned` flag that marks the row even when the source still works.
+/// `reason` replaces "not found"; `warned` marks the row even when the source still works.
 fn render_row_because(
     name: &str,
     summary: &SourceSummary,
@@ -485,11 +448,8 @@ fn render_row_because(
     } else {
         format!("{:>9}", summary.installed)
     };
-    // A source with no update path checked nothing, so it has no count to
-    // show — "0" there would read as "none pending" (design §3).
-    // A count read against a cached index is a floor, and says so (#17).
+    // A source that checked nothing has no count: "0" would read as "none pending".
     let updates = if let Some(count) = row.updates {
-        // Digits keep their column; the marker gets its own (#17).
         let plus = if row.floor { "+" } else { " " };
         s.updates_count(&format!("{count:>6}{plus}"), count)
     } else {
@@ -504,7 +464,7 @@ fn render_row_because(
             (true, false, _) => s.available(),
             (true, true, _) => s.warned("ok"),
             (false, true, reason) => s.warned(reason.unwrap_or("not found")),
-            // An explained limitation — the source lists fine, it just cannot
+            // An explained limitation: the source lists fine, it just cannot
             // check for updates. The cell names what is missing; the note
             // below says what restores it.
             (false, false, Some(reason)) => s.unavailable_because(reason),
@@ -524,13 +484,10 @@ mod tests {
     };
     use chrono::Utc;
 
-    /// Piped styler: Unicode glyphs, no ANSI — deterministic and the prettiest
-    /// plain form (what `paclens status | cat` produces).
     fn plain_styles() -> Styles {
         Styles::resolve(false, ColorTheme::Dark, false)
     }
 
-    /// Forced-plain styler: ASCII glyphs, no ANSI (`--no-color`).
     fn ascii_styles() -> Styles {
         Styles::resolve(true, ColorTheme::Dark, true)
     }
@@ -766,8 +723,7 @@ mod tests {
         }
     }
 
-    /// A source listed but not checkable (cargo without cargo-update) is a
-    /// floor, never "up to date" — `--only cargo` must not print `0` (#30).
+    /// A source listed but not checkable is a floor, never "up to date".
     #[test]
     fn an_inventory_only_source_makes_the_count_a_floor() {
         let mut scan = scan_with(Vec::new(), Vec::new(), true);
@@ -783,8 +739,7 @@ mod tests {
         assert_eq!(check_line(Some(&scan)), ("0+".to_string(), 2));
     }
 
-    /// pacman's repo warnings go with pacman: `--only flatpak` must not say
-    /// "updates will fail" over a pacman repo (#30).
+    /// The repo warnings are pacman's and go with it.
     #[test]
     fn leaving_pacman_out_drops_its_repo_warnings() {
         let mut scan = scan_with(Vec::new(), Vec::new(), true);
@@ -802,12 +757,9 @@ mod tests {
         filter(&["flatpak"], &[]).narrow(&mut scan).unwrap();
         assert!(scan.packages.iter().all(|p| p.repo_version.is_none()));
         assert!(crate::analyzer::outranked::arch_summary(&scan).is_none());
-        // The reboot check still sees the installed kernel.
         assert!(scan.packages.iter().any(|p| p.name == "linux"));
     }
 
-    /// `--disable` a failing source and the count is an answer again; the
-    /// row, its updates and the headline all go with it (#30).
     #[test]
     fn a_narrowed_scan_counts_only_the_sources_asked_for() {
         let mut scan = scan_with(
@@ -899,8 +851,6 @@ mod tests {
             },
             &s,
         );
-        // Despite different number widths, the STATUS column starts at the same
-        // offset in both rows.
         assert_eq!(
             wide.find("● ok"),
             narrow.find("● ok"),
@@ -1004,9 +954,6 @@ mod tests {
         assert!(!render_status(&scan, &s).contains('\u{1b}'));
     }
 
-    /// A degraded aur source says which capability is missing and what
-    /// restores it. "not found" alone is the generic note design §3 rules out
-    /// — it tells you nothing about what to do next.
     #[test]
     fn a_missing_helper_reads_as_inactive_and_the_note_names_the_fix() {
         use crate::providers::aur::HelperChoice;
@@ -1022,8 +969,6 @@ mod tests {
         });
         scan.aur_helper = HelperChoice::None;
         let out = render_status(&scan, &ascii_styles());
-        // The row reads as inactive rather than broken — it lists AUR
-        // packages perfectly well, it just cannot check them (2026-09-12).
         let row = out
             .lines()
             .find(|l| l.trim_start().starts_with("aur "))
@@ -1033,7 +978,6 @@ mod tests {
             !row.contains("not found"),
             "the source is not missing: {row:?}"
         );
-        // No count, because nothing checked.
         assert!(row.contains('—'), "a count was claimed: {row:?}");
         assert!(
             out.contains("install paru, yay or pikaur for update detection"),
@@ -1041,14 +985,8 @@ mod tests {
         );
     }
 
-    /// Using a different helper than the one configured is exactly the
-    /// unexplained behaviour design §2 rules out, so it is said out loud even
-    /// though the source is working.
     #[test]
     fn packages_no_repo_can_reach_are_reported_before_an_update_runs() {
-        // The machine this was built on cannot demonstrate it any more — its
-        // repos were put back — so the positive path is exercised here: a
-        // CachyOS rebuild stranded when the repo that built it went away.
         let mut scan = scan_with(vec![pkg("a", SourceId::pacman())], Vec::new(), true);
         let mut php = pkg("php", SourceId::pacman());
         php.version = "8.5.10-2".to_string();
@@ -1062,7 +1000,6 @@ mod tests {
             "the finding is missing:\n{text}"
         );
         assert!(text.contains("CachyOS"), "who built it:\n{text}");
-        // And it is not counted as an available update, which it is not.
         assert!(!text.contains("1 update available"), "{text}");
     }
 
@@ -1079,9 +1016,6 @@ mod tests {
 
     #[test]
     fn inventory_only_sources_with_packages_get_a_row() {
-        // The bug this pins: the table named its rows, so `cargo` was
-        // scanned, cached, and then invisible. A source added later has to
-        // appear without this renderer learning its name.
         let mut scan = scan_with(vec![pkg("a", SourceId::pacman())], Vec::new(), true);
         scan.packages.push(pkg("tool", SourceId::cargo()));
         scan.sources.push(Source {
@@ -1094,8 +1028,6 @@ mod tests {
         });
         let text = render_status(&scan, &plain_styles());
         assert!(text.contains("cargo"), "no cargo row:\n{text}");
-        // The row says why it cannot update, in the width a table cell has…
-        // Inactive, not broken: "inventory" with no count, and no marker.
         let row = text
             .lines()
             .find(|l| l.trim_start().starts_with("cargo "))
@@ -1107,7 +1039,6 @@ mod tests {
             "the source is not missing: {row:?}"
         );
         assert!(row.contains('—'), "a count was claimed: {row:?}");
-        // …and the note below names the tool and how to get it.
         assert!(
             text.contains("install cargo-update"),
             "the note should name the tool:\n{text}"
@@ -1184,7 +1115,6 @@ mod tests {
         assert!(out.contains("staleness unknown"), "{out}");
         assert!(!out.contains("reflector"), "{out}");
 
-        // Current, or offline: no line at all.
         scan.mirror = Some(check(Some(1_793_902_445 - 600)));
         assert!(!render_status(&scan, &ascii_styles()).contains("mirror"));
         scan.mirror = None;
@@ -1213,7 +1143,6 @@ mod tests {
         assert!(out.contains("7.2.2-1-cachyos"), "{out}");
         assert!(out.contains("7.2.3-1-cachyos"), "{out}");
 
-        // Running what is installed: no row at all.
         scan.packages[0].version = "7.2.2-1".to_string();
         let out = render_status(&scan, &ascii_styles());
         assert!(
@@ -1222,8 +1151,6 @@ mod tests {
         );
     }
 
-    /// Nothing to explain, nothing printed — the note must not become a line
-    /// of permanent furniture on a healthy system.
     #[test]
     fn a_working_helper_prints_no_note() {
         use crate::providers::aur::{AurHelper, HelperChoice};
@@ -1242,8 +1169,6 @@ mod tests {
         assert!(!out.contains("no helper"), "{out}");
     }
 
-    /// No aur source configured at all → no aur row, and so no aur note
-    /// either, whatever the helper state happens to be.
     #[test]
     fn no_aur_source_means_no_note() {
         use crate::providers::aur::HelperChoice;
@@ -1253,9 +1178,6 @@ mod tests {
         assert!(!out.contains("aur"), "{out}");
     }
 
-    /// A stale pin leaves the source working, so the row would read a clean
-    /// "ok" and the note below it is easy to read straight past. The row
-    /// carries the warning marker itself.
     #[test]
     fn a_working_but_degraded_aur_row_is_marked() {
         use crate::providers::aur::{AurHelper, HelperChoice};
@@ -1279,7 +1201,6 @@ mod tests {
             .find(|l| l.trim_start().starts_with("aur"))
             .expect("aur row");
         assert!(row.ends_with("! ok"), "row was: {row:?}");
-        // pacman is healthy and must stay unmarked.
         let pacman = out
             .lines()
             .find(|l| l.trim_start().starts_with("pacman"))
@@ -1287,17 +1208,11 @@ mod tests {
         assert!(pacman.ends_with("* ok"), "row was: {pacman:?}");
     }
 
-    /// The marker rides on the note, not on availability: every state that
-    /// prints a note marks its row, and every state that does not, does not.
     #[test]
     fn the_marker_means_a_surprise_and_the_note_means_an_explanation() {
         use crate::providers::aur::{AurHelper, HelperChoice};
-        // These were coupled: anything with a note got the `!` marker. They
-        // are different questions (user decision 2026-09-12). The marker is
-        // for a source that *works* but is not what the config asked for —
-        // nothing else on the row would say so. A source missing its optional
-        // tool reads as unavailable already, and marking it says something
-        // went wrong when nothing did.
+        // The marker is for a source that works but is not what the config asked for. One missing
+        // its optional tool reads as unavailable already.
         let cases = [
             // choice, available, marker, note
             (HelperChoice::Detected(AurHelper::Paru), true, false, false),
@@ -1347,11 +1262,9 @@ mod tests {
         }
     }
 
-    /// brew's scan never refreshes its index (#17): its row and the summary
-    /// say the count is a floor, never "up to date".
+    /// brew's scan never refreshes its index, so its count is a floor.
     fn with_cached_brew(updates: Vec<PendingUpdate>) -> ScanResult {
         let mut scan = scan_with(vec![pkg("gcc", SourceId::brew())], updates, true);
-        // Every other source settled, so only the floor is in question.
         for s in &mut scan.sources {
             s.last_scanned = Some(scan.scanned_at);
         }

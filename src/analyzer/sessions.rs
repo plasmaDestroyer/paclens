@@ -1,28 +1,17 @@
-//! Update sessions read back from paclens's own update log (#79).
-//!
-//! The update log (design §11) records, per session, a start line, one
-//! outcome line per step, and a closing line — commands and exit codes only
-//! (§13, 2026-07-08). That is enough to say *that* a step failed, never
-//! *what* failed: no package is named here and none is guessed. A history
-//! row gets the step's exit code only when the session's whole window
-//! contains that row and no other (§13, 2026-11-20).
-//!
-//! Pure: text in, sessions out.
+//! Update sessions from paclens's own log. It says that a step failed, never which package.
 
 use chrono::{DateTime, FixedOffset};
 
 use crate::analyzer::history::{self, Run};
 use crate::executor::record::{PREFIX, Record};
 
-/// How one step ended, as the log recorded it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Exit(i32),
     Signal,
     Launch,
     Skipped,
-    /// `running …` with no outcome line after it: cancelled, crashed, or the
-    /// log was cut. Never read as success.
+    /// `running …` with no outcome line after it. Never read as success.
     Unrecorded,
 }
 
@@ -30,13 +19,11 @@ pub enum Outcome {
 pub struct Step {
     pub label: String,
     pub outcome: Outcome,
-    /// The first thing the log says of it: `running <command>`, or why it
-    /// did not run.
+    /// `running <command>`, or why it did not run.
     pub said: String,
 }
 
 impl Step {
-    /// The words for a step worth showing; `None` for a clean or skipped one.
     pub fn failure(&self) -> Option<String> {
         let label = &self.label;
         match self.outcome {
@@ -53,23 +40,19 @@ impl Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     pub started: DateTime<FixedOffset>,
-    /// The `update session complete` stamp; `None` when the log never closed
-    /// this session.
+    /// `None` when the log never closed this session.
     pub ended: Option<DateTime<FixedOffset>>,
-    /// Another session started while this one was open. The log carries no
-    /// session id, so whose step lines are whose cannot be told.
+    /// Another session started while this one was open: the log has no session id, so whose lines
+    /// are whose cannot be told.
     pub overlapped: bool,
-    /// Its window crosses a session in another day file (see
-    /// [`mark_crossing`]). Its own lines are certain — each session writes
-    /// its own file — but a run inside both windows could be either one's,
-    /// so it claims no row and denies none.
+    /// Its window crosses a session in another day file, so a run inside both could be either
+    /// one's. It claims no row and denies none.
     pub row_blocked: bool,
-    /// For a session with no end of its own: the `complete` line that
-    /// balanced its interleaved group. Every session started in the group has
-    /// ended by then, this one included — whichever `complete` was its own.
+    /// The `complete` that balanced its interleaved group: this session had ended by then,
+    /// whichever `complete` was its own.
     pub ended_by: Option<DateTime<FixedOffset>>,
     pub steps: Vec<Step>,
-    /// The run's own line in the log, from the versions that write one.
+    /// `None` in logs of older versions.
     pub record: Option<Record>,
 }
 
@@ -82,9 +65,7 @@ impl Session {
             .filter(|r| r.asked.unattended || r.asked.who().is_some())
     }
 
-    /// A session whose step lines can be trusted: closed, alone, and with
-    /// an outcome for every step it ran. Only a trusted session may claim a
-    /// history row or that none matches.
+    /// Only a trusted session may claim a history row, or that none matches.
     pub fn trusted(&self) -> bool {
         self.ended.is_some() && !self.overlapped && self.unrecorded().is_empty()
     }
@@ -102,14 +83,12 @@ impl Session {
             .collect()
     }
 
-    /// Worth a line in history: a trusted session with a failed step, or a
-    /// session whose outcome cannot be known.
+    /// A trusted session with a failed step, or one whose outcome cannot be known.
     pub fn notable(&self) -> bool {
         !self.trusted() || !self.failures().is_empty()
     }
 }
 
-/// `[2026-11-18T19:06:42Z INFO] msg` → (stamp, msg).
 fn split(line: &str) -> Option<(DateTime<FixedOffset>, &str)> {
     let rest = line.strip_prefix('[')?;
     let (head, msg) = rest.split_once("] ")?;
@@ -136,16 +115,8 @@ fn outcome(rest: &str) -> Option<Outcome> {
     None
 }
 
-/// Parse one update log file into sessions, oldest first. Lines it does not
-/// know are skipped.
-///
-/// One file at a time: a session writes only to the file it opened, so two
-/// sessions can share lines only inside one file. Within it, every session
-/// that starts while another start is still unmatched by a `complete` is
-/// overlapped, until the markers balance. A session that never closed (a
-/// crash) therefore distrusts the rest of that day's file. That is Unknown,
-/// not a guess: the log has no session id to tell a crash from a second
-/// process.
+/// One file at a time: a session writes only to the file it opened. One that never closed distrusts
+/// the rest of that file, as a crash looks like a second process.
 pub fn parse(text: &str) -> Vec<Session> {
     let mut done: Vec<Session> = Vec::new();
     let mut open: Option<Session> = None;
@@ -246,17 +217,8 @@ pub fn parse(text: &str) -> Vec<Session> {
     done
 }
 
-/// Block row claims for every closed session whose window crosses
-/// another's. Two processes write two files when their sessions straddle
-/// UTC midnight, so [`parse`] cannot see them; a run inside both windows
-/// could be either one's. Strict: one ending in the second the next begins
-/// does not cross.
-///
-/// A session with no end may still be running, so its window is open-ended
-/// — unless it started before `boot`: nothing from an earlier boot is still
-/// running, so its window ends at boot. Boot time is a fact the kernel
-/// records; any time cap would be a guess. `None` (unreadable) keeps every
-/// open window open-ended, the safe side.
+/// Sessions that straddle UTC midnight write two files, which [`parse`] cannot see. One with no end
+/// may still run, unless it started before `boot`; `None` keeps every open window open.
 pub fn mark_crossing(sessions: &mut [Session], boot: Option<DateTime<FixedOffset>>) {
     let windows: Vec<_> = sessions
         .iter()
@@ -275,22 +237,17 @@ pub fn mark_crossing(sessions: &mut [Session], boot: Option<DateTime<FixedOffset
     }
 }
 
-/// Where a notable session's line goes.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Placement {
-    /// Index into the runs: this run lies wholly inside the session's window
-    /// and no other run touches it. The link is inferred.
+    /// The run lies wholly inside the session's window and no other run touches it. Inferred.
     Run(usize),
     /// Its own line: no run in the window is the session's alone.
     Alone,
-    /// Its own line: another session's window crosses this one, so which
-    /// run is whose cannot be told.
+    /// Another session's window crosses this one, so which run is whose cannot be told.
     Undetermined,
 }
 
-/// Match a trusted session to the one run its whole window holds. Anything
-/// else — no run, two runs, a run that spills past either end (a split or
-/// grouped run) — is `Alone`.
+/// Anything but one run held whole by the window is `Alone`.
 pub fn place(session: &Session, runs: &[Run<'_>]) -> Placement {
     let Some(ended) = session.ended.filter(|_| session.trusted()) else {
         return Placement::Alone;
@@ -326,8 +283,7 @@ pub fn place(session: &Session, runs: &[Run<'_>]) -> Placement {
 mod tests {
     use super::*;
 
-    /// A real session from this machine (2026-11-18): paru exited 1 after
-    /// installing three of its packages.
+    /// A real session: paru exited 1 after installing three of its packages.
     const REAL: &str = include_str!("../../tests/fixtures/sessions/aur-failed.update.log");
     const REAL_PACMAN: &str = include_str!("../../tests/fixtures/sessions/aur-failed.pacman.log");
 
@@ -367,7 +323,7 @@ mod tests {
 
     #[test]
     fn an_ignored_failures_line_is_never_a_step() {
-        // Another run's #23 line, landing inside this open session.
+        // The line of another run, landing inside this open session.
         let text = format!(
             "[2026-11-03T08:49:08Z INFO] update session started\n[2026-11-03T08:49:09Z INFO] {}\n",
             crate::executor::ignored_line(
@@ -421,8 +377,8 @@ mod tests {
 
     #[test]
     fn a_tui_step_with_no_status_is_unrecorded_not_succeeded() {
-        // The TUI logs every `running` line up front and an outcome only for
-        // steps the status file recorded; a cancelled run leaves the rest bare.
+        // The TUI logs every `running` line up front; a cancelled run leaves the rest without an
+        // outcome.
         let log = "\
 [2026-11-05T10:00:00Z INFO] update session started
 [2026-11-05T10:00:00Z INFO] sources: [pacman, aur]
@@ -440,7 +396,6 @@ mod tests {
 
     #[test]
     fn interleaved_sessions_are_both_distrusted() {
-        // Real shape (2026-11-03 08:52): two starts, then two completes.
         let log = "\
 [2026-11-03T08:52:26Z INFO] update session started
 [2026-11-03T08:52:26Z INFO] update session started
@@ -456,9 +411,8 @@ mod tests {
 
     #[test]
     fn a_session_after_an_unbalanced_pair_stays_distrusted() {
-        // A and B start; A's complete closes B early; B's failure is logged
-        // after C starts. Without a count of unmatched starts, C would be
-        // trusted and take B's failure.
+        // A's `complete` closes B early and B's failure is logged after C starts: C must not take
+        // it.
         let log = "\
 [2026-11-03T10:00:00Z INFO] update session started
 [2026-11-03T10:01:00Z INFO] update session started
@@ -505,12 +459,10 @@ mod tests {
 ",
         ));
         mark_crossing(&mut s, None);
-        // Their own lines stay certain; only the row is undetermined.
         assert!(s.iter().all(Session::trusted), "{s:?}");
         assert_eq!(place(&s[1], &[]), Placement::Undetermined);
     }
 
-    /// An open session from yesterday's file and a closed one today.
     fn open_then_closed() -> Vec<Session> {
         let mut s = parse("[2026-11-03T23:58:00Z INFO] update session started\n");
         s.extend(parse(
@@ -540,9 +492,8 @@ mod tests {
 
     #[test]
     fn an_interleaved_pair_ends_where_its_markers_balance() {
-        // Real shape: two starts, two completes. The first has no end of its
-        // own in the parse, but both have ended by the second complete, so a
-        // session in another file after that is not blocked.
+        // Both have ended by the second `complete`, so a later session in another file is not
+        // blocked.
         let mut s = parse(
             "\
 [2026-11-03T08:52:26Z INFO] update session started
@@ -685,7 +636,6 @@ mod tests {
     fn a_run_that_spills_past_the_window_does_not_attach() {
         let txs = history::parse(RUN_LOG);
         let runs = history::runs(&txs);
-        // Window ends one second into the run.
         let s = session("2026-11-05T09:59:00Z", "2026-11-05T10:00:01Z");
         assert_eq!(place(&s, &runs), Placement::Alone);
     }
@@ -694,7 +644,6 @@ mod tests {
     fn a_run_that_starts_before_the_window_does_not_attach() {
         let txs = history::parse(RUN_LOG);
         let runs = history::runs(&txs);
-        // Window opens one second after the run began.
         let s = session("2026-11-05T10:00:01Z", "2026-11-05T10:05:00Z");
         assert_eq!(place(&s, &runs), Placement::Alone);
     }

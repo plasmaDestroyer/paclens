@@ -1,8 +1,6 @@
 use super::*;
 
-/// The tail of the pacman log, parsed. A log that cannot be read yields no
-/// history rather than an error: `why` is advisory, and the pane simply omits
-/// the line.
+/// An unreadable log gives no history rather than an error.
 #[cfg(not(test))]
 pub(super) fn load_history() -> Vec<crate::analyzer::history::Transaction> {
     crate::cli::history::read_tail(
@@ -13,16 +11,13 @@ pub(super) fn load_history() -> Vec<crate::analyzer::history::Transaction> {
     .unwrap_or_default()
 }
 
-/// Tests never read `/var/log`: an unseeded cache stays empty, and a test that
-/// wants history calls `set_history`.
+/// Tests never read `/var/log`; one that wants history calls `set_history`.
 #[cfg(test)]
 pub(super) fn load_history() -> Vec<crate::analyzer::history::Transaction> {
     Vec::new()
 }
 
 impl App {
-    /// The parsed pacman log, shared with the why pane's one-liner — one
-    /// parse per session serves both.
     pub fn history_transactions(&self) -> &[crate::analyzer::history::Transaction] {
         self.history.get_or_init(load_history)
     }
@@ -36,7 +31,6 @@ impl App {
         self.screen = Screen::History;
     }
 
-    /// Esc unwinds one layer: the package pane's focus first, then the screen.
     pub fn back_history(&mut self) {
         if self.history_focus == HistoryPane::Packages {
             self.history_focus = HistoryPane::Transactions;
@@ -57,10 +51,6 @@ impl App {
         self.history_scroll
     }
 
-    /// The transactions grouped into the runs that produced them (#8). An
-    /// AUR helper writes one transaction per package it builds, so the raw
-    /// list answers "what did alpm do" where the reader asked "what did I
-    /// just upgrade".
     pub fn history_runs(&self) -> Vec<crate::analyzer::history::Run<'_>> {
         crate::analyzer::history::runs(self.history_transactions())
     }
@@ -69,9 +59,7 @@ impl App {
         self.history_runs().get(self.history_cursor).copied()
     }
 
-    /// Rows the package pane would draw for the selection — a heading per
-    /// group plus its events. The scroll clamp needs the count, and the
-    /// renderer needs the same grouping, so both ask this.
+    /// A heading per group plus its events, as the renderer groups them.
     pub(super) fn history_detail_rows(&self) -> usize {
         match self.selected_run() {
             Some(run) => {
@@ -85,16 +73,12 @@ impl App {
         }
     }
 
-    /// One line of install history for `name`: when it arrived, how often it
-    /// has moved since (#8). `None` when the log tail says nothing about it —
-    /// which is not the same as "never installed", so the pane omits the row
-    /// rather than claiming anything.
+    /// `None` when the log's tail says nothing about it, which is not "never installed".
     pub fn package_history(&self, name: &str) -> Option<String> {
         let transactions = self.history.get_or_init(load_history);
         analyzer::history::package_summary(transactions, name)
     }
 
-    /// Seed the history cache, so a test never reads `/var/log`.
     #[cfg(test)]
     pub fn set_history(&mut self, log: &str) {
         let _ = self.history.set(analyzer::history::parse(log));

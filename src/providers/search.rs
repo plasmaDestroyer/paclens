@@ -1,10 +1,5 @@
-//! Finding packages that are not installed yet: one question to every source
-//! (design §13, 2026-12-27). Each source's own search answers; what has none
-//! is asked over HTTP with `curl`, like the news feed.
-//!
-//! Everything here comes from the network, so nothing of it is trusted: text
-//! loses its control characters, and a name that could not be a package's is
-//! dropped, because it becomes an argument of the tool that installs it.
+//! Nothing from the network is trusted: text loses its control characters, and a name that could
+//! not be a package's is dropped, because it becomes an argument.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use super::{CommandRunner, checked};
 use crate::model::{FlatpakScope, ScanResult, SourceId, SourceKind};
 
-/// One package a source offers.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Hit {
     pub source: SourceId,
@@ -23,7 +17,6 @@ pub struct Hit {
     pub title: Option<String>,
     pub version: String,
     pub description: String,
-    /// The repository or Flatpak remote it comes from.
     pub repo: String,
     /// The Flatpak installation that has the remote.
     pub scope: Option<FlatpakScope>,
@@ -31,7 +24,6 @@ pub struct Hit {
     pub aur: Option<AurFacts>,
 }
 
-/// What the AUR knows about who is behind a package. Facts, not a verdict.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all(deserialize = "PascalCase"))]
 pub struct AurFacts {
@@ -41,15 +33,14 @@ pub struct AurFacts {
     pub popularity: f64,
     /// `None`: nobody looks after it.
     pub maintainer: Option<String>,
-    /// Unix time it was flagged out of date.
+    /// Unix time.
     pub out_of_date: Option<i64>,
     pub first_submitted: i64,
     pub last_modified: i64,
 }
 
 impl Hit {
-    /// Where in its source it is, when a name there can mean several things:
-    /// `extra`, `system/flathub`.
+    /// `extra`, `system/flathub`: where a name in one source can mean several things.
     pub fn place(&self) -> Option<String> {
         match (self.source.as_str(), self.scope) {
             ("pacman", _) => Some(self.repo.clone()),
@@ -99,27 +90,21 @@ impl<'a> Target<'a> {
 
 #[derive(Debug, Default)]
 pub struct Found {
-    /// Best match first.
     pub hits: Vec<Hit>,
     /// Sources that could not answer, and why: the list is short of theirs.
     pub failed: Vec<(SourceId, String)>,
 }
 
-/// What a name asked for turned out to be.
 #[derive(Debug, PartialEq)]
 pub enum Choice {
-    /// Exactly this, and nothing else goes by the name.
     One(Hit),
     Installed(Hit),
-    /// A person has to say which.
     Several(Vec<Hit>),
-    /// Nothing; these are the nearest.
     Nothing(Vec<Hit>),
 }
 
-/// Pick what `target` means. Only the identical name is ever taken without
-/// asking: `foo-bar` must not become somebody's `foobar`. `person`: somebody
-/// is there to look at a list, so near spellings are worth a row in it.
+/// Only the identical name is taken without asking: `foo-bar` must not become somebody's `foobar`.
+/// `person`: somebody is there to look at near spellings.
 pub fn choose(found: &Found, target: &Target, person: bool) -> Choice {
     let name = target.name;
     let same = |h: &&Hit| h.name == name;
@@ -149,7 +134,7 @@ pub fn choose(found: &Found, target: &Target, person: bool) -> Choice {
     }
 }
 
-/// Sources paclens can search and install from, in the order a tie is broken.
+/// In the order a tie is broken.
 const ORDER: [SourceKind; 7] = [
     SourceKind::Pacman,
     SourceKind::Flatpak,
@@ -164,7 +149,6 @@ pub fn searchable(kind: &SourceKind) -> bool {
     ORDER.contains(kind)
 }
 
-/// Ask every available source `allows` lets through, at the same time.
 pub fn search(
     runner: &dyn CommandRunner,
     scan: &ScanResult,
@@ -207,7 +191,6 @@ pub fn search(
     found.hits.sort_by(|a, b| {
         let rank = |h: &Hit| {
             (
-                // Before a look-alike, whatever its source.
                 h.name != words,
                 closeness(h, words),
                 ranks.iter().position(|r| r == &h.source),
@@ -219,8 +202,7 @@ pub fn search(
     found
 }
 
-/// 0 when it is the thing asked for, then what starts with it, has it in the
-/// name, or only mentions it.
+/// 0 is the thing asked for, then starts with it, has it in the name, only mentions it.
 fn closeness(hit: &Hit, words: &str) -> u8 {
     if is_named(hit, words) {
         return 0;
@@ -235,8 +217,7 @@ fn closeness(hit: &Hit, words: &str) -> u8 {
     }
 }
 
-/// Is `name` this package's name, title, or the last part of its Flatpak id,
-/// give or take case and dashes?
+/// Name, title, or the last part of its Flatpak id, give or take case and dashes.
 fn is_named(hit: &Hit, name: &str) -> bool {
     let want = fold(name);
     let last = hit.title.as_ref().and(hit.name.rsplit('.').next());
@@ -254,7 +235,6 @@ fn fold(name: &str) -> String {
         .collect()
 }
 
-/// One line without control characters or invisible ones.
 fn plain(s: &str) -> String {
     crate::format::one_line(s, usize::MAX)
 }
@@ -422,9 +402,8 @@ fn fetch(runner: &dyn CommandRunner, url: &str) -> Result<Option<String>, String
     }
 }
 
-/// Would these still come from where they were found? The settings of uv,
-/// pipx and npm can change between a search and the install. The first
-/// source that cannot say yes is the error.
+/// The settings of uv, pipx and npm can change between a search and the install. The first source
+/// that cannot say yes is the error.
 pub fn same_origin(runner: &dyn CommandRunner, picks: &[Hit]) -> Result<(), SourceId> {
     for (id, kind) in [
         (SourceId::uv(), SourceKind::Uv),
@@ -447,8 +426,8 @@ pub fn same_origin(runner: &dyn CommandRunner, picks: &[Hit]) -> Result<(), Sour
         .ok_or(SourceId::npm())
 }
 
-/// npm can take a scope (`@name/…`) from another registry than the one it
-/// searches: what was found is then not what it would install.
+/// npm can take a scope (`@name/…`) from another registry than the one it searches, and would
+/// install something else.
 fn drop_other_registries(hits: &mut Vec<Hit>, config: &str) -> Result<(), String> {
     let config: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(config).map_err(|e| format!("npm config: {e}"))?;
@@ -460,8 +439,7 @@ fn drop_other_registries(hits: &mut Vec<Hit>, config: &str) -> Result<(), String
     Ok(())
 }
 
-/// Is `b` the program `a` is, from another place? By name only where the names
-/// are given by packagers: a crate called `helix` is somebody else's.
+/// By name only where packagers give the names: a crate called `helix` is somebody else's.
 pub fn same_program(a: &Hit, b: &Hit) -> bool {
     let base = |h: &Hit| match h.source.as_str() {
         "pacman" => Some(h.name.clone()),
@@ -485,8 +463,7 @@ pub fn same_program(a: &Hit, b: &Hit) -> bool {
         }
 }
 
-/// What pacman's database knows of the repository packages among `hits`, by
-/// [`Hit::id`]. Local and one call; nothing when pacman cannot say.
+/// By [`Hit::id`]. Nothing when pacman cannot say.
 pub fn facts(runner: &dyn CommandRunner, hits: &[Hit]) -> HashMap<String, Vec<(String, String)>> {
     let pacman: Vec<&Hit> = hits
         .iter()
@@ -518,7 +495,7 @@ fn parse_si(block: &str) -> Vec<(String, String)> {
         let mut lines = block.lines();
         lines.find_map(|l| Some(l.strip_prefix(key)?.trim_start().strip_prefix(':')?.trim()))
     };
-    // `Wed Nov 25 22:01:04 2026`: the day is enough.
+    // `Wed Nov 25 22:01:04 2026`
     let day = |date: &str| match date.split_whitespace().collect::<Vec<_>>()[..] {
         [_, month, day, _, year] => format!("{day} {month} {year}"),
         _ => date.to_string(),
@@ -552,7 +529,6 @@ fn escape_regex(words: &str) -> String {
     out
 }
 
-/// Percent-encoded, for one part of a URL.
 fn encode(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
@@ -825,7 +801,6 @@ mod tests {
         assert!(found.failed.is_empty(), "{:?}", found.failed);
         let take = |text: &str| choose(&found, &Target::parse(text, |s| s == "flatpak"), false);
         assert!(matches!(take("a.b.C"), Choice::Installed(h) if h.repo == "testing"));
-        // The other installation does not have it.
         let system = take("flatpak:system/flathub/a.b.C");
         assert!(matches!(system, Choice::One(h) if h.scope == Some(FlatpakScope::System)));
         assert!(matches!(
@@ -854,7 +829,6 @@ mod tests {
         );
     }
 
-    /// pacman takes the first repository in its config, so that one is meant.
     #[test]
     fn a_name_in_two_repositories_is_the_first_ones() {
         let id = SourceId::pacman();
@@ -929,7 +903,6 @@ mod tests {
         assert!(matches!(pick(&have, "a", true), Choice::Installed(h) if h.installed));
     }
 
-    /// From the network into a terminal and an argv.
     #[test]
     fn a_hit_cannot_carry_escapes_or_options() {
         let id = SourceId::npm();
@@ -993,7 +966,6 @@ mod tests {
         assert!(pacman("broken").failed[0].1.contains("not there"));
     }
 
-    /// Only a 404 means there is no such page.
     #[test]
     fn a_page_that_is_missing_is_not_one_that_fails() {
         let get = |answer: &str| {

@@ -1,9 +1,3 @@
-//! `paclens why <package>` — print the dependency explanation.
-//!
-//! Reads the scan cache, builds the graph, and renders the analyzer's
-//! `WhyReport` through the shared `Styles` so the CLI and the TUI why pane
-//! can never disagree (P5). Advisory only — prints, never acts.
-
 use std::path::Path;
 
 use super::output::{self, Kind, OutputFormat};
@@ -79,8 +73,6 @@ fn render_json(detail: &WhyDetail) -> anyhow::Result<String> {
     output::json("why", &Payload { report: detail })
 }
 
-/// Render a found report (any source). Pure for
-/// testability.
 fn render_report(
     report: &WhyReport,
     show_transitive: bool,
@@ -100,9 +92,7 @@ fn render_detail(
     s: &Styles,
 ) -> String {
     let flatpak = p.source_id == crate::model::SourceId::flatpak();
-    // The answer first: the verdict, wearing the weakest link's label (P3).
-    // That label is also why tree edges below go unmarked when confirmed —
-    // a confirmed verdict means every link in it is confirmed.
+    // A verdict is only as sure as its weakest link, so confirmed tree edges go unmarked.
     let verdict = match p.verdict {
         Verdict::LikelySafe => s.summary_ok(&p.verdict.to_string()),
         Verdict::IsADependency => s.summary_updates(&p.verdict.to_string()),
@@ -228,20 +218,17 @@ fn render_detail(
         )
     };
     out.push_str(&field(s, "removing", &removing));
-    // A removal hint only where the source has a one-liner worth printing,
-    // and never for a runtime — removing one breaks whatever shares it.
+    // No hint for a runtime: removing one breaks whatever shares it.
     if let (Some(hint), false) = (p.caps.removal_hint, p.runtime) {
         out.push_str(&field(s, "removal", &format!("{hint} {}", p.package)));
     }
     out
 }
 
-/// `  label      value`, the label dimmed and padded to one column.
 fn field(s: &Styles, label: &str, value: &str) -> String {
     format!("  {} {value}\n", s.dim(&format!("{label:10}")))
 }
 
-/// Comma list, capped at 8 names with a dim "… n more"; "nothing" when empty.
 fn name_list(names: &[String], s: &Styles) -> String {
     if names.is_empty() {
         return "nothing".to_string();
@@ -337,7 +324,6 @@ mod tests {
     #[test]
     fn explicit_safe_report_matches_the_spec_shape() {
         let text = render_report(&WhyReport::Found(base()), true, None, &plain());
-        // The verdict leads; the facts behind it follow.
         assert!(
             text.starts_with("firefox · likely safe [confirmed]\n"),
             "{text}"
@@ -392,7 +378,6 @@ mod tests {
             text.contains("needed by  2 directly · 3 in total"),
             "{text}"
         );
-        // Confirmed links go unmarked: the verdict's label covers them.
         assert!(text.contains("├─ firefox\n"), "{text}");
         assert!(text.contains("└─ readline\n"), "{text}");
         assert!(
@@ -404,7 +389,6 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("removing   breaks 2"), "{text}");
-        // Each fact once: the dependents are not listed a second time.
         assert_eq!(text.matches("firefox").count(), 1, "{text}");
         assert!(text.contains("is a dependency [confirmed]"), "{text}");
     }
@@ -498,9 +482,6 @@ mod tests {
 
     #[test]
     fn unknown_impact_hides_removal_and_unrelated_history() {
-        // The bug this pins: `why` read "no install reason" as "must be
-        // flatpak", so a crate came out described as a self-contained flatpak
-        // app. Cargo records the reason — everything was asked for by name.
         let p = WhyDetail {
             package: "tack".to_string(),
             verdict: Verdict::Unclear,

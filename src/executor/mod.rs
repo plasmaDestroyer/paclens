@@ -1,16 +1,4 @@
-//! Execution layer: runs pre-built `ActionPlan`s (the *execute* step of P4).
-//!
-//! Contract (design §6): the executor never decides what to do — all
-//! decisions come from the user via the TUI/CLI. It logs every command before
-//! and after execution, and reports exit codes without interpretation (the
-//! renderers interpret). Steps that declare themselves privileged run through
-//! the detected privilege tool ([`sudo`], design §11); with no tool on PATH they
-//! come back as `Skipped` with an explicit reason, never silently dropped.
-//!
-//! Commands run with inherited stdio in the raw terminal — the user sees and
-//! interacts with the tool's own output directly (design §11). The
-//! [`StepRunner`] trait is the testing seam, mirroring the providers'
-//! `CommandRunner`.
+//! Runs pre-built `ActionPlan`s. It never decides what to do and reports exit codes uninterpreted.
 
 pub mod full_auto;
 mod log;
@@ -26,33 +14,24 @@ use crate::model::{ActionKind, ActionPlan, ActionStep, SourceId};
 
 pub use log::UpdateLog;
 
-/// Runs one command, returning its exit code (`None` when the process was
-/// terminated by a signal). Injectable for testing.
+/// `None`: ended by a signal.
 pub trait StepRunner {
-    /// Run attached to the terminal: the user sees the tool's own output and
-    /// answers its prompts directly (design §11).
     fn run(&self, argv: &[String]) -> anyhow::Result<Option<i32>>;
 
-    /// [`run`](Self::run) for a step with no use for sudo
-    /// ([`sudo::needed_by`]): the password sudo remembers is out of its reach.
+    /// For a step with no use for sudo: the password sudo remembers is out of its reach.
     fn run_locked(&self, argv: &[String]) -> anyhow::Result<Option<i32>> {
         self.run(argv)
     }
 
-    /// Run detached from the terminal, returning what it printed.
-    ///
-    /// Only for steps that declared `interactive: false`. Used by
-    /// [`execute_concurrent`], where several steps run at once and sharing one
-    /// terminal would shred all of their output.
+    /// Without the terminal, returning what it printed. Only for steps that declared `interactive:
+    /// false`.
     fn run_captured(&self, argv: &[String]) -> anyhow::Result<(Option<i32>, String)>;
 
-    /// Should the executor print its `:: <command>` header first? A runner
-    /// that draws its own title for the step says no.
+    /// Should the executor print its `:: <command>` header first?
     fn announces(&self, _argv: &[String]) -> bool {
         true
     }
 
-    /// Why no further step may start.
     fn stopped(&self) -> Option<&'static str> {
         None
     }
@@ -62,21 +41,16 @@ pub trait StepRunner {
         false
     }
 
-    /// Where that header goes.
     fn announce(&self, header: &str) {
         println!("{header}");
     }
 }
 
-/// For `paclens restart --auto`: where pacman's log ended when the run began,
-/// so it can tell what this run did from what came before.
+/// For `paclens restart --auto`: where pacman's log ended when the run began.
 pub const LOG_FROM: &str = "PACLENS_LOG_FROM";
 
-/// Run attached to the terminal, with `env` on top of our own.
-///
-/// `locked`: it still prints there, reads the keys and gets ^C, but the
-/// terminal is not its controlling one. sudo files a remembered password
-/// under that, so nothing the step starts finds ours.
+/// `locked`: the terminal is still used but is not the controlling one. sudo files a remembered
+/// password under that, so the step cannot find ours.
 pub fn run_attached(
     argv: &[String],
     env: Option<(&str, String)>,
@@ -95,7 +69,6 @@ pub fn run_attached(
     Ok(status.code())
 }
 
-/// The production runner: spawns the command attached to the real terminal.
 pub struct InteractiveRunner;
 
 impl StepRunner for InteractiveRunner {
@@ -107,12 +80,8 @@ impl StepRunner for InteractiveRunner {
         run_attached(argv, None, true)
     }
 
-    /// stdin is `/dev/null` on purpose: a step that declared itself
-    /// non-interactive and then asks a question gets EOF and fails, rather
-    /// than hanging the run on a prompt nobody can see. stdout and stderr come
-    /// back concatenated in that order — `Command::output` collects them
-    /// separately, so their interleaving is lost; the exact ordering of a
-    /// background step's two streams has not been worth a pty for.
+    /// stdin is `/dev/null`: a step that asks after all gets EOF and fails instead of hanging the
+    /// run unseen.
     fn run_captured(&self, argv: &[String]) -> anyhow::Result<(Option<i32>, String)> {
         let (program, args) = argv.split_first().context("empty command")?;
         let mut cmd = std::process::Command::new(program);
@@ -128,8 +97,7 @@ impl StepRunner for InteractiveRunner {
     }
 }
 
-/// How one step ended. `Failed` carries the uninterpreted detail (exit code,
-/// signal, or launch error); `Skipped` carries the reason it never ran.
+/// `Failed` carries the exit code, signal or launch error, uninterpreted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepStatus {
     Succeeded,
@@ -138,7 +106,6 @@ pub enum StepStatus {
 }
 
 impl StepStatus {
-    /// Was its command really started?
     pub fn ran(&self) -> bool {
         match self {
             Self::Succeeded => true,
@@ -157,18 +124,15 @@ impl StepStatus {
 const NOT_LAUNCHED: &str = "failed to launch";
 pub const NO_PRIVILEGE_TOOL: &str = "no privilege tool found (sudo/doas/pkexec)";
 
-/// One step's outcome, in plan order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepReport {
     pub source_id: SourceId,
-    /// The step's display name — see `ActionStep::label`.
+    /// The step's display name, see `ActionStep::label`.
     pub label: String,
-    /// How many packages/apps the step targeted.
     pub targets: usize,
     pub status: StepStatus,
 }
 
-/// The outcome of executing a whole plan, plus where it was logged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionReport {
     pub steps: Vec<StepReport>,
@@ -176,7 +140,6 @@ pub struct ExecutionReport {
 }
 
 impl ExecutionReport {
-    /// Steps that actually ran (succeeded or failed).
     pub fn executed(&self) -> usize {
         self.steps.len() - self.skipped()
     }
@@ -190,8 +153,8 @@ impl ExecutionReport {
         self.count(|s| matches!(s, StepStatus::Skipped { .. }))
     }
 
-    /// Steps that fail the run: non-ignored failures (#23), and privileged
-    /// steps that could not run. Ignoring failures does not cover skips.
+    /// Failures that are not ignored, and privileged steps that could not run: ignoring does not
+    /// cover those.
     pub fn fatal(&self, ignores: impl Fn(&SourceId) -> bool) -> usize {
         self.steps
             .iter()
@@ -207,8 +170,7 @@ impl ExecutionReport {
     }
 }
 
-/// Why a step cannot run, or `None` if it is executable. The only blocker is a privileged step with no privilege tool on PATH (design §11:
-/// "show error, do not proceed with privileged operations").
+/// A privileged step without a privilege tool never runs.
 pub fn skip_reason(step: &ActionStep, tool: Option<&str>) -> Option<&'static str> {
     if step.privileged && tool.is_none() {
         Some(NO_PRIVILEGE_TOOL)
@@ -217,9 +179,7 @@ pub fn skip_reason(step: &ActionStep, tool: Option<&str>) -> Option<&'static str
     }
 }
 
-/// The exact argv that will run: the plan's bare command with the privilege
-/// tool prepended when the step needs it. Renderers show this same value
-/// before anything runs (P1) — display and execution can never diverge.
+/// Shown before the run and used by it, so the two cannot differ.
 pub fn effective_command(step: &ActionStep, tool: Option<&str>) -> Vec<String> {
     match (step.privileged, tool) {
         (true, Some(tool)) => std::iter::once(tool.to_string())
@@ -229,26 +189,11 @@ pub fn effective_command(step: &ActionStep, tool: Option<&str>) -> Vec<String> {
     }
 }
 
-/// Can this step run beside the others under `update --parallel`?
-///
-/// Eligibility follows the step's own declaration.
-///
-/// - migration and pacman database steps stay in order,
-///
-/// - it asks the user nothing (`interactive`), so taking its terminal away
-///   costs only the live output;
-/// - it needs no privilege — design §11 is explicit that paclens never runs a
-///   privileged process in the background, and `sudo` reads its password from
-///   `/dev/tty` rather than stdin, so a backgrounded one would prompt into a
-///   terminal three other steps are writing to;
-/// - it is not being skipped for want of a privilege tool.
-///
-/// The CLI preview and the executor both call this, so what the plan promises
-/// and what runs cannot diverge (the same contract as [`effective_command`]).
+/// Never a privileged step: sudo asks on `/dev/tty`, a terminal other steps are writing to. The
+/// preview asks this too.
 pub fn runs_in_background(step: &ActionStep, tool: Option<&str>) -> bool {
-    // A step on pacman's db waits its turn: it shares the lock, and [`held_back`]
-    // needs the one before it to have finished.
-    // A migration is one ordered backup-and-copy sequence.
+    // pacman's db has one lock, and [`held_back`] needs the step before it to have finished. A
+    // migration is one ordered sequence.
     step.kind != ActionKind::Migrate
         && !step.interactive
         && !step.privileged
@@ -256,9 +201,8 @@ pub fn runs_in_background(step: &ActionStep, tool: Option<&str>) -> bool {
         && skip_reason(step, tool).is_none()
 }
 
-/// The steps that run beside the others under `parallel`, as lanes: lanes
-/// run at the same time, the steps in one after another, because the later
-/// one uses what the earlier one replaces ([`ActionStep::after`]).
+/// Lanes run at the same time, the steps in one after another: the later one uses what the earlier
+/// replaces ([`ActionStep::after`]).
 pub fn background_lanes(plan: &ActionPlan, tool: Option<&str>) -> Vec<Vec<usize>> {
     let quiet = |s: &ActionStep| runs_in_background(s, tool);
     let source = |i: usize| plan.steps.get(i).map(|s| &s.source_id);
@@ -281,13 +225,11 @@ pub fn background_lanes(plan: &ActionPlan, tool: Option<&str>) -> Vec<Vec<usize>
     lanes
 }
 
-/// Why a step on pacman's db is not run after one that did not succeed (#85).
 pub const DB_NOT_FINISHED: &str =
     "pacman did not finish; the AUR helper would retry the system upgrade";
 
-/// Must `step` be skipped because an earlier step on pacman's db did not
-/// succeed (#85)? The AUR helper's `-Syu` would retry the unfinished upgrade.
-/// Failed, killed and skipped steps all count. Steps off the db can run.
+/// The AUR helper's `-Syu` would retry an unfinished system upgrade. Failed, killed and skipped
+/// steps all count.
 pub fn held_back<'a>(
     step: &ActionStep,
     earlier: impl IntoIterator<Item = (&'a ActionStep, &'a StepStatus)>,
@@ -298,7 +240,6 @@ pub fn held_back<'a>(
             .any(|(s, status)| s.pacman_db && *status != StepStatus::Succeeded)
 }
 
-/// How many steps would actually run.
 pub fn executable_steps(plan: &ActionPlan, tool: Option<&str>) -> usize {
     plan.steps
         .iter()
@@ -306,7 +247,6 @@ pub fn executable_steps(plan: &ActionPlan, tool: Option<&str>) -> usize {
         .count()
 }
 
-/// The unit to use for a plan that actually names package targets.
 pub fn target_noun(source_id: &SourceId, count: usize) -> String {
     let s = source_id.as_str();
     let unit = match (s == "flatpak", s == "aur", count) {
@@ -320,21 +260,14 @@ pub fn target_noun(source_id: &SourceId, count: usize) -> String {
     format!("{count} {unit}")
 }
 
-/// One step's outcome, plus everything still to be said about it: the log
-/// lines in plan order, and whatever a background step printed while the
-/// terminal belonged to someone else.
+/// The log lines, and what a background step printed while another had the terminal.
 struct StepOutcome {
     status: StepStatus,
     log_lines: Vec<String>,
     output: Option<String>,
 }
 
-/// Run one step and classify the result — shared by both execution paths, so
-/// the status, the log wording and the tracing events cannot drift apart.
-///
-/// `capture` is the caller's answer to "does this step have the terminal?",
-/// never the step's: [`execute`] gives every step the terminal, while
-/// [`execute_concurrent`] only gives it to the ones that declared they need it.
+/// `capture`: this step does not have the terminal.
 fn run_step(
     step: &ActionStep,
     argv: &[String],
@@ -403,8 +336,6 @@ fn run_step(
     }
 }
 
-/// A step that never ran, with the reason recorded exactly as the report
-/// shows it.
 fn skipped_step(step: &ActionStep, reason: &str) -> StepOutcome {
     tracing::info!(source = %step.source_id, reason, "update step skipped");
     StepOutcome {
@@ -416,15 +347,11 @@ fn skipped_step(step: &ActionStep, reason: &str) -> StepOutcome {
     }
 }
 
-/// Run one step the ordinary way: announce it on the terminal it is about to
-/// take over (P1), then hand it over.
 fn foreground_step(step: &ActionStep, runner: &impl StepRunner, tool: Option<&str>) -> StepOutcome {
     match skip_reason(step, tool) {
         Some(reason) => skipped_step(step, reason),
         None => {
             let argv = effective_command(step, tool);
-            // The TUI is suspended (or we are in plain CLI mode): give the raw
-            // terminal a header so the user knows whose output follows (P1).
             if matches!(step.kind, ActionKind::PreHook | ActionKind::PostHook)
                 || runner.announces(&argv)
             {
@@ -435,8 +362,6 @@ fn foreground_step(step: &ActionStep, runner: &impl StepRunner, tool: Option<&st
     }
 }
 
-/// Run the terminal-owning steps one after another, in plan order — both
-/// paths, so the #85 guard lives in one place.
 fn foreground_steps<'a>(
     steps: impl Iterator<Item = (usize, &'a ActionStep)>,
     runner: &impl StepRunner,
@@ -464,7 +389,6 @@ fn foreground_steps<'a>(
     done.into_iter().map(|(i, _, o)| (i, o)).collect()
 }
 
-/// The session header, identical for both paths.
 fn open_session(plan: &ActionPlan, log: &mut UpdateLog, tool: Option<&str>) {
     log.start();
     let run_ids: Vec<&str> = plan
@@ -476,8 +400,7 @@ fn open_session(plan: &ActionPlan, log: &mut UpdateLog, tool: Option<&str>) {
     log.line(&format!("sources: [{}]", run_ids.join(", ")));
 }
 
-/// Drain the outcomes into a report, writing every log line in plan order —
-/// whatever order the steps actually finished in.
+/// Log lines go in plan order, whatever order the steps finished in.
 fn close_session(
     plan: &ActionPlan,
     outcomes: Vec<StepOutcome>,
@@ -510,8 +433,7 @@ fn close_session(
     report
 }
 
-/// The last lines of a run, shared with the dashboard's. `wrote`:
-/// [`StepRunner::saw_transaction`].
+/// `wrote`: [`StepRunner::saw_transaction`].
 pub fn end_session(
     plan: &ActionPlan,
     report: &ExecutionReport,
@@ -532,11 +454,7 @@ pub fn end_session(
     log.record = Some(record);
 }
 
-/// Execute a pre-built plan, step by step, logging every command before and
-/// after. One step failing never blocks the next (roadmap behavior rules) —
-/// except that a step on pacman's db does not run after one that did not
-/// succeed ([`held_back`], #85). A failed launch is reported, not raised. Infallible by design: every outcome
-/// lands in the report.
+/// One step failing never blocks the next, except on pacman's db ([`held_back`]).
 pub fn execute(
     plan: &ActionPlan,
     runner: &impl StepRunner,
@@ -551,25 +469,8 @@ pub fn execute(
     close_session(plan, outcomes, log, tool, runner.saw_transaction())
 }
 
-/// Execute a plan with every step that declared `interactive: false` running
-/// at the same time, while the interactive ones take the terminal one after
-/// another in plan order (design §13, 2026-09-21).
-///
-/// The split is [`runs_in_background`] — the step's own declaration, never its
-/// source id (design §13, 2026-09-07). It has to be: `pacman -Syu` and an AUR
-/// helper both ask questions, and they also share pacman's database lock, so
-/// neither may run beside anything — while `flatpak update --noninteractive`
-/// and `cargo install-update -a` touch nothing pacman owns and answer nothing.
-/// A privileged step stays in the foreground whatever it declares (design
-/// §11).
-///
-/// Everything a caller can observe is unchanged from [`execute`]: the same
-/// statuses, the same log lines, in plan order. What differs is wall time, and
-/// that a background step's output is replayed after the fact instead of
-/// printed as it happens.
-///
-/// No runtime, no pool: one scoped thread per background step, exactly as the
-/// scanner runs its provider lanes (design §6). A plan has single-digit steps.
+/// Steps that ask nothing run at the same time; the others take the terminal one by one in plan
+/// order.
 pub fn execute_concurrent(
     plan: &ActionPlan,
     runner: &(impl StepRunner + Sync),
@@ -612,7 +513,6 @@ pub fn execute_concurrent(
                     .map(|step| (step, effective_command(step, tool)))
                     .collect();
                 for (_, argv) in &steps {
-                    // `&` because that is what it is: announced now, output later.
                     println!(":: {} &", argv.join(" "));
                 }
                 let run = move || -> Vec<StepOutcome> {
@@ -625,8 +525,6 @@ pub fn execute_concurrent(
             })
             .collect();
 
-        // The terminal belongs to these, one at a time, in plan order — this
-        // is where pacman asks its questions and sudo asks for a password.
         let mut done = foreground_steps(
             plan.steps
                 .iter()
@@ -655,9 +553,7 @@ pub fn execute_concurrent(
     indexed.sort_by_key(|(i, _)| *i);
     outcomes.extend(indexed.into_iter().map(|(_, o)| o));
 
-    // Replay what ran behind the foreground, labelled, in plan order. Held
-    // back until now rather than printed on arrival: two steps writing to one
-    // terminal at once is how output becomes unreadable.
+    // Held back until now: two steps writing to one terminal at once are unreadable.
     for (step, outcome) in plan.steps.iter().zip(&outcomes) {
         if let Some(text) = &outcome.output {
             println!("\n:: {} (ran in parallel)", step.label);
@@ -673,10 +569,7 @@ pub fn execute_concurrent(
     close_session(plan, outcomes, log, tool, runner.saw_transaction())
 }
 
-/// The log line that marks the failures the user chose to ignore (#23), or
-/// `None` when there are none. Written after the session's own summary, which
-/// stays the raw count. No `: ` in it, so the history parser never reads it
-/// as a step of a session open at the time.
+/// No `: ` in it, or the history parser would read it as a step of an open session.
 pub fn ignored_line(
     report: &ExecutionReport,
     ignores: impl Fn(&SourceId) -> bool,
@@ -723,7 +616,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    /// Returns scripted outcomes in order and records every argv it was given.
     struct ScriptedRunner {
         outcomes: RefCell<VecDeque<anyhow::Result<Option<i32>>>>,
         calls: RefCell<Vec<Vec<String>>>,
@@ -769,7 +661,6 @@ mod tests {
             targets: targets.iter().map(|t| t.to_string()).collect(),
             command: command.iter().map(|c| c.to_string()).collect(),
             privileged,
-            // The pacman-shaped default: asks questions, keeps the terminal.
             interactive: true,
             pacman_db: false,
             after: None,
@@ -783,7 +674,6 @@ mod tests {
             &["flatpak", "update", "--user", "--noninteractive"],
             false,
         );
-        // `--noninteractive` is right there in the command.
         step.interactive = false;
         step
     }
@@ -803,7 +693,6 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
-    // --- privilege classification ---
     #[test]
     fn only_flatpak_user_runs_unprivileged() {
         assert!(!flatpak_user_step().privileged);
@@ -819,7 +708,6 @@ mod tests {
             Some("no privilege tool found (sudo/doas/pkexec)")
         );
         assert_eq!(skip_reason(&pac, Some("sudo")), None);
-        // A user-scope flatpak step never needs one.
         assert_eq!(skip_reason(&flatpak_user_step(), None), None);
     }
 
@@ -830,9 +718,7 @@ mod tests {
             effective_command(&pac, Some("doas")),
             vec!["doas", "pacman", "-Syu"]
         );
-        // No tool → bare command (the step will be skipped anyway).
         assert_eq!(effective_command(&pac, None), vec!["pacman", "-Syu"]);
-        // Unprivileged step never gets a prefix.
         assert_eq!(
             effective_command(&flatpak_user_step(), Some("sudo"))[0],
             "flatpak"
@@ -851,9 +737,7 @@ mod tests {
 
     #[test]
     fn privilege_comes_from_the_step_not_from_its_source_id() {
-        // The old rule read the id: "privileged unless flatpak-user or aur",
-        // which made root the default for every source not yet written. Both
-        // directions are pinned here, ids deliberately at odds with the flag.
+        // The flag decides, never the source id: both directions, with ids at odds with the flag.
         let unprivileged =
             privileged_step(SourceId::pacman(), &["timr-bin"], &["paru", "-Syu"], false);
         assert!(!unprivileged.privileged);
@@ -878,7 +762,6 @@ mod tests {
         );
     }
 
-    // --- execution ---
     #[test]
     fn target_noun_matches_each_sources_vocabulary() {
         assert_eq!(target_noun(&SourceId::flatpak(), 1), "1 flatpak");
@@ -921,7 +804,6 @@ mod tests {
             step(SourceId::pacman(), &["linux"], &["pacman", "-Syu"]),
             flatpak_user_step(),
         ]);
-        // No privilege tool → pacman never reaches the runner.
         let report = execute(&p, &runner, &mut log, None);
 
         assert_eq!(runner.calls.borrow().len(), 1);
@@ -967,7 +849,6 @@ mod tests {
         let mut log = UpdateLog::open_in(&dir).unwrap();
         let runner = ScriptedRunner::new(vec![Ok(Some(1)), Ok(Some(0))]);
 
-        // Two runnable steps (synthetic, but the executor must not care).
         let p = plan(vec![flatpak_user_step(), flatpak_user_step()]);
         let report = execute(&p, &runner, &mut log, None);
 
@@ -1063,19 +944,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // --- concurrent execution (`update --parallel`) ---
-
-    /// A runner for the concurrent path: `Sync`, records *how* each step ran,
-    /// and tracks how many were in flight at once — the only way to assert
-    /// that "parallel" means parallel rather than "sequential, eventually".
-    ///
-    /// Programs whose name starts with `slow` hold for `hold`; everything else
-    /// returns at once, so a test can make the last step finish first.
+    /// Programs named `slow…` hold for `hold`, so a test can make the last step finish first.
     struct ParallelRunner {
         live: AtomicUsize,
         peak: AtomicUsize,
         calls: Mutex<Vec<(&'static str, Vec<String>)>>,
-        /// Any step whose command contains this word exits 1. Empty = none.
+        /// Any step whose command contains this word exits 1. Empty: none.
         fail: &'static str,
         hold: Duration,
     }
@@ -1100,7 +974,6 @@ mod tests {
             })
         }
 
-        /// The programs run through one path, in the order they were called.
         fn via(&self, how: &str) -> Vec<String> {
             self.calls
                 .lock()
@@ -1130,7 +1003,6 @@ mod tests {
         }
     }
 
-    /// A step that declared it needs nothing from the terminal.
     fn background_step(program: &str) -> ActionStep {
         let mut st = privileged_step(SourceId::flatpak(), &["x"], &[program, "update"], false);
         st.label = program.to_string();
@@ -1209,7 +1081,6 @@ mod tests {
         let mut log = UpdateLog::open_in(&dir).unwrap();
         let runner = ParallelRunner::new(Duration::ZERO, "");
 
-        // pacman declares itself interactive; the other two do not.
         let p = plan(vec![
             step(SourceId::pacman(), &["linux"], &["pacman", "-Syu"]),
             background_step("flatpak"),
@@ -1229,8 +1100,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The password sudo remembers belongs to pacman, the helper, restarts
-    /// and your own hooks, wherever in the plan they are.
     #[test]
     fn only_steps_that_need_sudo_can_reach_it() {
         struct Kinds(RefCell<Vec<(String, bool)>>);
@@ -1281,7 +1150,6 @@ mod tests {
         let mut log = UpdateLog::open_in(&dir).unwrap();
         let runner = ParallelRunner::new(Duration::from_millis(120), "");
 
-        // The first step finishes last. Nothing downstream may notice.
         let p = plan(vec![background_step("slow-first"), background_step("fast")]);
         let report = execute_concurrent(&p, &runner, &mut log, None);
 
@@ -1349,9 +1217,7 @@ mod tests {
         let mut log = UpdateLog::open_in(&dir).unwrap();
         let runner = ParallelRunner::new(Duration::ZERO, "");
 
-        // flatpak · system: answers its own prompts, but needs root. design
-        // §11 — no privileged process in the background, and sudo would ask
-        // for a password on a terminal three other steps are writing to.
+        // Answers its own prompts, but needs root: never in the background.
         let mut system_scope = background_step("flatpak-system");
         system_scope.privileged = true;
 
@@ -1364,8 +1230,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The production runner, on real processes: the mocks above cannot say
-    /// whether `Stdio::null()` and the two-stream capture actually behave.
     #[test]
     fn the_real_runner_captures_both_streams_and_hands_stdin_an_eof() {
         let sh = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
@@ -1377,8 +1241,6 @@ mod tests {
         assert!(text.contains("to-stdout"), "{text}");
         assert!(text.contains("to-stderr"), "{text}");
 
-        // A step that asks a question anyway gets EOF and finishes, rather
-        // than hanging a run with no terminal to answer on.
         let (code, text) = InteractiveRunner
             .run_captured(&sh("read answer || echo eof-not-a-hang"))
             .unwrap();
@@ -1425,7 +1287,6 @@ mod tests {
         };
         assert_eq!(report.fatal(|_| false), 2);
         assert_eq!(report.fatal(|id| *id == SourceId::flatpak()), 1);
-        // Ignoring a source that succeeded changes nothing.
         assert_eq!(report.fatal(|id| *id == SourceId::cargo()), 2);
         assert_eq!(report.failed(), 2);
         assert_eq!(ignored_line(&report, |_| false), None);
@@ -1434,8 +1295,6 @@ mod tests {
             Some("ignored by update.ignore_failures, not counted against the run — flatpak")
         );
     }
-
-    // --- #85: a pacman step that did not succeed holds back the AUR helper ---
 
     #[test]
     fn a_privileged_no_tool_skip_is_fatal_even_for_an_ignored_source() {
@@ -1493,8 +1352,7 @@ mod tests {
             }
     }
 
-    /// pacman's outcome → did paru run? Every non-zero outcome, the signal
-    /// (Ctrl-C) and a launch error included, holds it back; flatpak runs.
+    /// Every non-zero outcome holds paru back, a signal and a launch error included; flatpak runs.
     fn run_after_pacman(
         tag: &str,
         pacman: anyhow::Result<Option<i32>>,

@@ -1,19 +1,8 @@
-//! Integration tests for the `paclens` binary's CLI contract.
-//!
-//! These run the compiled binary end to end. They stay deterministic by
-//! exercising only behavior that does not depend on the host's packages
-//! (`--version`, `--help`, not-yet-implemented subcommands), and redirect all
-//! XDG dirs into a temp directory so config/cache/log files never touch the
-//! real home directory. Scan-dependent behavior is covered by hermetic unit
-//! tests with a mock CommandRunner.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Path to the binary under test, provided by Cargo for integration tests.
 const BIN: &str = env!("CARGO_BIN_EXE_paclens");
 
-/// A unique temp dir used to sandbox XDG paths for one test.
 fn sandbox(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("paclens-it-{}-{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -21,7 +10,6 @@ fn sandbox(tag: &str) -> PathBuf {
     dir
 }
 
-/// Run the binary with XDG dirs pointed at `home`.
 fn run(home: &Path, args: &[&str]) -> std::process::Output {
     Command::new(BIN)
         .args(args)
@@ -52,7 +40,6 @@ fn help_flag_prints_usage_and_succeeds() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Usage"), "stdout was: {stdout}");
-    // Every planned subcommand should be advertised.
     for sub in ["status", "update", "why", "overlaps", "cleanup"] {
         assert!(stdout.contains(sub), "help missing subcommand: {sub}");
     }
@@ -61,12 +48,7 @@ fn help_flag_prints_usage_and_succeeds() {
 
 #[test]
 fn cleanup_prints_a_report_and_succeeds() {
-    // Advisory + read-only, so safe against the host: it reports whatever this
-    // machine has. `cleanup` was the last stubbed subcommand — every one now
-    // has a headless equivalent, so nothing here should print "not
-    // implemented" ever again.
-    // `--all`: the compact form is one line on a machine with nothing to
-    // clean (CI), so only the full report always names every section.
+    // `--all`: the compact form is one line on a machine with nothing to clean, like CI.
     let home = sandbox("cleanup");
     let out = run(&home, &["cleanup", "--all", "--no-color"]);
     assert!(out.status.success(), "cleanup should exit 0");
@@ -76,15 +58,12 @@ fn cleanup_prints_a_report_and_succeeds() {
     assert!(stdout.contains("pacman cache"), "stdout was: {stdout}");
     assert!(stdout.contains("orphans"), "stdout was: {stdout}");
     assert!(!stdout.contains('\u{1b}'), "ANSI in no-color: {stdout:?}");
-    // Advisory only: the report may never run anything itself.
     assert!(!stdout.contains("--noconfirm"), "stdout was: {stdout}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
 fn overlaps_prints_a_report_and_succeeds() {
-    // Advisory + read-only, so safe to run against the host: either overlaps
-    // exist or the green "no overlaps detected" prints. Exit 0, escape-free.
     let home = sandbox("overlaps");
     let out = run(&home, &["overlaps", "--no-color"]);
     assert!(out.status.success(), "overlaps should exit 0");
@@ -133,9 +112,6 @@ fn unknown_subcommand_is_rejected() {
 
 #[test]
 fn status_no_color_is_plain_and_succeeds() {
-    // `status` scans the host (or finds nothing on a non-Arch runner) and prints
-    // the summary. With --no-color and captured (non-TTY) stdout, the output must
-    // carry the headline and contain no ANSI escape codes.
     let home = sandbox("status");
     let out = run(&home, &["status", "--no-color"]);
     assert!(out.status.success(), "status should exit 0");
@@ -153,8 +129,6 @@ fn status_no_color_is_plain_and_succeeds() {
 
 #[test]
 fn update_dry_run_prints_a_plan_and_succeeds() {
-    // Dry run executes nothing. On a non-Arch runner the plan is empty
-    // ("nothing to update"); either way it exits 0 and is escape-free.
     let home = sandbox("update");
     let out = run(&home, &["update", "--dry-run", "--no-color"]);
     assert!(out.status.success(), "update --dry-run should exit 0");
@@ -292,9 +266,7 @@ post_commands=["echo POST"]
 
 #[test]
 fn bare_update_refuses_to_execute_without_a_terminal() {
-    // A bare `update` executes after a y/N prompt, which needs a real stdin.
-    // With stdin captured (no TTY) it must refuse up front — before scanning,
-    // before prompting, and long before running anything.
+    // It must refuse before scanning, prompting or running anything.
     let home = sandbox("update-no-tty");
     let out = run(&home, &["update", "--no-color"]);
     assert!(!out.status.success(), "must not exit 0 without a terminal");
@@ -366,9 +338,7 @@ fn only_and_disable_together_are_refused_before_anything_runs() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Run with PATH holding only fake tools: pacman and flatpak that print
-/// nothing, and a checkupdates that reports one pacman update. Hermetic —
-/// no real package manager is reachable, so nothing can run for real.
+/// No real package manager is reachable, so nothing can run for real.
 fn run_faked(home: &Path, args: &[&str]) -> std::process::Output {
     run_faked_color(home, args, true, "")
 }
@@ -438,8 +408,7 @@ fn the_filter_reaches_the_plan_the_status_table_and_check() {
         "{only}"
     );
 
-    // The first status scans the fakes and writes the cache; the narrowed
-    // one reads it, drops pacman's row and update, and must not write back.
+    // The narrowed status must not write its cut-down scan back to the cache.
     let full = text(run_faked(&home, &["status"]));
     assert!(full.contains("1 update"), "{full}");
     let narrowed = text(run_faked(&home, &["status", "--disable", "pacman"]));
@@ -487,8 +456,7 @@ fn update_without_a_privilege_tool_exits_nonzero_and_names_the_skip() {
         } else {
             "no-tool-mixed"
         });
-        // Reuse the fake tools, then remove the only privilege tool. Nothing
-        // on the host's PATH can be executed, even on the mixed-source run.
+        // Nothing on the host's PATH can be executed.
         assert!(run_faked(&home, &["update", "--dry-run"]).status.success());
         std::fs::remove_file(home.join("bin/sudo")).expect("remove fake sudo");
         // update requires a terminal; a pty reaches the real execution flow.
@@ -607,16 +575,13 @@ fn json_why_reports_package_and_reverse_dependency_confidence() {
 #[test]
 fn json_commands_emit_one_plain_object_for_errors_too() {
     let home = sandbox("json-commands");
-    // Dark is the default theme. No force-color switch exists; Styles gates
-    // ANSI on is_terminal(), and output() captures a pipe. Omit --no-color
-    // here so this covers the default path as well as JSON's own suppression.
+    // No `--no-color` here: JSON has to suppress colour by itself.
     for command in ["status", "overlaps", "cleanup"] {
         let out = run_faked_color(&home, &[command, "--format", "json"], false, "");
         let json = json_stdout(&out);
         assert_eq!(json["schema"], 1);
         assert_eq!(json["command"], command);
     }
-    // Fake tools install no packages: the missing-name contract is tested.
     let out = run_faked_color(
         &home,
         &["why", "missing-json-package", "--format", "json"],
@@ -644,7 +609,6 @@ fn json_commands_emit_one_plain_object_for_errors_too() {
         &run(&home, &["status", "--format", "json", "--only", "nope"]),
         2,
     );
-    // Not asked for: no JSON.
     let out = run(&home, &["why", "--bogus"]);
     assert_eq!((out.status.code(), out.stdout.len()), (Some(2), 0));
     let _ = std::fs::remove_dir_all(&home);
@@ -821,7 +785,7 @@ fn one_cache_follows_reader_path_and_cwd() {
 #[test]
 fn timer_and_interactive_checks_trace_only_queries_and_publish_complete_scans() {
     use std::os::unix::fs::PermissionsExt;
-    // What the unit `timer on` writes gives checkupdates (src/cli/timer.rs).
+    // What the unit `timer on` writes gives checkupdates.
     let db = "paclens-checkupdates";
     let home = sandbox("timer-race");
     assert!(isolated(&home).args(["status", "--check"]).status().is_ok());
@@ -1074,9 +1038,8 @@ esac"#,
     std::fs::remove_dir_all(home)
 }
 
-/// Run the TUI on a pty with only `home/bin` on PATH. Each step waits for its
-/// text on the screen, then types its keys. Gives back everything printed.
-/// Keys after `small:` come while the window is too small to show anything.
+/// Each step waits for its text on the screen, then types its keys. Keys after `small:` come while
+/// the window is too small to show anything.
 fn drive_tui(
     home: &std::path::Path,
     steps: &[(&str, &str)],
@@ -1319,8 +1282,7 @@ printf '[sudo] password for demo: '; read -r reply
     Ok(())
 }
 
-/// Full auto end to end: the routine question is answered without a key, a
-/// replacement and both hooks still wait for one, and the log has the answer (#27).
+/// The routine question needs no key; a replacement and both hooks still wait for one.
 #[test]
 fn full_auto_answers_pacman_and_stops_for_a_replacement() -> anyhow::Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1382,8 +1344,6 @@ esac"#,
     Ok(())
 }
 
-/// A pacman that fails in the dashboard: `p` shows the prompt with its output,
-/// `y` copies exactly that, and the shell prints the same (#84).
 #[test]
 fn a_failed_run_becomes_a_prompt_in_the_dashboard_and_the_shell() -> anyhow::Result<()> {
     use std::io::Write;
@@ -1467,7 +1427,6 @@ fn a_failed_run_becomes_a_prompt_in_the_dashboard_and_the_shell() -> anyhow::Res
     Ok(())
 }
 
-/// The path goes into the commands paclens starts, as it is or not at all.
 #[test]
 fn a_config_path_that_cannot_be_passed_on_is_refused() -> anyhow::Result<()> {
     use std::os::unix::ffi::OsStrExt;
@@ -1517,8 +1476,7 @@ fn automatic_restarts_need_packages_from_this_run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The same in the shell: pacman under its view and paru on the terminal are
-/// both answered, while hooks, a replacement and paru's review are not (#27).
+/// Hooks, a replacement and paru's review are not answered.
 #[test]
 fn shell_full_auto_answers_pacman_and_paru_only() -> anyhow::Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1595,7 +1553,6 @@ echo "review=$one paru=$two""#,
         "the step file is gone"
     );
 
-    // Anything but yes runs nothing.
     let (raw, status) = drive(
         &home,
         &["update", "--auto"],
@@ -1610,8 +1567,7 @@ echo "review=$one paru=$two""#,
     Ok(())
 }
 
-/// A step in the background could draw pacman's question over another one, so
-/// it has no terminal; ^C still ends it with the run (#27).
+/// It could draw pacman's question over another one; ^C still ends it with the run.
 #[test]
 fn a_parallel_step_has_no_terminal_and_still_ends_on_ctrl_c() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -1642,7 +1598,7 @@ fn a_parallel_step_has_no_terminal_and_still_ends_on_ctrl_c() -> anyhow::Result<
 }
 
 /// ^C in the helper ends a full auto run like any other, but only once the
-/// helper has cleaned up after itself (#27).
+/// helper has cleaned up after itself.
 #[test]
 fn ctrl_c_in_the_helper_waits_for_it_and_stops_the_run() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -1677,8 +1633,7 @@ fn ctrl_c_in_the_helper_waits_for_it_and_stops_the_run() -> anyhow::Result<()> {
 
 const SUDO: &str = "[ \"$1\" = -n ] && shift\n[ \"$1\" = -v ] && exit 0\nexec \"$@\"";
 
-/// An answer typed at the view is the only one, even when its echo is late:
-/// full auto must not add a `y` for whoever reads next (#27).
+/// Even when its echo is late: full auto must not add a `y` for whoever reads next.
 #[test]
 fn full_auto_does_not_answer_after_you_did() -> anyhow::Result<()> {
     let home = sandbox("shell-full-auto-typed");
@@ -1711,8 +1666,7 @@ echo "first=[$one] next=[$two]""#,
     Ok(())
 }
 
-/// The view reads the keys itself, so ^C there is passed on: nothing starts
-/// after it, and what runs beside it ends.
+/// The view reads the keys itself, so ^C there is passed on.
 #[test]
 fn ctrl_c_in_the_view_stops_the_whole_run() -> anyhow::Result<()> {
     for args in [&["update"][..], &["update", "--parallel"]] {
@@ -1760,7 +1714,6 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Executable stubs in `home/bin`.
 fn stubs(home: &Path, tools: &[(&str, &str)]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let bin = home.join("bin");
@@ -1824,7 +1777,7 @@ fn a_raw_update_is_the_commands_and_their_output() -> anyhow::Result<()> {
     assert!(text.contains(":: sudo pacman -Syu"), "{text}");
     assert!(text.contains("ran pacman"), "{text}");
     assert!(!text.contains("done"), "a report was printed: {text}");
-    // A failed pacman still holds back the AUR helper (#85), and the exit says so.
+    // A failed pacman still holds back the AUR helper.
     stubs(
         &home,
         &[
@@ -1879,14 +1832,12 @@ fn a_background_update_never_touches_pacman() -> anyhow::Result<()> {
     assert!(!calls.contains("-Sy"), "{calls}");
     let note = std::fs::read_to_string(home.join("note"))?;
     assert!(note.contains("Updated: pipx"), "{note}");
-    // pacman's update is still waiting, and it says so.
     assert!(
         note.lines()
             .last()
             .is_some_and(|l| l.contains("Updates found")),
         "{note}"
     );
-    // Left out by the filter, nothing runs.
     let out = run_faked(&home, &["background", "--update", "--disable", "pipx"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(std::fs::read_to_string(home.join("upgraded"))?, "x\n");
@@ -1924,7 +1875,6 @@ fn timer_on_shows_what_it_will_run_and_off_removes_it() -> anyhow::Result<()> {
         service.contains(&format!("PATH={}/bin", home.display())),
         "{service}"
     );
-    // Without a filter it still keeps to what it showed, and to this config.
     let other = home.join("other 1.toml");
     std::fs::write(&other, "")?;
     let other = other.to_string_lossy().into_owned();
@@ -1973,8 +1923,7 @@ fn rebuild_runs_the_helper_on_installed_aur_packages_only() -> anyhow::Result<()
     Ok(())
 }
 
-/// Stubs for an install: pacman and cargo both have `demo`; each command that
-/// changes something writes itself to `ran`.
+/// Each command that changes something writes itself to `ran`.
 fn install_stubs(home: &Path, pending: &str) -> anyhow::Result<()> {
     let pacman = format!(
         r#"case "$1" in
@@ -2096,8 +2045,7 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
         assert_eq!(ran(), after);
     }
 
-    // Whatever the order asked for, pacman is first, and cargo's build
-    // scripts do not have the terminal sudo knows (the stub looks).
+    // cargo's build scripts must not have the terminal sudo knows (the stub looks).
     std::fs::remove_file(home.join("ran")).ok();
     let both = ["install", "cargo:demo", "pacman:demo"];
     let (raw, status) = drive(
@@ -2117,7 +2065,6 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
     let json = json_stdout(&out);
     assert_eq!(json["authenticate"][1], "-v", "{json}");
     assert_eq!(json["install"][1], "pacman:extra/demo", "{json}");
-    // No password, no install.
     std::fs::remove_file(home.join("ran")).ok();
     std::fs::write(home.join("denied"), "")?;
     let (_, status) = drive(&home, &both, &[("Run it? [y/N]", "y\r")])?;
@@ -2132,7 +2079,6 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
     let out = run_isolated(&home, &["install", "demo", "--dry-run"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("pacman:extra/demo, cargo:demo"));
-    // Nearly the name is not the name.
     let out = run_isolated(&home, &["install", "pacman:Demo", "--dry-run"]);
     assert!(!out.status.success(), "{out:?}");
     // With a source silent, a bare name is not settled.
@@ -2148,7 +2094,6 @@ fn install_asks_which_source_and_runs_its_tool() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// They would run before pacman gets to ask anything.
 #[test]
 fn install_asks_before_your_own_hooks_run() -> anyhow::Result<()> {
     let home = sandbox("install-hooks");
@@ -2174,7 +2119,6 @@ fn install_asks_before_your_own_hooks_run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A package ahead of the rest of the system is a partial upgrade.
 #[test]
 fn named_pacman_install_does_not_probe_npm() -> anyhow::Result<()> {
     let home = sandbox("install-no-npm");
@@ -2206,7 +2150,6 @@ fn install_updates_the_system_first_while_updates_are_pending() -> anyhow::Resul
         (&step["root"], &step["tool_asks"]),
         (&true.into(), &true.into())
     );
-    // cargo's own do not touch the system.
     let out = run_isolated(&home, &["install", "cargo:demo", "--dry-run"]);
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(text, "$ cargo install demo\n");
@@ -2214,7 +2157,6 @@ fn install_updates_the_system_first_while_updates_are_pending() -> anyhow::Resul
     Ok(())
 }
 
-/// What search prints, install takes, and means the same by.
 #[test]
 fn every_id_search_prints_is_one_install_takes() -> anyhow::Result<()> {
     let home = sandbox("ids");
@@ -2254,7 +2196,6 @@ esac"#,
     Ok(())
 }
 
-/// An agent gets the command, a person runs it and is told who asked.
 #[test]
 fn a_handed_over_install_says_who_asked_and_is_recorded() -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -2275,7 +2216,6 @@ fn a_handed_over_install_says_who_asked_and_is_recorded() -> anyhow::Result<()> 
     );
     assert_eq!(json["blocked"], serde_json::Value::Null);
 
-    // Just what a shell makes of it.
     let words = Command::new("sh")
         .args(["-c", &format!("printf '%s\\n' {command}")])
         .output()?;
@@ -2352,8 +2292,7 @@ fn an_update_preview_names_every_command() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One pacman update pending, unattended updates on, and a sudo that lets
-/// `pacman -Syu` in by a rule for just that command.
+/// A sudo that lets `pacman -Syu` in by a rule for just that command.
 fn unattended_stubs(tag: &str, asks: &str) -> anyhow::Result<PathBuf> {
     let home = sandbox(tag);
     let pacman = format!(
@@ -2419,7 +2358,6 @@ fn the_skill_comes_with_the_program() {
     let _ = std::fs::remove_dir_all(home);
 }
 
-/// The JSON and the exit code of a run that may end in either.
 fn answer(out: &std::process::Output) -> (serde_json::Value, Option<i32>) {
     let json = serde_json::from_slice(&out.stdout);
     (
@@ -2836,8 +2774,7 @@ fn a_search_without_results_is_an_answer_in_json() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// After the yes, with a log that says nothing: `line` goes quiet for longer
-/// than an unanswered question may.
+/// `line` goes quiet for longer than an unanswered question may.
 fn quiet_after_the_yes(tag: &str, line: &str) -> anyhow::Result<()> {
     let ask =
         format!("{ROUTINE}; printf '{line}'; read -r -t 12 a; echo; echo ended >> \"$HOME/ran\"");

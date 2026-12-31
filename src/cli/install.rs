@@ -1,7 +1,3 @@
-//! `paclens search` and `paclens install`: every source at once (design §13,
-//! 2026-12-27). The tool that owns the package installs it, in this terminal,
-//! with the command shown first.
-
 use std::io::Write;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -36,7 +32,6 @@ pub fn search(
     found.hits.truncate(limit);
     if format == OutputFormat::Json {
         print!("{}", render_json(&found, total, &words)?);
-        // Nothing found is an answer too: the list is empty.
         return Ok(());
     }
     warn_failed(&found, s);
@@ -57,7 +52,6 @@ pub fn search(
 }
 
 pub struct Options {
-    /// Show, run nothing.
     pub dry_run: bool,
     pub upgrade: bool,
     pub caller: Caller,
@@ -164,9 +158,8 @@ pub fn run(
     if dry_run {
         return Ok(());
     }
-    // pacman, the helper and flatpak ask for themselves. The rest would
-    // start at once, and run code from the internet to do it. Your own hooks
-    // would run before pacman gets to ask.
+    // Only pacman, the helper and flatpak ask for themselves, and your own hooks run before they
+    // do.
     if plan.steps.iter().any(|s| !s.interactive || hook(s)) {
         print!("Run it? [y/N] ");
         std::io::stdout().flush()?;
@@ -198,12 +191,10 @@ pub fn run(
     super::update::outcome(&report, &config.update.for_removal()).and(after)
 }
 
-/// The commands that install what was picked.
 pub struct Prepared {
     pub plan: ActionPlan,
     /// Updates pacman already knows of.
     pub pending: usize,
-    /// The system is updated along with it.
     pub upgrade: bool,
 }
 
@@ -228,7 +219,6 @@ pub fn prepare(
     };
     let mut plan = planner::plan_install(picks, &context).map_err(anyhow::Error::msg)?;
     if context.upgrade {
-        // Your own commands around an update belong around this one too.
         plan = planner::with_hooks(plan, update, tool);
     }
     Ok(Prepared {
@@ -270,7 +260,6 @@ pub fn look(
     Ok(search::search(runner, scan, |id| filter.allows(id), words))
 }
 
-/// A source that did not answer may have what was asked for.
 fn warn_failed(found: &Found, s: &Styles) {
     for (id, why) in &found.failed {
         eprintln!("{} {id} not searched: {}", s.warn("!"), why.trim());
@@ -283,7 +272,6 @@ enum Pick {
     Skip,
 }
 
-/// The package `target` names. `person`: somebody is there to choose.
 fn choose(
     runner: &dyn CommandRunner,
     scan: &mut ScanResult,
@@ -332,7 +320,7 @@ fn choose(
         }
         Choice::One(hit) => Ok(Pick::Take(hit)),
         Choice::Nothing(near) => {
-            // stderr: a JSON reader waits on the other one.
+            // stderr: a JSON reader waits on stdout.
             for line in rows(&near, false, width(), s) {
                 eprintln!("{line}");
             }
@@ -375,8 +363,7 @@ fn choose(
     }
 }
 
-/// Which row an answer means: enter is the first, if `sure`. `Some(None)` is
-/// no row, `None` is not an answer.
+/// `Some(None)` is no row, `None` is not an answer.
 fn pick(answer: &str, count: usize, sure: bool) -> Option<Option<usize>> {
     match answer.trim() {
         "" if answer.ends_with('\n') => sure.then_some(Some(0)),
@@ -417,7 +404,6 @@ pub(crate) fn behind(hit: &Hit, now: i64) -> Option<String> {
     Some(out)
 }
 
-/// A hit, the id `install` takes, and whether it is the very name asked for.
 #[derive(serde::Serialize)]
 struct Row<'a> {
     id: String,
@@ -477,7 +463,6 @@ fn width() -> usize {
     use std::io::IsTerminal;
     match std::io::stdout().is_terminal() {
         true => crossterm::terminal::size().map_or(80, |(w, _)| usize::from(w)),
-        // A pipe takes whole lines.
         false => usize::MAX,
     }
 }
@@ -508,7 +493,6 @@ fn place(hit: &Hit, hits: &[Hit]) -> Option<String> {
     hit.place().filter(|_| hits.iter().filter(same).count() > 1)
 }
 
-/// The source, and which of its repositories where that matters.
 pub(crate) fn from(hit: &Hit, hits: &[Hit]) -> String {
     match place(hit, hits) {
         Some(place) => format!("{} {place}", hit.source),
@@ -516,8 +500,6 @@ pub(crate) fn from(hit: &Hit, hits: &[Hit]) -> String {
     }
 }
 
-/// One line for each package: name, version, source, what stands out, and
-/// as much of the description as fits.
 fn rows(hits: &[Hit], numbered: bool, width: usize, s: &Styles) -> Vec<String> {
     let widest = |text: fn(&Hit) -> &str, most: usize| {
         let widths = hits.iter().map(|h| text(h).width());
@@ -658,7 +640,6 @@ mod tests {
         assert!(lines[0].starts_with(" 1  "), "{lines:?}");
         assert!(lines[0].contains("installed"), "{lines:?}");
         assert!(lines[1].contains("no maintainer  out of date"), "{lines:?}");
-        // Wide names and versions still leave every choice on one line.
         let mut wide = hit(SourceId::pacman(), &"n".repeat(50));
         wide.version = "1".repeat(30);
         wide.repo = "core".into();
@@ -673,7 +654,6 @@ mod tests {
                 assert!(line.contains(repo), "{line}");
             }
         }
-        // Remotes that only differ at the end can still be told apart.
         let remotes = ["east", "west"].map(|end| Hit {
             scope: Some(crate::model::FlatpakScope::User),
             repo: format!("shared-prefix-remote-{end}"),
@@ -682,7 +662,6 @@ mod tests {
         let lines = rows(&remotes, true, 80, &s);
         assert!(lines[0].ends_with("\n      from user/shared-prefix-remote-east"));
         assert!(lines[1].ends_with("remote-west"), "{lines:?}");
-        // A pipe gets the whole description.
         let piped = rows(&hits, false, usize::MAX, &s);
         assert!(piped[0].ends_with("more of that"), "{piped:?}");
     }

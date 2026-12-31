@@ -1,9 +1,3 @@
-//! `paclens overlaps` — list detected Flatpak/native overlaps.
-//!
-//! Advisory only: no suggested actions, no remove prompts.
-//! Rendering goes through the shared `Styles`; the confidence label sits
-//! inline with the match method, per the confidence model's rule 2.
-
 use std::path::Path;
 
 use super::output::{self, OutputFormat};
@@ -36,8 +30,6 @@ pub fn run(
         return Ok(());
     }
     print!("{}", render_overlaps(&overlaps, &scan, min, styles));
-    // The same command from two sources (#18): the other kind of
-    // installed-twice, decided by PATH rather than by which app you launch.
     let shadows = crate::analyzer::shadows::lines(&scan.shadows);
     if !shadows.is_empty() {
         println!();
@@ -55,8 +47,7 @@ fn visible_overlaps(overlaps: &[OverlapCandidate], min: MinConfidence) -> Vec<&O
         .collect()
 }
 
-// A failed provider can leave useful partial rows. Keep those rows but
-// never report a clean scan when evidence for apps or commands is missing.
+// A failed provider can leave partial rows: keep them, but never report a clean scan.
 fn incomplete_sources(scan: &ScanResult) -> Vec<&str> {
     use crate::model::SourceKind;
     scan.sources

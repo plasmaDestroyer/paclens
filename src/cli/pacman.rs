@@ -1,7 +1,3 @@
-//! `paclens pacman <args>`: pacman under the live view (#81), and which
-//! pacman arguments the passthrough refuses. Every refusal names a design §3
-//! rule or keeps the view honest.
-
 use std::collections::HashMap;
 use std::io::IsTerminal;
 
@@ -15,9 +11,7 @@ use crate::providers::SystemCommandRunner;
 use crate::scanner::cache::{Cache, cache_dir};
 use crate::update_view::live::{ViewOptions, ViewRunner};
 
-/// Run `pacman <args>` under the live view, as one privileged step. No
-/// outer `sudo -v`: sudo caches per tty, and pacman gets its own pty, so a
-/// primed timestamp would not reach it and sudo would ask twice.
+/// No outer `sudo -v`: sudo caches per tty and pacman gets its own pty, so it would ask twice.
 pub fn run(
     config: &Config,
     args: &[String],
@@ -60,7 +54,7 @@ pub fn run(
     outcome(report.steps.first().map(|s| &s.status))
 }
 
-/// Design §3: nothing goes in ahead of the rest of the system.
+/// No partial upgrade: nothing goes in ahead of the rest of the system.
 fn whole_system(pending: usize) -> anyhow::Result<()> {
     anyhow::ensure!(
         pending == 0,
@@ -72,8 +66,7 @@ fn whole_system(pending: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// How the view runs here and in `update`. `primed`: a `sudo -v` on this
-/// terminal came first (see [`ViewOptions::primed`]).
+/// `primed`: a `sudo -v` on this terminal came first.
 pub(crate) fn view_options(config: &Config, styles: &Styles, primed: bool) -> ViewOptions {
     ViewOptions {
         styles: styles.clone(),
@@ -88,7 +81,6 @@ pub(crate) fn view_options(config: &Config, styles: &Styles, primed: bool) -> Vi
     }
 }
 
-/// The step's end as this command's result.
 fn outcome(status: Option<&StepStatus>) -> anyhow::Result<()> {
     match status {
         Some(StepStatus::Skipped { reason }) => anyhow::bail!("pacman did not run: {reason}"),
@@ -99,8 +91,7 @@ fn outcome(status: Option<&StepStatus>) -> anyhow::Result<()> {
     }
 }
 
-/// name → version from the scan cache, for the old version in the plan;
-/// empty when there is no cache.
+/// Empty when there is no cache.
 fn installed(config: &Config) -> HashMap<String, String> {
     let scan = Cache::locate(config).and_then(|c| c.read()).ok().flatten();
     scan.map(|s| pacman_versions(s.packages))
@@ -116,15 +107,10 @@ fn pacman_versions(packages: Vec<Package>) -> HashMap<String, String> {
         .collect()
 }
 
-/// Every long option pacman accepts, and whether it takes a required value.
-///
-/// Taken from pacman 7.1.0 (CachyOS build, libalpm 16.0.1): `pacman -h` for
-/// each operation, `man 8 pacman`, plus `--ask` and `--force`, which the help
-/// hides but the binary accepts. The table has to be whole: getopt_long takes
-/// any unique prefix, so whether a prefix is ambiguous depends on all of them.
+/// From pacman 7.1.0; `--ask` and `--force` are not in its help. The table has to be whole:
+/// getopt_long takes any unique prefix.
 #[rustfmt::skip]
 const LONG: &[(&str, bool)] = &[
-    // operations
     ("database", false), ("deptest", false), ("files", false), ("help", false),
     ("query", false), ("remove", false), ("sync", false), ("upgrade", false),
     ("version", false),
@@ -149,8 +135,7 @@ const LONG: &[(&str, bool)] = &[
     ("upgrades", false), ("verbose", false),
 ];
 
-/// A long option as getopt_long finds it: the exact name, else the only
-/// option the name is a prefix of. Unknown and ambiguous both give `None`.
+/// As getopt_long finds it. Unknown and ambiguous both give `None`.
 fn resolve(name: &str) -> Option<(&'static str, bool)> {
     if let Some(&opt) = LONG.iter().find(|(n, _)| *n == name) {
         return Some(opt);
@@ -162,19 +147,13 @@ fn resolve(name: &str) -> Option<(&'static str, bool)> {
     }
 }
 
-/// `Err(reason)` when pacman would run with arguments the passthrough refuses.
-/// The rules apply in a fixed order, so the reason is the first one that holds.
-/// `Ok` says whether the whole system is upgraded along with it.
-///
-/// getopt_long reads options anywhere by default, but with `POSIXLY_CORRECT`
-/// set it stops at the first target, so `-Sy foo -u` is a partial upgrade
-/// there. Both readings must pass; the permuting one reports first.
+/// `Ok` says whether the whole system is upgraded along with it. With `POSIXLY_CORRECT` getopt_long
+/// stops at the first target, so `-Sy foo -u` is a partial upgrade there: both readings must pass.
 pub fn check(args: &[String]) -> Result<bool, &'static str> {
     Ok(rules(args, false)? & rules(args, true)?)
 }
 
-/// Parses `args` as getopt_long does (stopping at the first target when
-/// `posix`) and applies the refusal rules to what it found.
+/// `posix`: stop at the first target.
 fn rules(args: &[String], posix: bool) -> Result<bool, &'static str> {
     let mut longs: Vec<&str> = Vec::new();
     let mut shorts = String::new();

@@ -1,10 +1,3 @@
-//! `paclens update [--dry-run] [--only|--disable <ids>] [--parallel]` — run every
-//! source's update after one sudo prompt; the tools ask their own questions
-//! (design §13, 2026-10-06). `--dry-run` prints the exact commands instead.
-//!
-//! The plan is built by the shared `crate::planner` and executed by the shared
-//! `crate::executor`, so the CLI and the TUI can never disagree (P5).
-
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -20,7 +13,6 @@ use crate::update_view::live::ViewRunner;
 use crate::update_view::render::wrap_words;
 use crate::{planner, scanner};
 
-/// How the plan runs.
 #[derive(Default)]
 pub struct Mode {
     pub parallel: bool,
@@ -29,7 +21,6 @@ pub struct Mode {
     pub auto: Option<PathBuf>,
     /// The commands and nothing else: no view, no `sudo -v` first, no report.
     pub raw: bool,
-    /// The run ends by restarting the quiet helpers instead of asking.
     pub restarts: bool,
     pub caller: Caller,
     pub format: OutputFormat,
@@ -44,8 +35,6 @@ pub fn run(
     stdin_is_tty: bool,
     styles: &Styles,
 ) -> anyhow::Result<()> {
-    // Executing needs an interactive confirmation, so fail fast (before the
-    // scan) when there is no terminal to ask on. Scripts get --dry-run.
     if !dry_run && !stdin_is_tty {
         return Err(Kind::NeedsPerson.stop(
             "update needs a terminal for the tools' own prompts — use --dry-run to preview",
@@ -74,11 +63,7 @@ pub fn run(
     };
     let filter = if targets.is_empty() { filter } else { &named };
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
-    // No scan: someone who typed `update` has decided, and checking first
-    // means waiting on `checkupdates`, the helper and `flatpak remote-ls` —
-    // three network round trips — to produce a list the tools recompute a
-    // second later anyway (user decision 2026-09-17). Detection is PATH
-    // probes only.
+    // No scan: it means three network round trips for a list the tools recompute anyway.
     let mut scan = scanner::detect_sources(&runner, config);
     let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
     filter.check(&known)?;
@@ -102,11 +87,7 @@ pub fn run(
         plan = planner::with_restarts(plan, tool, &config.file_args());
     }
 
-    // Typing `update` is the decision: no plan and no [Y/n] of paclens's
-    // own. pacman and the helper show what they will change and ask for
-    // themselves (design §13, 2026-10-06). `--dry-run` still shows it all.
-    // Checked live, before anything asks for a password: pacman would only
-    // say "unable to lock database" after the sudo prompt (#5).
+    // Checked before anything asks for a password: pacman would only say it after the sudo prompt.
     let lock = scanner::probe_db_lock();
     let blocked = lock.blocks(&plan).then(|| lock.explain(tool)).flatten();
     if format == OutputFormat::Json {
@@ -134,7 +115,6 @@ pub fn run(
         return Ok(());
     }
     if dry_run || plan.is_empty() {
-        // The block first: the list below is what runs once it clears.
         if let Some(why) = &blocked {
             println!("{}", styles.error(&format!("nothing would run: {why}")));
             println!("{}", styles.dim("once the lock clears:"));
@@ -165,19 +145,16 @@ pub fn run(
     outcome(&report, &config.update).and(after)
 }
 
-/// `update --dry-run` for a program: install's shape. Nothing is looked up, so
-/// it names sources and no versions.
+/// Nothing is looked up, so it names sources and no versions.
 #[derive(serde::Serialize)]
 struct Payload<'a> {
-    /// Give this to the person at the terminal.
     hand_over: Option<String>,
     update: Vec<String>,
     #[serde(flatten)]
     run: Preview<'a>,
 }
 
-/// Where the named apps are installed, so only those installations are
-/// touched. Local, so it costs no network.
+/// Local, so it costs no network.
 fn locate_apps(
     scan: &mut ScanResult,
     runner: &SystemCommandRunner,
@@ -202,7 +179,6 @@ fn locate_apps(
     Ok(())
 }
 
-/// `paclens rebuild`: build installed AUR packages again (#35).
 pub fn rebuild(config: &Config, names: &[String], stdin_is_tty: bool) -> anyhow::Result<()> {
     anyhow::ensure!(
         stdin_is_tty,
@@ -229,8 +205,7 @@ pub fn rebuild(config: &Config, names: &[String], stdin_is_tty: bool) -> anyhow:
     outcome(&report, &config.update.for_removal())
 }
 
-/// Update what needs no password and asks nothing, for the timer (#88).
-/// `None` when nothing of that kind is pending.
+/// `None` when nothing that needs no password and asks nothing is pending.
 pub fn unattended(
     config: &Config,
     scan: &ScanResult,
@@ -266,8 +241,7 @@ pub fn unattended_plan(
     plan
 }
 
-/// The warning, and the yes it needs (design §4); `auto_answer` in the config
-/// is that yes given once for all.
+/// `auto_answer` in the config is the yes given once for all.
 fn accept_full_auto(plan: &ActionPlan, tool: Option<&str>) -> anyhow::Result<bool> {
     let (cols, _) = crossterm::terminal::size().unwrap_or((80, 24));
     let paru = plan
@@ -275,7 +249,6 @@ fn accept_full_auto(plan: &ActionPlan, tool: Option<&str>) -> anyhow::Result<boo
         .iter()
         .any(|s| s.command.first().is_some_and(|c| c == "paru"));
     for line in full_auto::warning(paru, executor::sudo::worth_priming(plan, tool)) {
-        // Whole words, whatever the width.
         match line {
             "" => println!(),
             line => wrap_words(line, usize::from(cols))
@@ -289,7 +262,6 @@ fn accept_full_auto(plan: &ActionPlan, tool: Option<&str>) -> anyhow::Result<boo
     Ok(super::migrate::accepts(&super::migrate::read_answer()?))
 }
 
-/// The execute half of a bare `paclens update`: one sudo prompt, run, report.
 fn execute_flow(
     config: &Config,
     plan: &ActionPlan,
@@ -304,7 +276,6 @@ fn execute_flow(
     let sudo_loop = update.loop_interval();
     let tool = executor::sudo::detect(config);
 
-    // A warm timestamp only once there is one to keep warm (#24).
     let primed = prime_privilege(plan, tool);
     if executor::sudo::worth_priming(plan, tool) && !primed {
         return Err(Kind::NeedsPerson.stop("not authenticated — nothing ran"));
@@ -313,8 +284,8 @@ fn execute_flow(
         .then(|| sudo_loop.map(executor::sudo::Keepalive::start))
         .flatten();
 
-    // The pacman step runs under the live view, on its own pty; every other
-    // step keeps the terminal as before (#82).
+    // The pacman step runs under the live view, on its own pty; every other step keeps this
+    // terminal.
     let runner = ViewRunner {
         opts: crate::update_view::live::ViewOptions {
             auto,
@@ -338,7 +309,7 @@ fn execute_flow(
 }
 
 /// The run's exit: an ignored source's failure is in the report, never in the
-/// exit code (#23).
+/// exit code.
 pub(super) fn outcome(
     report: &ExecutionReport,
     update: &crate::config::schema::Update,
@@ -370,16 +341,8 @@ pub(super) fn outcome(
     Ok(())
 }
 
-/// Authenticate once, here, where the reader is looking.
-///
-/// Without this, `pacman -Syu` asks for a password and then paru — which
-/// self-elevates, and is never run under sudo — asks again seconds later.
-/// One `sudo -v` up front satisfies both, because they share the terminal's
-/// sudo timestamp (user decision 2026-09-21).
-///
-/// A cancelled or failed prompt stops the run: nothing has been changed yet,
-/// and carrying on would only ask again at every privileged step.
-/// `sudo_loop` keeps it answered for as long as the run takes.
+/// One `sudo -v` up front serves pacman and the AUR helper: they share the terminal's timestamp. A
+/// failed prompt stops the run.
 pub(super) fn prime_privilege(plan: &ActionPlan, tool: Option<&str>) -> bool {
     if !executor::sudo::worth_priming(plan, tool) {
         return false;
@@ -393,10 +356,7 @@ pub(super) fn prime_privilege(plan: &ActionPlan, tool: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
-/// The plan, once: each step's label and the exact command that will run,
-/// privilege prefix included, so the preview and the run cannot disagree
-/// (P1). No package list, because none was looked up (2026-09-17). Under
-/// `--parallel` a step that runs beside the others ends in `&`.
+/// Under `--parallel` a step that runs beside the others ends in `&`.
 fn render_plan(
     plan: &ActionPlan,
     tool: Option<&str>,
@@ -448,9 +408,6 @@ fn render_plan(
     out
 }
 
-/// Render the post-execution report: a headline, one line per step
-/// (✓ succeeded / ✗ failed / · skipped), and the log path. Pure for the same
-/// reason as `render_plan`.
 fn render_report(
     report: &ExecutionReport,
     update: &crate::config::schema::Update,
@@ -504,9 +461,7 @@ fn render_report(
     for st in &report.steps {
         let name = format!("{:name_w$}", st.label.as_str());
         let line = match &st.status {
-            // No targets means nothing was counted, not that nothing moved:
-            // an unchecked run has no list to count. Say "done" rather than
-            // report zero packages (P1).
+            // No targets means nothing was counted, not that nothing changed.
             StepStatus::Succeeded if st.targets == 0 => {
                 format!("  {} {}  done", s.success(s.check()), s.title(&name),)
             }
@@ -554,8 +509,6 @@ mod tests {
     };
     use chrono::Utc;
 
-    /// A plan step, spelled out: `(interactive, privileged)` is the pair the
-    /// preview turns into a promise about when it runs.
     fn plan_step(label: &str, interactive: bool, privileged: bool) -> crate::model::ActionStep {
         crate::model::ActionStep {
             label: label.to_string(),
@@ -570,8 +523,6 @@ mod tests {
         }
     }
 
-    /// The preview promises when a step runs, not just what it runs (P1), and
-    /// it promises it by asking the executor — not by repeating the rule.
     #[test]
     fn the_parallel_preview_marks_the_steps_that_run_at_once() {
         let plan = ActionPlan {
@@ -601,7 +552,6 @@ mod tests {
         assert!(!serial.contains('&'), "{serial}");
     }
 
-    /// Piped styler: Unicode glyphs, no ANSI — deterministic for assertions.
     fn plain() -> Styles {
         Styles::resolve(false, ColorTheme::Dark, false)
     }
@@ -687,9 +637,6 @@ mod tests {
 
     #[test]
     fn an_unchecked_plan_still_has_something_to_execute() {
-        // The bug this pins: the confirm gate counted *packages*, and an
-        // unchecked plan carries none, so `update` printed "nothing to
-        // execute" and ran nothing. Count sources (2026-09-17).
         let s = scan(Vec::new());
         let plan = planner::plan_full_upgrade(&s, |_| true);
 
@@ -702,15 +649,11 @@ mod tests {
 
     #[test]
     fn the_plan_names_each_source_and_the_exact_command_it_will_run() {
-        // No package list: nothing was looked up. P1 asks for the commands,
-        // and these are them (2026-09-17).
         let s = scan(Vec::new());
         let plan = planner::plan_full_upgrade(&s, |_| true);
         let text = render_plan(&plan, Some("sudo"), false, false, &plain());
 
         assert!(text.starts_with("update · 3 commands"), "{text}");
-        // The privilege prefix is in the command itself, so the preview and
-        // the run cannot disagree — and each command appears once.
         assert!(text.contains("sudo pacman -Syu"), "{text}");
         assert_eq!(text.matches("pacman -Syu").count(), 1, "{text}");
         assert!(text.contains("flatpak update --user"), "{text}");
@@ -720,8 +663,6 @@ mod tests {
 
     #[test]
     fn a_source_with_nothing_pending_still_gets_its_command() {
-        // The whole point: paclens did not check, so it cannot skip a source
-        // for having nothing to do. The tool says that itself, faster.
         let s = scan(Vec::new());
         let plan = planner::plan_full_upgrade(&s, |_| true);
         assert!(!plan.is_empty(), "the unchecked plan runs anyway");
@@ -729,9 +670,7 @@ mod tests {
 
     #[test]
     fn both_flatpak_installations_are_in_an_unchecked_plan() {
-        // Which installation holds an out-of-date app is exactly what was not
-        // looked up, so both get a command — and the system one asks for
-        // root, which the plan shows before the prompt.
+        // Which installation is out of date was not looked up, so both get a command.
         let s = scan(Vec::new());
         let plan = planner::plan_full_upgrade(&s, |id| id == &SourceId::flatpak());
         assert_eq!(plan.steps.len(), 2, "one per installation");
@@ -755,8 +694,7 @@ mod tests {
 
     #[test]
     fn an_aur_only_plan_is_still_worth_priming() {
-        // paru is never run under sudo — it escalates itself — so the plan
-        // carries no privileged step and would still stop for a password.
+        // paru is never run under sudo, so no step is privileged, yet it would stop for a password.
         let mut s = scan(Vec::new());
         s.sources.push(Source {
             id: SourceId::aur(),
@@ -789,7 +727,6 @@ mod tests {
         assert!(!executor::sudo::worth_priming(&plan, Some("sudo")));
     }
 
-    // --- the post-execution report ---
     use crate::executor::StepReport;
     use std::path::PathBuf;
 
@@ -804,8 +741,7 @@ mod tests {
         labelled_step(source.to_string(), source, targets, status)
     }
 
-    /// A step whose display name is not just its source id — flatpak's two
-    /// installations are two steps of one source.
+    /// One source can have two steps: flatpak's two installations.
     fn labelled_step(
         label: String,
         source: SourceId,
@@ -851,8 +787,6 @@ mod tests {
             text.contains("2 sources ran · 1 succeeded · 1 failed"),
             "headline missing:\n{text}"
         );
-        // One source, two installations: the rows must be told apart, or a
-        // green flatpak and a red flatpak say nothing about which half failed.
         let row = |needle: &str| {
             text.lines()
                 .find(|l| l.contains(needle))
@@ -927,7 +861,6 @@ mod tests {
             "{text}"
         );
         assert!(!row("pacman").contains("ignored"), "{text}");
-        // Nothing ignored: no mark anywhere.
         let plain_text = render_report(&r, &Default::default(), &plain());
         assert!(!plain_text.contains("ignored"), "{plain_text}");
     }
@@ -1053,7 +986,6 @@ mod tests {
     fn an_all_green_report_is_one_line() {
         let r = report(vec![step(SourceId::flatpak(), 1, StepStatus::Succeeded)]);
         let text = render_report(&r, &Default::default(), &plain());
-        // Everything worked: one line, and the log for the detail.
         assert_eq!(text.lines().count(), 1, "{text}");
         assert!(text.contains("1 done"), "{text}");
         assert!(text.contains("log /tmp/paclens/2026-06-12.log"), "{text}");

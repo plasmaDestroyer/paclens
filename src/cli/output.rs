@@ -1,4 +1,3 @@
-//! Machine output shares the read-only commands' models, never styled text.
 use clap::ValueEnum;
 use serde::Serialize;
 
@@ -11,8 +10,8 @@ pub enum OutputFormat {
     Json,
 }
 
-/// Why a command did not do what was asked: its exit code (design §13,
-/// 2026-12-30). 0 is done. `status --check` keeps codes of its own.
+/// The exit code of a command that did not do what was asked. `status --check` has codes of its
+/// own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -73,7 +72,6 @@ impl std::fmt::Display for Stop {
 
 impl std::error::Error for Stop {}
 
-/// The error as the one JSON object of a command that was asked for JSON.
 pub fn json_error(command: &str, err: &anyhow::Error) -> anyhow::Result<String> {
     #[derive(Serialize)]
     struct Error<'a> {
@@ -97,7 +95,6 @@ pub fn json_error(command: &str, err: &anyhow::Error) -> anyhow::Result<String> 
     json(command, &Payload { error })
 }
 
-/// One object and one trailing newline for every JSON command.
 pub fn json(command: &str, payload: &impl Serialize) -> anyhow::Result<String> {
     #[derive(Serialize)]
     struct Envelope<'a, T> {
@@ -182,7 +179,6 @@ mod tests {
             serde_json::from_str(&json_error("install", err).unwrap()).unwrap()
         };
         let several = Kind::NotFound.ids("which one?", vec!["pacman:extra/a".into()]);
-        // Words around it do not hide what it is.
         let json = parse(&several.context("while looking"));
         assert_eq!(json["command"], "install");
         assert_eq!(json["error"]["code"], 5);

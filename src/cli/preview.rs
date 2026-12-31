@@ -1,6 +1,3 @@
-//! Who asks for a run, and what it would do: the parts `install` and `update`
-//! share (design §13, 2026-12-30).
-
 use serde::Serialize;
 
 use crate::config::{Config, schema::RestartServices};
@@ -62,7 +59,6 @@ pub fn hook(step: &ActionStep) -> bool {
     matches!(step.kind, ActionKind::PreHook | ActionKind::PostHook)
 }
 
-/// Does the tool itself ask before it changes anything?
 pub fn tool_asks(step: &ActionStep) -> bool {
     step.interactive && !hook(step) && step.kind != ActionKind::Restart
 }
@@ -74,14 +70,11 @@ struct Step<'a> {
     root: bool,
     /// Not started as root, but calls sudo by itself: an AUR helper.
     calls_sudo: bool,
-    /// The tool asks before it changes anything.
     tool_asks: bool,
-    /// Runs at the same time as the others.
     beside: bool,
     cannot_run: Option<&'a str>,
 }
 
-/// Every command of a run, in order.
 #[derive(Serialize)]
 pub struct Preview<'a> {
     /// Runs before the steps, when one of them needs the password.
@@ -89,15 +82,12 @@ pub struct Preview<'a> {
     /// Runs again and again meanwhile, so that sudo does not ask twice.
     keep_unlocked: Option<Vec<String>>,
     steps: Vec<Step<'a>>,
-    /// What comes after the last step.
     afterwards: Option<&'static str>,
-    /// Why nothing would run now.
     blocked: Option<&'a str>,
 }
 
 impl<'a> Preview<'a> {
-    /// `keeps`: this run keeps sudo unlocked. `asks`: it ends with the
-    /// question about services, if any are stale by then.
+    /// `keeps`: this run keeps sudo unlocked. `asks`: it ends with the question about services.
     pub fn of(
         plan: &'a ActionPlan,
         tool: Option<&str>,
@@ -145,7 +135,6 @@ impl Preview<'_> {
     }
 }
 
-/// What asks for the password, once, before the first step.
 pub fn authenticate(plan: &ActionPlan, tool: Option<&str>) -> Option<Vec<String>> {
     executor::sudo::worth_priming(plan, tool).then(executor::sudo::prime_command)
 }

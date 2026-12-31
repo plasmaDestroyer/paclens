@@ -1,10 +1,3 @@
-//! `paclens history` — what past upgrades actually changed (#8).
-//!
-//! Reads the tail of `/var/log/pacman.log` and hands the text to the pure
-//! parser. Nothing is stored in the scan cache: the log is append-only and
-//! can reach tens of megabytes, and a question asked occasionally does not
-//! belong in a file written on every scan.
-
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -15,21 +8,14 @@ use crate::analyzer::sessions::{self, Placement, Session};
 use crate::cli::style::Styles;
 use crate::executor::record::Record;
 
-/// Where pacman writes, and how much of it to read.
-///
-/// 4 MiB is thousands of transactions on a normal machine and a fraction of a
-/// second to parse, while a full log on a years-old install can be 50 MB.
-/// Reading the tail is what keeps a history question cheap; the parser is
-/// built to start mid-file for exactly this reason.
+/// The log can reach 50 MB; its last 4 MiB still hold thousands of transactions.
 pub const TAIL_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Where pacman logs: `pacman-conf LogFile`, asked once, else its default.
 pub fn pacman_log_path() -> &'static Path {
     static PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     PATH.get_or_init(|| pacman_conf("LogFile", "/var/log/pacman.log"))
 }
 
-/// One path from pacman's own configuration.
 pub fn pacman_conf(key: &str, default: &str) -> std::path::PathBuf {
     use crate::providers::CommandRunner;
     let out = crate::providers::SystemCommandRunner::new(5).run("pacman-conf", &[key]);
@@ -40,8 +26,7 @@ pub fn pacman_conf(key: &str, default: &str) -> std::path::PathBuf {
         .unwrap_or_else(|| default.into())
 }
 
-/// Read the last [`TAIL_BYTES`] of a log. The first line is likely cut in
-/// half, which the parser drops rather than guesses at.
+/// The first line is likely cut in half; the parser drops it.
 pub fn read_tail(path: &Path, bytes: u64) -> Result<String> {
     let mut file =
         std::fs::File::open(path).with_context(|| format!("failed to read {}", path.display()))?;
@@ -51,8 +36,7 @@ pub fn read_tail(path: &Path, bytes: u64) -> Result<String> {
     }
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
-    // The log is UTF-8 in practice, but a scriptlet can write anything; a
-    // lossy read is better than refusing to show the history.
+    // A scriptlet can write anything into the log, valid UTF-8 or not.
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -61,7 +45,6 @@ pub fn run(package: Option<&str>, limit: usize, styles: &Styles) -> Result<()> {
     let transactions = history::parse(&text);
     // Only a tail that really cut the log can have cut a session's row off.
     let cut = std::fs::metadata(pacman_log_path()).is_ok_and(|m| m.len() > TAIL_BYTES);
-    // A package report reads only ALPM events. Session logs belong to runs.
     let sessions = if package.is_none() {
         let boot = std::fs::read_to_string("/proc/stat")
             .ok()
@@ -79,11 +62,7 @@ pub fn run(package: Option<&str>, limit: usize, styles: &Styles) -> Result<()> {
     Ok(())
 }
 
-// ponytail: reads every day's update log on each call (47 files, 51 KB here);
-// bound it by days if that ever shows.
-/// paclens's own update logs (design §11), every day's file oldest first,
-/// parsed into sessions with their times in local time. A missing or
-/// unreadable directory is no sessions: history still shows what alpm did.
+// ponytail: reads every day's update log on each call; bound it by days if that ever shows.
 fn read_sessions(dir: &Path, boot: Option<chrono::DateTime<chrono::FixedOffset>>) -> Vec<Session> {
     let mut names: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
@@ -108,14 +87,12 @@ fn read_sessions(dir: &Path, boot: Option<chrono::DateTime<chrono::FixedOffset>>
     all
 }
 
-/// Who asked for a run that was not simply yours.
 fn asked(record: &Record) -> String {
     let how = record.asked.unattended.then(|| "unattended".to_string());
     let parts: Vec<String> = how.into_iter().chain(record.asked.who()).collect();
     parts.join(", ")
 }
 
-/// The line a session gets on its own, claiming no history row.
 fn session_line(session: &Session) -> String {
     match session.for_another() {
         Some(record) if session.notable() => format!("{} ({})", outcome(session), asked(record)),
@@ -162,8 +139,6 @@ fn outcome(session: &Session) -> String {
     format!("paclens session: {}; {row}", parts.join("; "))
 }
 
-/// The whole report. Pure, like the other CLI renderers, so the no-color
-/// output is deterministic and testable.
 fn render(
     transactions: &[Transaction],
     sessions: &[Session],
@@ -184,9 +159,7 @@ fn render(
         return out;
     }
 
-    // Grouped into runs: an AUR helper installs each package it builds with
-    // its own `pacman -U`, so the raw list answers "what did alpm do" where
-    // the reader asked "what did I upgrade" (#8).
+    // An AUR helper installs each package it builds with its own `pacman -U`.
     let runs = history::runs(transactions);
     let shown = runs.len().min(limit);
     out.push_str(&format!(
@@ -198,11 +171,8 @@ fn render(
         }
     ));
 
-    // paclens's own sessions that failed or cannot be read (#79). When the
-    // tail cut the log, one that started before its oldest transaction is
-    // left out: part of its window was cut off, so neither "this row" nor "no
-    // matching row" can be backed. Only sessions months old, at the tail's
-    // edge, are lost; a whole log keeps every one.
+    // A session older than the first transaction of a cut log may have lost its row, so nothing is
+    // claimed about it.
     let oldest = transactions.last().map(|tx| tx.started).filter(|_| cut);
     // A cut tail with no transaction left in it can back no claim at all.
     let sessions = if cut && transactions.is_empty() {
@@ -234,8 +204,7 @@ fn render(
     if unknown > 3 {
         alone.retain(|x| !open(x));
     }
-    // Newest first, like the runs; a lone session prints before the first run
-    // older than it.
+    // A lone session prints before the first run older than it.
     alone.sort_by_key(|a| std::cmp::Reverse(a.started));
     // A clock that is refused every night says so once, with the last time.
     alone.dedup_by(|older, newer| {
@@ -258,8 +227,6 @@ fn render(
         while let Some(x) = alone.next_if(|x| started.is_none_or(|t| x.started > t)) {
             lone(&mut out, x);
         }
-        // An interrupted upgrade is the one worth seeing, so it says so
-        // rather than being quietly indistinguishable from a clean run.
         let mut notes = Vec::new();
         if run.len() > 1 {
             notes.push(format!("{} transactions", run.len()));
@@ -306,7 +273,6 @@ fn render(
     out
 }
 
-/// One package's events in the available log tail, newest first.
 fn render_package(transactions: &[Transaction], name: &str, s: &Styles) -> String {
     let events = history::package_history(transactions, name);
     if events.is_empty() {
@@ -421,7 +387,6 @@ mod tests {
         assert!(newest < oldest, "not newest-first:\n{out}");
         assert!(out.contains("1 upgraded, 1 removed"), "{out}");
         assert!(out.contains("2 installed"), "{out}");
-        // The interrupted transaction says so.
         assert!(out.contains("did not complete"), "{out}");
     }
 
@@ -439,7 +404,6 @@ mod tests {
         let out = render(&txs, &[], false, None, 10, &ascii());
         assert!(out.contains("1 of 1 runs"), "{out}");
         assert!(out.contains("2 upgraded"), "{out}");
-        // The grouping is inferred, so the row says what it grouped.
         assert!(out.contains("(2 transactions)"), "{out}");
     }
 
@@ -479,8 +443,6 @@ mod tests {
         let txs = crate::analyzer::history::parse(LOG);
         let out = render(&txs, &[], false, Some("ghost"), 10, &ascii());
         assert!(out.contains("nothing about ghost"), "{out}");
-        // "may predate it" rather than "never installed": a tail is a window,
-        // not the whole history.
         assert!(out.contains("predate"), "{out}");
     }
 
@@ -527,7 +489,6 @@ mod tests {
             ),
             "{out}"
         );
-        // Newest first: the session (13:00) above the run (12:00).
         assert!(
             out.find("13:00").unwrap() < out.find("12:00").unwrap(),
             "{out}"
@@ -613,8 +574,7 @@ mod tests {
         assert!(!out.contains("no matching"), "denied a row:\n{out}");
     }
 
-    /// What 454af37 (before #79) printed for `LOG`, captured from that
-    /// build's renderer, so "unchanged" is checked against the old code.
+    /// Captured from an older build's renderer.
     const BEFORE_PLAIN: &str = "2 of 2 runs\n  - 2026-07-02 10:00  1 upgraded, 1 removed (did not complete)\n  - 2026-03-14 10:00  2 installed\n";
     const BEFORE_LIMIT1: &str = "1 of 2 runs\n  - 2026-07-02 10:00  1 upgraded, 1 removed (did not complete)\n\n  1 more — paclens history --limit N\n";
     const BEFORE_PACKAGE: &str = "firefox - installed 2026-03-14, upgraded once, last 2026-07-02\n  - 2026-07-02 10:00  upgraded     120.0-1 -> 122.0-1\n  - 2026-03-14 10:00  installed    120.0-1\n";
@@ -643,7 +603,6 @@ mod tests {
             render(&txs, &clean, false, None, 1, &ascii()),
             BEFORE_LIMIT1
         );
-        // `--package` never shows sessions, failed or not.
         assert_eq!(
             render(
                 &txs,
@@ -670,7 +629,6 @@ mod tests {
         let txs = crate::analyzer::history::parse(LOG);
         let cut = render(&txs, &sessions_of(update), true, None, 10, &ascii());
         assert!(!cut.contains("paclens session"), "{cut}");
-        // A whole log (a rotated one, say) cut nothing: the failure shows.
         let whole = render(&txs, &sessions_of(update), false, None, 10, &ascii());
         assert!(whole.contains("paclens session: aur exited 1"), "{whole}");
     }
@@ -730,8 +688,6 @@ mod tests {
         let got = read_sessions(&dir, None);
         assert_eq!(got.len(), 2);
         assert!(got.iter().all(|x| x.row_blocked), "{got:?}");
-        // Through to the screen: the failure stays confirmed, the row is not
-        // claimed or denied.
         let out = render(&[], &got, false, None, 10, &ascii());
         assert!(
             out.contains("aur exited 1 [confirmed]; history row not determined"),
@@ -791,7 +747,6 @@ mod tests {
         let tail = read_tail(&path, 8).unwrap();
         assert!(tail.ends_with("the end\n"), "{tail:?}");
         assert!(!tail.contains("old junk"), "read more than asked: {tail:?}");
-        // A file shorter than the window is returned whole.
         assert_eq!(read_tail(&path, 4096).unwrap(), "old junk\nthe end\n");
         let _ = std::fs::remove_dir_all(&dir);
     }

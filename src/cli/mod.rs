@@ -1,5 +1,3 @@
-//! CLI entry: argument parsing, the init sequence, and subcommand dispatch.
-
 mod auto;
 mod cleanup;
 pub(crate) mod filter;
@@ -42,10 +40,7 @@ use style::Styles;
 #[command(
     name = "paclens",
     version,
-    // Spelled out rather than taken from the Cargo manifest. The manifest
-    // description also serves the crates.io listing, where it has to say that
-    // this is a binary and not a library — a sentence that means nothing in
-    // `--help`.
+    // The manifest's description is for crates.io and makes no sense in `--help`.
     about = "See and update everything installed on Arch Linux, from one place.",
     long_about = None,
     disable_version_flag = true
@@ -256,7 +251,6 @@ pub enum Command {
 }
 
 impl Command {
-    /// The name in the JSON of the commands that have one.
     fn name(&self) -> &'static str {
         match self {
             Command::Status { .. } => "status",
@@ -298,7 +292,6 @@ impl Command {
     }
 }
 
-/// `--to` values for `migrate`, mapped onto the model's `Direction`.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum MigrateTarget {
     Flatpak,
@@ -314,7 +307,7 @@ impl From<MigrateTarget> for crate::model::Direction {
     }
 }
 
-/// `--config` as it is passed on: absolute, and UTF-8 like any command shown.
+/// Absolute, and UTF-8 like any command shown.
 fn config_path(path: &std::path::Path) -> anyhow::Result<String> {
     std::path::absolute(path)?
         .into_os_string()
@@ -322,7 +315,6 @@ fn config_path(path: &std::path::Path) -> anyhow::Result<String> {
         .map_err(|path| anyhow::anyhow!("the path to the config is not UTF-8: {path:?}"))
 }
 
-/// Parse args, load config, initialize logging, and dispatch.
 pub fn run() -> ExitCode {
     let (argv, pacman_args) = split_pacman(std::env::args_os().collect());
     let mut cli = match Cli::try_parse_from(&argv) {
@@ -347,8 +339,7 @@ pub fn run() -> ExitCode {
     cli.no_color |= no_color_requested(std::env::var_os("NO_COLOR"));
     let stderr_tty = std::io::stderr().is_terminal();
 
-    // Until the config is loaded we don't know the theme, so assume the default
-    // for any early error. Color is still gated on --no-color and the TTY check.
+    // The config is not loaded yet, so the theme is unknown.
     let early = Ending {
         styles: Styles::resolve(cli.no_color, ColorTheme::Dark, stderr_tty),
         json,
@@ -384,8 +375,7 @@ pub fn run() -> ExitCode {
         eprintln!("{} {warning}", err_styles.warn("warning:"));
     }
 
-    // design §13 2026-12-21: only commands that change the system refuse to
-    // run without a log; everything else carries on with a warning.
+    // Only commands that change the system refuse to run without a log.
     if let Err(err) = logging::init(&config, cli.debug) {
         if matches!(
             cli.command,
@@ -403,7 +393,7 @@ pub fn run() -> ExitCode {
         eprintln!("{} logging disabled: {err:#}", err_styles.warn("warning:"));
     }
 
-    // The actual config file in use, for cache invalidation on config changes.
+    // For cache invalidation when the config changes.
     let config_path = cli
         .config
         .clone()
@@ -719,9 +709,7 @@ pub fn run() -> ExitCode {
     }
 }
 
-/// Split `paclens [global flags] pacman <args>`: clap reads up to and
-/// including `pacman`, and the rest goes to pacman untouched. clap alone
-/// would read `paclens pacman --config /x -Syu` as paclens's own `--config`.
+/// clap alone would read `paclens pacman --config /x -Syu` as paclens's own `--config`.
 fn split_pacman(argv: Vec<OsString>) -> (Vec<OsString>, Vec<OsString>) {
     let mut i = 1;
     while let Some(a) = argv.get(i).and_then(|a| a.to_str()) {
@@ -740,20 +728,18 @@ fn split_pacman(argv: Vec<OsString>) -> (Vec<OsString>, Vec<OsString>) {
     (argv, Vec::new())
 }
 
-/// The `NO_COLOR` convention (no-color.org): set and non-empty means no colour.
+/// no-color.org: set and non-empty means no colour.
 fn no_color_requested(value: Option<std::ffi::OsString>) -> bool {
     value.is_some_and(|v| !v.is_empty())
 }
 
-/// How a command that failed says so.
 struct Ending {
     styles: Styles,
     /// The command's name, when it was asked for JSON.
     json: Option<&'static str>,
 }
 
-/// Map a fallible handler to an exit code ([`Kind`]), printing the error
-/// chain on failure. A JSON reader gets its one object either way.
+/// A JSON reader gets its one object either way.
 fn report(result: anyhow::Result<()>, end: &Ending) -> ExitCode {
     let Err(err) = result else {
         return ExitCode::SUCCESS;
@@ -861,7 +847,6 @@ mod tests {
 
     #[test]
     fn cli_definition_is_valid() {
-        // Catches conflicting args, bad defaults, etc. at test time.
         Cli::command().debug_assert();
     }
 

@@ -1,10 +1,5 @@
-//! `paclens update --auto`: full auto in the shell (#27).
-//!
-//! The run is this same command again, on a pty of its own, with
-//! `--auto-session`: the live view, hooks, `--parallel` and the one sudo
-//! prompt work as they always do. This side passes the terminal through and
-//! types `y` at the AUR helper's routine question, which only the pty's other
-//! end can do. pacman's own is answered by its live view.
+//! `paclens update --auto`: runs this command again on a pty, to type `y` at the AUR helper's
+//! routine question.
 
 use std::io::{Read, Write};
 use std::sync::mpsc;
@@ -21,7 +16,6 @@ enum Event {
     Typed(pty::Typed),
 }
 
-/// Run this command again under full auto; its exit code.
 pub fn relay() -> anyhow::Result<u8> {
     let mut log = UpdateLog::open_default()?;
     let step_file = log
@@ -52,8 +46,8 @@ pub fn relay() -> anyhow::Result<u8> {
     Ok(pty::exit_code(&status?).map_or(130, |code| u8::try_from(code).unwrap_or(1)))
 }
 
-/// Pass bytes both ways until the run ends. Writes to our terminal are best
-/// effort: an early return would leave the run at a question with nobody there.
+/// Writes to our terminal are best effort: returning early would leave the run at a question with
+/// nobody there.
 fn pump(
     mut pty: pty::Pty,
     mut size: (u16, u16),
