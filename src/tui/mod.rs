@@ -1,11 +1,3 @@
-//! TUI shell: open on the cached scan instantly, scan in the background, and
-//! run the multi-screen event loop.
-//!
-//! Scans run on a worker thread and land through an mpsc channel; the loop
-//! polls for key events with a short timeout so the spinner animates and the
-//! UI never blocks on a scan. Scan failures flash
-//! inline — they never take the TUI down.
-
 pub(crate) mod app;
 mod dashboard;
 mod draw;
@@ -41,13 +33,11 @@ use input::{
 };
 use theme::Theme;
 
-/// What a scan reports back as it runs.
 enum ScanEvent {
     Progress(scanner::Progress),
     Done(Box<anyhow::Result<ScanResult>>),
 }
 
-/// A scan running on a worker thread; results arrive on the channel.
 struct ScanJob {
     events: mpsc::Receiver<ScanEvent>,
     /// Something ran since it started: what it finds is old, scan again.
@@ -58,8 +48,6 @@ fn spawn_scan(config: Config) -> ScanJob {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
-        // Every lane reports as it lands, so the dashboard fills in a row at
-        // a time instead of waiting for the slowest network round trip.
         let progress = tx.clone();
         let result = scanner::scan_and_store_with(&runner, &config, &|event| {
             let _ = progress.send(ScanEvent::Progress(event));
@@ -72,10 +60,7 @@ fn spawn_scan(config: Config) -> ScanJob {
     }
 }
 
-/// Open the TUI, run the event loop, and restore the terminal on exit.
-///
-/// `ratatui::init` installs a panic hook that restores the terminal, so a panic
-/// inside the loop will not leave the user's terminal in raw mode.
+/// `ratatui::init` also restores the terminal on a panic.
 pub fn run(
     config: &Config,
     refresh: bool,
@@ -93,8 +78,7 @@ pub fn run(
     }));
     wheel_reports(true);
     let result = (|| {
-        // Old numbers first, marked as such, while a scan replaces them. A
-        // cold dashboard fills in as each source reports.
+        // Old numbers first, marked as such, while a scan replaces them.
         let cached = scanner::load_shown(config, config_path)?;
         let scan_now = refresh || cached.as_ref().is_none_or(|(_, stale)| *stale);
         let mut app = App::new(
@@ -114,8 +98,7 @@ pub fn run(
     result
 }
 
-/// Ask the terminal for the wheel. Buttons only: crossterm's own capture also
-/// reports every movement, a redraw each.
+/// Buttons only: crossterm's own capture also reports every movement, a redraw each.
 fn wheel_reports(on: bool) {
     let mode = if on { 'h' } else { 'l' };
     let mut out = std::io::stdout();
@@ -151,8 +134,7 @@ impl Drop for RunTitle {
     }
 }
 
-/// Put `text` on the clipboard through the terminal (OSC 52): no clipboard
-/// tool needed, and it works over SSH.
+/// OSC 52 needs no clipboard tool and works over SSH.
 fn copy(out: &mut impl Write, text: &str) -> std::io::Result<()> {
     write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
     out.flush()
@@ -202,8 +184,7 @@ fn title_stack_balances_and_escapes_steps() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The last look before an update starts: what the plan was built on still
-/// holds. For the dashboard and [`live`] alike.
+/// Does what the plan was built on still hold?
 fn preflight(
     runner: &dyn crate::providers::CommandRunner,
     plan: &crate::model::ActionPlan,
@@ -249,8 +230,6 @@ fn check_holds(
     Ok(())
 }
 
-/// The end of an update that changed packages, in its console: a reboot that
-/// is due now, and the services `S` can restart.
 fn after_update(app: &mut App, before: &scanner::Before, update: &crate::config::schema::Update) {
     let mut say = |color: u8, line: String| {
         if let Some(d) = app.dashboard_mut() {
@@ -305,9 +284,7 @@ fn opens_themes(mode: InputMode, code: event::KeyCode) -> bool {
         )
 }
 
-/// Read the pending event: a key press mapped with the active mode's key map,
-/// or the wheel. `None` for the rest, a resize or a click, which dismisses
-/// nothing.
+/// `None`: a resize or a click, which dismisses nothing.
 fn read_action(mode: InputMode, exec_done: bool, hold: bool) -> anyhow::Result<Option<Action>> {
     Ok(
         match event::read().context("failed to read a terminal event")? {

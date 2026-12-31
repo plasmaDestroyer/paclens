@@ -114,7 +114,7 @@ mod db_lock {
     use crate::model::Confidence;
     use std::path::{Path, PathBuf};
 
-    /// A lock file and a fake `/proc` with the given (pid, comm) entries.
+    /// `procs` holds (pid, comm).
     fn tree(tag: &str, procs: &[(u32, &str)]) -> (PathBuf, PathBuf) {
         let root =
             std::env::temp_dir().join(format!("paclens-dblock-{tag}-{}", std::process::id()));
@@ -203,15 +203,14 @@ mod db_lock {
     #[test]
     fn an_unreadable_comm_is_not_seeing_not_absence() {
         let (lock, proc_root) = tree("unreadable", &[(1, "systemd")]);
-        // A process dir whose comm cannot be read (a directory, here).
+        // `comm` is a directory, so it cannot be read.
         std::fs::create_dir_all(proc_root.join("77/comm")).unwrap();
         assert_eq!(probe_db_lock_at(&lock, &proc_root), DbLock::Unknown);
     }
 
     #[test]
     fn a_lock_that_cannot_be_stated_is_unknown_not_free() {
-        // A path under a regular file: ENOTDIR, not ENOENT — a look that
-        // failed, which must not let an update start.
+        // ENOTDIR, not ENOENT: the look failed, so no update may start.
         let (lock, proc_root) = tree("nostat", &[(1, "systemd")]);
         assert_eq!(
             probe_db_lock_at(&lock.join("db.lck"), &proc_root),
@@ -283,7 +282,7 @@ mod db_lock {
 
     #[test]
     fn a_container_never_reads_as_stale() {
-        // Its own pid 1 is readable, but the host's processes are not seen.
+        // Its own pid 1 is readable, the host's processes are not.
         let (lock, proc_root) = tree("container", &[(1, "init")]);
         let ns = proc_root.join("self/ns/pid");
         std::fs::remove_file(&ns).unwrap();
@@ -315,9 +314,7 @@ const FP_UPDATES_KEY: &str =
     "flatpak remote-ls --updates --columns=application,version,download-size,installed-size";
 const DU_KEY: &str = "du -sb --exclude=download-* /var/cache/pacman/pkg/";
 
-/// A runner with every command this pipeline issues stubbed to succeed.
-/// checkupdates is stubbed with the same sample as -Qu (same format), so
-/// tests pass whichever path `assemble` is told to take.
+/// checkupdates prints the same format as -Qu.
 fn full_runner() -> MockRunner {
     MockRunner::new()
         .with("pacman -Qi", QI_SMALL, 0)
@@ -377,8 +374,6 @@ fn profile_sizes_measured_per_app_missing_dirs_absent() {
     );
 }
 
-/// A minimal -Qi stanza for firefox, appended to QI_SMALL so the scan
-/// contains an overlap with the FP_LIST org.mozilla.firefox app.
 const FIREFOX_QI: &str = "Name            : firefox\n\
                               Version         : 141.0-1\n\
                               Description     : Fast, Private & Safe Web Browser\n\
@@ -394,14 +389,13 @@ fn migration_probe_measures_existing_profile_dirs() {
     let qi = format!("{QI_SMALL}\n{FIREFOX_QI}");
     let runner = full_runner()
         .with("pacman -Qi", &qi, 0)
-        // The curated pair exists on both sides…
         .with("du -sb /home/t/.mozilla", "1200\t/home/t/.mozilla\n", 0)
         .with(
             "du -sb /home/t/.var/app/org.mozilla.firefox/.mozilla",
             "300\t/home/t/.var/app/org.mozilla.firefox/.mozilla\n",
             0,
         )
-        // …one XDG guess exists too. Everything unmocked "fails" = absent.
+        // Unmocked commands fail, so every other dir is absent.
         .with(
             "du -sb /home/t/.cache/firefox",
             "77\t/home/t/.cache/firefox\n",
@@ -436,7 +430,6 @@ fn migration_probe_measures_existing_profile_dirs() {
 
 #[test]
 fn migration_probe_skips_without_a_home_dir_or_overlaps() {
-    // No home dir → nothing measured even with an overlap present.
     let qi = format!("{QI_SMALL}\n{FIREFOX_QI}");
     let runner = full_runner().with("pacman -Qi", &qi, 0);
     let scan = assemble(
@@ -455,7 +448,6 @@ fn migration_probe_skips_without_a_home_dir_or_overlaps() {
     );
     assert!(scan.profile_dir_sizes.is_empty());
 
-    // No overlaps (stock fixtures) → no du probes issued at all.
     let scan = assemble(
         &full_runner(),
         &Config::default(),
@@ -493,9 +485,7 @@ fn profile_sizes_empty_without_a_base_dir() {
 }
 
 const QM_FIXTURE: &str = include_str!("../../tests/fixtures/aur/qm.txt");
-/// A package built on this machine, captured from a real system: makepkg
-/// signs nothing and claims nobody, which is what tells it apart from a
-/// package a repository shipped (#77).
+/// makepkg signs nothing and names no packager, which tells a local build from a repo package.
 const QI_LOCAL: &str = include_str!("../../tests/fixtures/pacman/qi_local_build.txt");
 const QUA_FIXTURE: &str = include_str!("../../tests/fixtures/aur/qua.txt");
 
@@ -549,8 +539,7 @@ fn holds_require_complete_repo_absence_even_for_equal_versions() {
 
 #[test]
 fn foreign_packages_move_to_the_aur_source_with_updates() {
-    // The foreign package has to look built-here, or it is a package from
-    // a repo that went away rather than an AUR one (#77).
+    // It has to look built here, or it counts as from a repo that went away.
     let runner = full_runner()
         .with("pacman -Qi", &format!("{QI_SMALL}\n{QI_LOCAL}"), 0)
         .with("pacman -Qm", "antigravity 2.11.0-1\n", 0)
@@ -576,14 +565,12 @@ fn foreign_packages_move_to_the_aur_source_with_updates() {
         .unwrap();
     assert_eq!(local.source_id, SourceId::aur());
     assert!(local.foreign, "the -Qm pass marks it");
-    // Non-foreign packages stay pacman.
     let alac = scan
         .packages
         .iter()
         .find(|p| p.name == "alacritty")
         .unwrap();
     assert_eq!(alac.source_id, SourceId::pacman());
-    // The aur update landed with its source.
     assert!(
         scan.updates
             .iter()
@@ -594,7 +581,6 @@ fn foreign_packages_move_to_the_aur_source_with_updates() {
             .map(|u| &u.package_name)
             .collect::<Vec<_>>()
     );
-    // Source row: available (paru present).
     let aur = scan
         .sources
         .iter()
@@ -605,8 +591,7 @@ fn foreign_packages_move_to_the_aur_source_with_updates() {
 
 #[test]
 fn the_scan_records_which_helper_it_used_and_calls_that_one() {
-    // yay is the helper; the runner only answers `yay -Qua`, so a scan
-    // that reached for paru would produce no updates at all.
+    // Only `yay -Qua` is answered, so asking paru would give no updates.
     let runner = MockRunner::new()
         .with("pacman -Qi", QI_SMALL, 0)
         .with("pacman -Qm", "bash 5.2-1\n", 0)
@@ -743,8 +728,7 @@ fn aur_fixtures_parse_end_to_end() {
         None,
         None,
     );
-    // None of the live foreign names exist in QI_SMALL — no relabels,
-    // but the updates still land under aur.
+    // No foreign name is in QI_SMALL, so nothing is relabelled.
     assert_eq!(
         scan.updates
             .iter()
@@ -769,8 +753,7 @@ fn app_sizes_count_only_finished_ones_and_skip_runtimes() {
         &[app("a", false), app("gl", true), app("b", false)],
         &|done, all| seen.lock().expect("lock").push((done, all)),
     );
-    // Nothing was measured when the first one starts, and the last count
-    // is one short: the lane lands instead of sitting at 2/2.
+    // The last count is one short: then the lane lands.
     assert_eq!(*seen.lock().expect("lock"), [(0, 2), (1, 2)]);
     assert_eq!(sizes.len(), 1);
 }
@@ -810,17 +793,13 @@ fn each_lane_names_its_phases_in_order() {
         matches!(flatpak[1], Phase::Measuring(0, _)),
         "sizes come after the check: {flatpak:?}"
     );
-    // Every check that ended has a time for the next scan to show.
     assert!(scan.check_ms.contains_key("pacman") && scan.check_ms.contains_key("flatpak"));
     assert!(!scan.check_ms.contains_key("aur"));
-    // No helper, so nobody asked the AUR anything.
     assert!(of(SourceId::aur()).is_empty());
 }
 
 #[test]
 fn the_scan_reports_its_sources_before_it_counts_anything() {
-    // The first partial is what replaces the cold-start splash: rows on
-    // screen, no numbers yet.
     let seen = std::sync::Mutex::new(Vec::new());
     let scan = assemble(
         &full_runner(),
@@ -848,12 +827,8 @@ fn the_scan_reports_its_sources_before_it_counts_anything() {
         "nothing has reported yet"
     );
     assert!(first.packages.is_empty(), "and nothing is counted yet");
-    // By the end every lane has reported, and the last partial matches
-    // what the caller gets back.
     let last = seen.last().expect("a final partial");
     assert_eq!(last.packages.len(), scan.packages.len());
-    // Every source this run actually scanned has reported. Cargo is off
-    // in this fixture, so it never does — and must not claim otherwise.
     assert!(
         last.sources
             .iter()
@@ -872,9 +847,6 @@ fn the_scan_reports_its_sources_before_it_counts_anything() {
 
 #[test]
 fn a_source_is_only_marked_scanned_once_its_own_data_has_settled() {
-    // pacman's list is not final until `pacman -Qm` lands: relabelling
-    // moves locally built foreign packages to the aur source, and a count
-    // published before that would include them and then drop.
     let lanes = Lanes {
         pacman: true,
         aur: true,
@@ -911,7 +883,6 @@ fn a_source_is_only_marked_scanned_once_its_own_data_has_settled() {
 
 #[test]
 fn a_source_that_is_not_being_scanned_never_holds_the_others_up() {
-    // With the aur source off, pacman settles on `-Qi` alone.
     let lanes = Lanes {
         pacman: true,
         aur: false,
@@ -945,13 +916,8 @@ fn assemble_full_pipeline_combines_both_sources() {
         None,
         None,
     );
-    // pacman + aur + flatpak + cargo, plus one row per simple source.
-    // Flatpak is one source: one tool updates both installations.
     assert_eq!(scan.sources.len(), 4 + SIMPLE.len());
-    // Everything available except aur (no paru in this fixture).
-    // Everything available except aur (no helper in this fixture) and
-    // cargo (the fixture does not enable it, so its binary was never
-    // probed for).
+    // No helper in this fixture; cargo and the simple sources are off.
     assert!(scan.sources.iter().all(|s| {
         s.available
             || [SourceId::aur(), SourceId::cargo()].contains(&s.id)
@@ -965,10 +931,7 @@ fn assemble_full_pipeline_combines_both_sources() {
     assert_eq!(scan.schema_version, SCHEMA_VERSION);
 }
 
-/// brew's scan runs with `HOMEBREW_NO_AUTO_UPDATE=1`, so its count is
-/// read against whatever index was last fetched: real, but a floor (#17).
-/// The fixtures are a real Linuxbrew prefix whose cached index found
-/// nothing outdated — the "0 updates" nobody checked.
+/// The fixtures are a real prefix whose cached index found nothing outdated.
 #[test]
 fn brew_zero_from_a_cached_index_is_a_floor_not_up_to_date() {
     let brew_bit = SIMPLE
@@ -1055,7 +1018,6 @@ fn brew_counts_are_marked_as_read_from_a_cached_index() {
     assert!(brew.available);
     assert!(!brew.accurate_updates);
     assert!(brew.counts_floor());
-    // The updates it did find are still real and still listed.
     assert_eq!(
         scan.updates
             .iter()
@@ -1108,14 +1070,11 @@ fn accurate_updates_flag_follows_checkupdates_availability() {
         .find(|s| s.id == SourceId::pacman())
         .unwrap();
     assert!(!pacman.accurate_updates);
-    // Flatpak counts are always from the remote — always accurate.
     assert!(
         without
             .sources
             .iter()
-            // Cargo's accuracy follows `cargo-update`, which is its own
-            // question — this one is about checkupdates.
-            // brew and fwupd read cached indexes (#17).
+            // cargo's accuracy follows cargo-update; brew and fwupd read cached indexes.
             .filter(|s| s.id != SourceId::pacman() && s.id != SourceId::cargo())
             .all(|s| s.accurate_updates
                 == crate::providers::simple::for_kind(&s.kind).is_none_or(|r| r.refresh.is_none()))
@@ -1146,14 +1105,11 @@ fn assemble_respects_disabled_pacman_source() {
             .iter()
             .all(|p| p.source_id != SourceId::pacman())
     );
-    // No pacman source => no pacman cache size gathered.
     assert_eq!(scan.cache_sizes.pacman_cache_bytes, None);
 }
 
 #[test]
 fn excluding_a_flatpak_scope_hides_its_packages_not_the_source() {
-    // The include knobs used to add or drop a source row. Flatpak is one
-    // source now, so they filter packages — same knob, same meaning.
     let mut config = Config::default();
     config.scan.flatpak_include_system = false;
     let scan = assemble(
@@ -1186,8 +1142,6 @@ fn excluding_a_flatpak_scope_hides_its_packages_not_the_source() {
             .all(|p| p.scope != Some(FlatpakScope::System)),
         "system-scope apps are excluded"
     );
-    // An update for a hidden package would be an update the plan could
-    // never carry out.
     assert!(
         scan.updates
             .iter()
@@ -1199,7 +1153,6 @@ fn excluding_a_flatpak_scope_hides_its_packages_not_the_source() {
 
 #[test]
 fn assemble_isolates_a_failing_provider() {
-    // pacman installed-scan fails; flatpak still succeeds.
     let runner = MockRunner::new()
         .with("pacman -Qi", "", 1)
         .with("checkupdates --nocolor", "", 1)
@@ -1239,7 +1192,7 @@ fn assemble_isolates_a_failing_provider() {
             .iter()
             .all(|p| p.source_id != SourceId::pacman())
     );
-    assert_eq!(scan.packages.len(), 3); // flatpak apps survived
+    assert_eq!(scan.packages.len(), 3);
     assert!(scan.sources.iter().any(|s| s.id == SourceId::pacman()));
 }
 
@@ -1262,7 +1215,6 @@ fn assemble_skips_unavailable_binaries() {
     assert!(scan.packages.is_empty());
     assert!(scan.updates.is_empty());
     assert_eq!(scan.cache_sizes.pacman_cache_bytes, None);
-    // Sources are still listed (per config) but marked unavailable.
     assert!(scan.sources.iter().all(|s| !s.available));
 }
 
@@ -1340,7 +1292,6 @@ fn cache_sizes_include_reclaimable_and_the_aur_build_cache() {
     );
     assert_eq!(scan.cache_sizes.aur_cache_bytes, Some(9_000_000_000));
 
-    // paccache or the build cache dir missing → honest None.
     let scan = assemble(
         &full_runner(),
         &Config::default(),
@@ -1359,9 +1310,6 @@ fn cache_sizes_include_reclaimable_and_the_aur_build_cache() {
     assert_eq!(scan.cache_sizes.aur_cache_bytes, None);
 }
 
-/// The build cache measured is the one belonging to the helper actually in
-/// use. A yay user's `~/.cache/yay` is what counts; paru's directory is not
-/// consulted, and a `du` mock for it going unused proves the point.
 #[test]
 fn the_build_cache_measured_follows_the_detected_helper() {
     let runner = full_runner()
@@ -1388,9 +1336,6 @@ fn the_build_cache_measured_follows_the_detected_helper() {
     assert_eq!(scan.cache_sizes.aur_cache_bytes, Some(700));
 }
 
-/// With no helper there is no build cache to attribute, so the figure is
-/// absent rather than paru's — a number for a tool the user does not have
-/// would be exactly the kind of dishonest total design §3 forbids.
 #[test]
 fn no_helper_means_no_build_cache_figure() {
     let runner = full_runner().with(
@@ -1536,8 +1481,7 @@ fn failed_size_probes_discard_subtotals() {
 fn the_cache_figure_is_measured_for_the_command_it_sits_next_to() {
     let saved =
         |n: u32| format!("==> finished dry run: 9 candidates (disk space saved: {n}.00 MiB)");
-    // 100 for everything past two versions, 30 of it from packages that
-    // are gone; dropping those entirely frees 50.
+    // 100 past two versions, 30 of it from removed packages; dropping those entirely frees 50.
     let r = MockRunner::new()
         .with("paccache -dk2", &saved(100), 0)
         .with("paccache -duk0", &saved(50), 0)
@@ -1558,7 +1502,7 @@ fn the_cache_figure_is_measured_for_the_command_it_sits_next_to() {
     );
     assert_eq!(sizes(2, 2), ("paccache -rk2".into(), Some(100)));
     assert_eq!(sizes(2, 9), ("paccache -rk2".into(), Some(100)));
-    // One of the two counts missing is no figure, not half of one.
+    // A missing count gives no figure, not half of one.
     assert_eq!(sizes(2, 1).1, None);
 }
 

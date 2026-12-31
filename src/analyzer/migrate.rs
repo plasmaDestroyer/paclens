@@ -1,11 +1,3 @@
-//! Migration advisory: for an overlap candidate, derive where
-//! each side stores its data and assemble a structured, read-only report.
-//!
-//! Pure — path pairs are derived from names and the curated map; existence
-//! and sizes come from the scanner's probe (`ScanResult.profile_dir_sizes`).
-//! The planner turns the measured paths into commands for review. Only a
-//! confirmed plan reaches the executor.
-
 use crate::config::ExtraMapping;
 use crate::model::{
     Confidence, Direction, MigrationReport, OverlapCandidate, PathKind, PathMapping,
@@ -14,7 +6,6 @@ use crate::model::{
 
 use super::overlap::map_entries;
 
-/// Classify a `~/`-relative native path by XDG convention.
 fn classify(path: &str) -> PathKind {
     if path.starts_with("~/.config/") {
         PathKind::Config
@@ -27,10 +18,8 @@ fn classify(path: &str) -> PathKind {
     }
 }
 
-/// The Flatpak counterpart of a native path. XDG dirs remap to the sandbox's
-/// `config`/`data`/`cache` (Flatpak points the XDG env vars there); anything
-/// else keeps its home-relative name under the sandbox HOME
-/// (`~/.mozilla` → `~/.var/app/<id>/.mozilla`).
+/// Flatpak points the XDG dirs into the sandbox; anything else keeps its name
+/// under the sandbox HOME.
 fn flatpak_counterpart(native: &str, app_id: &str) -> String {
     let base = format!("~/.var/app/{app_id}");
     if let Some(rest) = native.strip_prefix("~/.config/") {
@@ -44,8 +33,7 @@ fn flatpak_counterpart(native: &str, app_id: &str) -> String {
     }
 }
 
-/// The native package name plus de-suffixed variants
-/// (`visual-studio-code-bin` also tries `visual-studio-code`).
+/// `visual-studio-code-bin` also tries `visual-studio-code`.
 fn guess_names(native: &str) -> Vec<String> {
     let mut names = vec![native.to_string()];
     for suffix in ["-bin", "-git", "-desktop"] {
@@ -58,10 +46,6 @@ fn guess_names(native: &str) -> Vec<String> {
     names
 }
 
-/// Candidate path pairs for one overlap: the curated map's `profile_dirs`
-/// first (`Confirmed`), then XDG-convention guesses from the native package
-/// name (`Inferred`). Byte counts stay `None` — this is pure name-based
-/// derivation; [`report`] joins in the scanner's measurements.
 pub fn candidate_mappings(
     candidate: &OverlapCandidate,
     extra: &[ExtraMapping],
@@ -72,7 +56,7 @@ pub fn candidate_mappings(
     let mut out: Vec<PathMapping> = Vec::new();
     let push = |native_path: String, confidence: Confidence, out: &mut Vec<PathMapping>| {
         if out.iter().any(|m| m.native == native_path) {
-            return; // first entry wins — Confirmed dirs land before guesses
+            return; // Confirmed dirs come first and win
         }
         out.push(PathMapping {
             kind: classify(&native_path),
@@ -103,8 +87,6 @@ pub fn candidate_mappings(
     out
 }
 
-/// Every path (both sides, all candidates) the scanner should measure.
-/// Sorted and deduplicated so probe order is stable.
 pub fn probe_paths(candidates: &[OverlapCandidate], extra: &[ExtraMapping]) -> Vec<String> {
     let mut all: Vec<String> = candidates
         .iter()
@@ -116,17 +98,13 @@ pub fn probe_paths(candidates: &[OverlapCandidate], extra: &[ExtraMapping]) -> V
     all
 }
 
-/// Do a pacman and a flatpak version string describe the same upstream
-/// release? pacman carries `epoch:upstream-pkgrel`; compare the upstream part.
+/// pacman versions look like `epoch:upstream-pkgrel`.
 fn versions_agree(native: &str, flatpak: &str) -> bool {
     let upstream = native.split_once(':').map_or(native, |(_, rest)| rest);
     let upstream = upstream.rsplit_once('-').map_or(upstream, |(v, _)| v);
     native == flatpak || upstream == flatpak
 }
 
-/// Assemble the advisory report for one candidate. `direction` overrides the
-/// default (toward the likely-primary side; unknown primary defaults to
-/// native → flatpak, with a warning saying so).
 pub fn report(
     scan: &ScanResult,
     candidate: &OverlapCandidate,
@@ -139,7 +117,6 @@ pub fn report(
         .filter_map(|mut m| {
             m.native_bytes = sizes.get(&m.native).copied();
             m.flatpak_bytes = sizes.get(&m.flatpak).copied();
-            // Only pairs with something on disk make the report.
             (m.native_bytes.is_some() || m.flatpak_bytes.is_some()).then_some(m)
         })
         .collect();
@@ -271,7 +248,6 @@ mod tests {
         assert_eq!(mappings[0].native, "~/.mozilla");
         assert_eq!(mappings[0].confidence, Confidence::Confirmed);
         assert_eq!(mappings[0].kind, PathKind::Profile);
-        // XDG guesses follow at Inferred.
         let guess = mappings
             .iter()
             .find(|m| m.native == "~/.config/firefox")
@@ -291,7 +267,6 @@ mod tests {
                 .iter()
                 .any(|m| m.native == "~/.config/visual-studio-code")
         );
-        // The curated dir is still first.
         assert_eq!(mappings[0].native, "~/.config/Code");
     }
 
@@ -337,7 +312,6 @@ mod tests {
         assert_eq!(r.direction, Direction::ToNative);
         let r = report(&scan, &firefox(PrimaryHeuristic::Flatpak), &[], None);
         assert_eq!(r.direction, Direction::ToFlatpak);
-        // Unknown primary: default to flatpak, but say so.
         let r = report(&scan, &firefox(PrimaryHeuristic::Unknown), &[], None);
         assert_eq!(r.direction, Direction::ToFlatpak);
         assert!(
@@ -345,7 +319,6 @@ mod tests {
                 .iter()
                 .any(|w| w.contains("primary side unclear"))
         );
-        // An explicit direction is never second-guessed (and never warned about).
         let r = report(
             &scan,
             &firefox(PrimaryHeuristic::Unknown),
@@ -375,7 +348,6 @@ mod tests {
         let scan = scan_with(&[("~/.mozilla", 1)]);
         let r = report(&scan, &c, &[], None);
         assert!(r.warnings.iter().any(|w| w.contains("versions differ")));
-        // Agreeing versions stay quiet.
         let r = report(&scan, &firefox(PrimaryHeuristic::Unknown), &[], None);
         assert!(!r.warnings.iter().any(|w| w.contains("versions differ")));
     }
@@ -388,7 +360,6 @@ mod tests {
         ]);
         let r = report(&scan, &firefox(PrimaryHeuristic::Unknown), &[], None);
         assert!(r.warnings.iter().any(|w| w.contains("clobber")));
-        // No data on the target side → no clobber warning.
         let scan = scan_with(&[("~/.mozilla", 1_200_000_000)]);
         let r = report(&scan, &firefox(PrimaryHeuristic::Unknown), &[], None);
         assert!(!r.warnings.iter().any(|w| w.contains("clobber")));
@@ -396,11 +367,9 @@ mod tests {
 
     #[test]
     fn inferred_paths_get_a_verify_warning() {
-        // Only the curated ~/.mozilla exists → no inferred rows → no warning.
         let scan = scan_with(&[("~/.mozilla", 1)]);
         let r = report(&scan, &firefox(PrimaryHeuristic::Unknown), &[], None);
         assert!(!r.warnings.iter().any(|w| w.contains("XDG-convention")));
-        // An inferred row appears → the warning appears with it.
         let scan = scan_with(&[("~/.mozilla", 1), ("~/.cache/firefox", 340_000_000)]);
         let r = report(&scan, &firefox(PrimaryHeuristic::Unknown), &[], None);
         assert!(r.warnings.iter().any(|w| w.contains("XDG-convention")));

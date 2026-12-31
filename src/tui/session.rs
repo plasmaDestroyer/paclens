@@ -1,11 +1,7 @@
-//! One TUI session: the event loop, what it lands from its workers, and what
-//! each key does.
-
 use super::*;
 use crate::config::schema::Update;
 use crate::model::ActionPlan;
 
-/// The loop's state between frames.
 pub(super) struct Session<'a> {
     app: App,
     config: &'a Config,
@@ -13,16 +9,14 @@ pub(super) struct Session<'a> {
     rgb: bool,
     job: Option<ScanJob>,
     exec: Option<exec::ExecSession>,
-    /// The machine as it was when the running update began.
     before: Option<scanner::Before>,
-    /// The copy plan is rebuilt on confirmation with the timestamp we showed.
+    /// Kept, so that confirming rebuilds the copy plan that was shown.
     copy_dir: Option<PathBuf>,
     /// `u` came before the check was over: show the commands once it is.
     want_update: bool,
 }
 
-/// What was on screen when a key was pressed. Only a plan drawn whole there
-/// may run.
+/// What was on screen at the key press: only a plan drawn whole there may run.
 struct Seen {
     mode: InputMode,
     area: Rect,
@@ -66,12 +60,11 @@ impl<'a> Session<'a> {
             self.app.theme.glyphs == crate::glyphs::UNICODE && std::io::stdout().is_terminal();
         let mut title = RunTitle::default();
         loop {
-            // A lock that appeared, went, or whose holder exited: "wait for it"
-            // must not outlive the pacman that held it (#5).
+            // A lock must not be shown longer than the pacman that holds it.
             if let Some(lock) = scanner::recheck_db_lock(self.app.db_lock()) {
                 self.app.set_db_lock(lock);
             }
-            // Before the draw, so the counts on screen never trail the scan.
+            // Before the draw, so the counts never trail the scan.
             self.land_scan();
             if let Ok(size) = terminal.size() {
                 self.fit(Rect::from((Position::ORIGIN, size)));
@@ -84,8 +77,7 @@ impl<'a> Session<'a> {
                 .area;
             let steady = |t: &DefaultTerminal| t.size().ok() == Some(area.as_size());
 
-            // The commands of an install were made: show them, or run them if
-            // they are still the ones on screen.
+            // Run the commands only if they are still the ones on screen.
             if let Some((made, run)) = self.app.search.as_mut().and_then(|v| v.checked()) {
                 let shown = run
                     && steady(terminal)
@@ -114,13 +106,11 @@ impl<'a> Session<'a> {
                 crate::executor::full_auto::notify_waiting();
             }
 
-            // A mode switch (especially passthrough) must be visible before
-            // reading keys under its new rules.
+            // A new mode must be visible before keys are read under its rules.
             if self.app.input_mode() != drawn_mode || (executing && self.exec.is_none()) {
                 continue;
             }
-            // Input wakes poll immediately. Only a worker can change the screen
-            // faster than the idle clock and lock check.
+            // Only a worker can change the screen faster than the idle clock.
             let busy = self.job.is_some()
                 || self.exec.is_some()
                 || self.app.search.as_ref().is_some_and(|v| v.busy());
@@ -152,8 +142,7 @@ impl<'a> Session<'a> {
                 }
                 continue;
             }
-            // A key press dismisses any flash; handlers set fresh ones below.
-            // One that means nothing here leaves a queued `u` alone.
+            // A key that means nothing here leaves a queued `u` alone.
             if action != Action::Ignore || !self.want_update {
                 self.app.clear_flash();
                 self.want_update = false;
@@ -189,14 +178,12 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Scan in the background; the data on screen stays usable.
     pub(super) fn scan(&mut self) {
         self.app.set_scanning(true);
         self.job = Some(spawn_scan(self.config.clone()));
     }
 
-    /// Scan what a run left behind: now, or after the scan that is going. Two
-    /// at once could store the older one last.
+    /// Never two scans at once: the older one could be stored last.
     fn rescan(&mut self) {
         match &mut self.job {
             Some(job) => job.again = true,
@@ -204,7 +191,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Take in what the background scan has sent since the last frame.
     fn land_scan(&mut self) {
         while let Some(active) = &self.job {
             let again = active.again;
@@ -219,18 +205,15 @@ impl<'a> Session<'a> {
                 }
                 Ok(ScanEvent::Done(result)) => match *result {
                     Ok(scan) => {
-                        self.app.replace_scan(scan); // clears the scanning flag
+                        self.app.replace_scan(scan);
                         if !again {
                             self.app.review_after_scan();
                         }
-                        // After a run, too: a cancelled pacman can leave
-                        // the lock behind (#5).
+                        // A cancelled pacman can leave the lock behind.
                         self.app.set_db_lock(scanner::probe_db_lock());
                     }
                     Err(err) => {
-                        // The lanes that never reported still have not: their
-                        // rows keep last scan's numbers and say so, rather
-                        // than turning green on a scan that died.
+                        // Sources that never reported keep the old numbers and say so.
                         self.app.fail_scan();
                         self.app.set_flash(format!("scan failed: {err:#}"));
                     }
@@ -255,8 +238,7 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// What only the loop may change before a draw: scroll limits come from
-    /// the size, and the render side never mutates.
+    /// Scroll limits come from the size, and drawing never mutates.
     fn fit(&mut self, area: Rect) {
         let app = &mut self.app;
         if app.screen() == app::Screen::Packages {
@@ -265,7 +247,7 @@ impl<'a> Session<'a> {
         if app.attention_scroll > 0 {
             app.attention_scroll = app.attention_scroll.min(draw::attention_limit(area, app));
         }
-        // Yield immediately when a worker opens a real prompt during preview.
+        // A real prompt takes the screen back from the theme preview.
         if app.picker.is_some()
             && matches!(
                 app.underlying_mode(),
@@ -310,15 +292,13 @@ impl<'a> Session<'a> {
         }
         self.before = made.upgrade.then(scanner::Before::now);
         let update = Update {
-            // What needs no sudo gets a session of its own, where the
-            // password is not remembered.
+            // What needs no sudo runs where the password is not remembered.
             parallel: true,
             ..self.app.opts.update.for_removal()
         };
         self.start(made.plan, app::ExecKind::Install, update, area);
     }
 
-    /// Take in what the running console has sent.
     fn land_exec(&mut self, title: &mut dyn FnMut(&str)) {
         let app = &mut self.app;
         while let Some(session) = &self.exec {
@@ -353,9 +333,7 @@ impl<'a> Session<'a> {
                         after_update(app, &before, &update);
                     }
                     self.exec = None;
-                    // Hidden: nobody is looking at the console to dismiss it,
-                    // so the run lands on its own. Sudo's rejection and lockout
-                    // stay visible on the dashboard.
+                    // Hidden: nobody is looking at the console to dismiss it.
                     if app.exec_hidden() || (nothing_ran && plain) {
                         self.finish_exec();
                     }
@@ -402,8 +380,7 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Nothing is removed, cleaned or copied on numbers a running scan is
-    /// about to replace, or a failed one left behind.
+    /// Nothing is removed, cleaned or copied on numbers of a running or failed scan.
     fn unsettled(&mut self) -> bool {
         let why = if !self.app.scan_settled() {
             "still checking - try again when it is done"
@@ -416,7 +393,6 @@ impl<'a> Session<'a> {
         true
     }
 
-    /// Why `plan` cannot start now, said on screen.
     fn blocked(&mut self, plan: &ActionPlan) -> bool {
         let tool = self.app.privilege_tool();
         if plan.requires_sudo() && tool.is_none() {
@@ -427,8 +403,7 @@ impl<'a> Session<'a> {
         self.locked(plan)
     }
 
-    /// Another pacman holds the database: said before pacman fails on it with
-    /// a terse error (#5).
+    /// Said before pacman fails on the lock with a terse error.
     fn locked(&mut self, plan: &ActionPlan) -> bool {
         self.app.set_db_lock(scanner::probe_db_lock());
         let lock = self.app.db_lock();
@@ -442,7 +417,6 @@ impl<'a> Session<'a> {
         true
     }
 
-    /// Run a reviewed plan on the console.
     fn start(&mut self, plan: ActionPlan, kind: app::ExecKind, update: Update, area: Rect) {
         let (rows, cols) = draw::exec_pty_size(area.width, area.height);
         match kind {
@@ -509,25 +483,19 @@ impl<'a> Session<'a> {
                 }
             }
             Action::Refresh => {
-                // Background re-scan; the dashboard shows the spinner while
-                // the current data stays interactive.
                 if self.job.is_none() && !self.app.exec_hidden() {
                     self.scan();
                 }
             }
-            // The package list needs only what is installed, which lands
-            // long before any update check comes back.
             Action::OpenPackages => match self.app.dash_source().map(|s| s.id.clone()) {
-                // A source that has reported can be opened while the others
-                // are still out — its own list is complete.
+                // A source that has reported is complete, even while others are out.
                 Some(id) if self.app.whole() || self.app.source_counted(&id) => {
                     self.app.open_packages()
                 }
                 Some(id) => self.app.set_flash(format!("still counting {id}…")),
                 None => {}
             },
-            // These read across every source: half a machine is a wrong
-            // answer, last scan's whole one is only an old one.
+            // These read across every source: half a machine is a wrong answer.
             Action::OpenOverlaps if self.app.whole() => self.app.open_overlaps(),
             Action::OpenStorage if self.app.whole() => self.app.open_storage(),
             Action::NextFinding => self.app.next_finding(),
@@ -618,8 +586,6 @@ impl<'a> Session<'a> {
             Action::StartFilter => self.app.start_filter(),
             Action::CycleSort => self.app.cycle_sort(),
             Action::ToggleHold => self.app.toggle_hold(),
-            // The first press shows the command, the second runs it. Any
-            // other key in between forgets it.
             Action::Rebuild | Action::Remove | Action::CleanPacman | Action::CleanAur
                 if self.app.exec_hidden() =>
             {
@@ -641,8 +607,6 @@ impl<'a> Session<'a> {
             Action::FilterBackspace => self.app.filter_pop(),
             Action::FilterAccept => self.app.filter_accept(),
             Action::FilterCancel => self.app.filter_cancel(),
-            // A source that has reported can be toggled: its own count is
-            // final, whatever the other lanes are still doing.
             Action::Toggle => match self.app.dash_source().map(|s| s.id.clone()) {
                 Some(id) if self.app.whole() || self.app.source_counted(&id) => {
                     self.app.toggle_selected()
@@ -789,8 +753,7 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// The first press shows the commands, the second runs them. They are made
-    /// anew each time: only what was shown whole runs.
+    /// Made anew on each press: only what was shown whole runs.
     fn install(&mut self, seen: Seen) {
         let run = seen
             .armed
@@ -818,8 +781,7 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// One package or one cache. The first press shows the command, the second
-    /// runs it. Any other key in between forgets it.
+    /// The first press shows the command, the second runs it.
     fn run_one(&mut self, action: Action, seen: Seen) {
         if self.unsettled() {
             return;
@@ -858,14 +820,11 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// The first `u` shows the commands, the second runs them (2026-12-24);
-    /// pacman and sudo prompt for themselves inside the console. Only the
-    /// exact plan drawn whole on this frame runs: a changed one is shown
-    /// again. `None`: asked for earlier, so it can only show them.
+    /// Only the exact plan drawn whole runs; a changed one is shown again.
+    /// `None`: asked for earlier, so it can only show it.
     fn update(&mut self, seen: Option<Seen>) {
         if !self.app.scan_settled() {
-            // A plan built from half a scan is a plan for a machine that does
-            // not exist (design §3).
+            // Half a scan plans for a machine that does not exist.
             self.want_update = true;
             self.app
                 .set_flash("still checking - the commands open when it is done");
@@ -962,16 +921,12 @@ impl<'a> Session<'a> {
             self.app.review_key = "R";
             self.app.armed = Some(plan);
         } else {
-            // The sudo loop, never the update's ignore list: a failed removal
-            // is a failed removal (#23).
+            // Never the update's ignore list: a failed removal is a failed removal.
             let update = self.app.opts.update.for_removal();
             self.start(plan, app::ExecKind::Removal, update, seen.area);
         }
     }
 
-    /// Close a finished console: every console lands on a refreshing screen —
-    /// no result modal (user decision 2026-07-08). Migrations return to the
-    /// overlap screen for the verify/remove step.
     fn finish_exec(&mut self) {
         let Some(report) = self.app.take_exec_report() else {
             return;

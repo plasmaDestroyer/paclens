@@ -1,38 +1,26 @@
-//! Whether the mirror pacman asks first for `core` is behind Arch (#6).
-//!
-//! The gap is the master's newest change (`lastupdate`) less the master time
-//! the mirror's copy was taken (its `lastsync`): both on the master's clock,
-//! so no local clock enters it. It never overstates: a quiet master leaves
-//! nothing the mirror lacks, and the gap reads under a day. The number is
-//! measured and shown as it is. What it is *not* is a partial upgrade: a full
-//! upgrade from a coherent older mirror leaves a coherent older system. So
-//! the sentence says "behind", and stops there (design §13, 2026-11-05).
-//!
-//! The master's marker moves on any change to its tree, not only to `core`,
-//! and pacman falls back to the next server when the first fails; the gap is
-//! about that one server, and the sentences name it.
+//! Compares the master's `lastupdate` with the mirror's `lastsync`: both on the master's clock.
 
 use crate::providers::mirror::MirrorCheck;
 
-/// Under a day is a mirror between syncs, not a stale one: Arch asks tier 2
-/// mirrors to sync at least daily.
+/// Under a day is a mirror between syncs, not a stale one.
 pub const DAY: i64 = 86_400;
 
-/// What the check found, for every surface to word the same way (P5).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Verdict {
-    /// Nothing to say: the check did not run, the reference was unreachable
-    /// (offline is silent, like the news), or the gap is under a day.
+    /// The check did not run, the reference was unreachable, or the gap is under a day.
     Quiet,
-    /// The reference answered but this server gave no marker to compare.
-    Unknown { host: String },
-    /// Whole days, rounded down: never more than was measured.
-    Behind { host: String, days: i64 },
+    Unknown {
+        host: String,
+    },
+    /// Rounded down, so never more than was measured.
+    Behind {
+        host: String,
+        days: i64,
+    },
 }
 
-/// The host part of a server URL, or the whole URL when it has none. A
-/// `user:password@` in it is never printed.
+/// Drops a `user:password@`, which must never be printed.
 pub fn host(server: &str) -> &str {
     server
         .split_once("://")
@@ -52,8 +40,6 @@ pub fn verdict(check: Option<&MirrorCheck>) -> Verdict {
     let host = host(&c.server).to_string();
     match c.mirror {
         None => Verdict::Unknown { host },
-        // A mirror ahead of the reference is a clock or a sampling gap,
-        // never a negative lag.
         Some(m) if reference - m >= DAY => Verdict::Behind {
             host,
             days: (reference - m) / DAY,
@@ -67,7 +53,6 @@ fn days(n: i64) -> String {
 }
 
 impl Verdict {
-    /// The `status` line.
     pub fn note(&self) -> Option<String> {
         match self {
             Verdict::Quiet => None,
@@ -78,14 +63,12 @@ impl Verdict {
         }
     }
 
-    /// What to run about it: prints a fresher list, writes nothing.
     pub fn hint(&self) -> Option<&'static str> {
         matches!(self, Verdict::Behind { .. })
             .then_some("list fresh mirrors (writes nothing): reflector --latest 20 --sort rate")
     }
 
-    /// The dashboard row. Only a finding gets one; `unknown` stays in
-    /// `status`, or a mirror without the file would hold a row for ever.
+    /// `Unknown` gets none, or a mirror without the file would hold a row for ever.
     pub fn label(&self) -> Option<String> {
         match self {
             Verdict::Behind { days: n, .. } => Some(format!("{} behind", days(*n))),
@@ -176,7 +159,6 @@ mod tests {
 
     #[test]
     fn sentences_fit_one_80_column_line() {
-        // The longest host in this machine's mirrorlist-sized set.
         let host = "archlinux.uk.mirror.allworldit.com".to_string();
         let behind = Verdict::Behind {
             host: host.clone(),

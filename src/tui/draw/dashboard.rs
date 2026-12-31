@@ -69,7 +69,6 @@ pub(super) fn draw_dashboard(
         render_updates_pane(frame, updates, app, !sources.is_empty());
         link_panes(frame, theme, sources, updates, row);
     }
-    // Flash and lock explanations temporarily replace the key strip.
     let lock_note = app
         .db_lock()
         .explain(app.privilege_tool())
@@ -130,8 +129,7 @@ pub(super) fn draw_dashboard(
     None
 }
 
-/// Keep home, mouse hit testing and the live table on the same grid. The lower
-/// left pane takes the rows its text needs and Sources gets the rest.
+/// Shared by the dashboard, mouse hit testing and the live table.
 pub(super) fn dash_panes(area: Rect, app: &App, live: bool) -> [Rect; 4] {
     let (body, footer) = page_areas(area, &app.theme);
     if body.width < 78 || body.height < 14 {
@@ -162,7 +160,6 @@ pub(super) fn panes_on_screen(area: Rect, app: &App) -> Option<[Rect; 4]> {
     app.armed.is_none().then(|| dash_panes(area, app, false))
 }
 
-/// The pane at a column and row of the dashboard, for the wheel.
 pub(in crate::tui) fn dash_pane_at(area: Rect, app: &App, x: u16, y: u16) -> Option<DashPane> {
     if app.screen() != Screen::Dashboard {
         return None;
@@ -177,7 +174,6 @@ pub(in crate::tui) fn dash_pane_at(area: Rect, app: &App, x: u16, y: u16) -> Opt
     })
 }
 
-/// How far the attention pane can scroll.
 pub(in crate::tui) fn attention_limit(area: Rect, app: &App) -> usize {
     panes_on_screen(area, app).map_or(0, |[_, pane, ..]| {
         let inner = subpane(&app.theme, "").inner(pane);
@@ -197,7 +193,6 @@ pub(super) fn draw_review(
 
     let key = app.review_key;
     let width = area.width.saturating_sub(4);
-    // What the removal breaks comes with its command.
     let mut why = Vec::new();
     if key == "R"
         && app.is_removal_armed()
@@ -245,8 +240,7 @@ pub(super) fn draw_review(
     complete.then(|| plan.clone())
 }
 
-/// Reserve rows for the heading, breathing room and keys. Never let an
-/// overflow, including wrapped shell commands, become a partial preview.
+/// False: not every command fits, so none is shown and none may run.
 pub(in crate::tui) fn command_lines(
     area: Rect,
     app: &App,
@@ -334,12 +328,7 @@ pub(in crate::tui) fn command_lines(
     (lines, complete)
 }
 
-/// The dashboard key hints in display order, each with a drop rank.
-///
-/// `u update` is rank 0 and never drops — running the update is what the
-/// tool is for. `q quit` is next safest to keep, since a user who cannot find
-/// the exit is stuck. `L log` goes first: it is the least urgent thing on the
-/// screen and the log is reachable again from anywhere.
+/// In display order, each with a rank: the highest is dropped first.
 pub(super) fn dashboard_hints(arrows: &str) -> [(u8, KeyHint<'_>); 9] {
     [
         (0, ("u", "update")),
@@ -349,14 +338,12 @@ pub(super) fn dashboard_hints(arrows: &str) -> [(u8, KeyHint<'_>); 9] {
         (3, ("space", "toggle")),
         (5, ("a", "auto")),
         (6, ("T", "theme")),
-        // `?` is the one that must survive: it shows every key the footer
-        // had no room for.
+        // Kept long: it shows every key the footer had no room for.
         (1, ("?", "keys")),
         (2, ("q", "quit")),
     ]
 }
 
-/// The dashboard key hints, wrapped to whatever the keys pane actually has.
 pub(super) fn dashboard_key_rows(
     theme: &Theme,
     width: usize,
@@ -385,11 +372,9 @@ pub(super) fn same_version_start(old: &str, new: &str) -> usize {
     kept
 }
 
-/// Width of an attention row's label; the bullet and its space add two.
 pub(super) const KV_LABEL: usize = 14;
 
-/// The mirror row's value: the host after the lag when the whole of it fits
-/// in `room` columns, never a cut one (#6).
+/// The host only when it fits whole.
 pub(super) fn mirror_value(label: String, host: &str, room: usize) -> String {
     let long = format!("{label} · {host}");
     if long.chars().count() <= room {
@@ -399,8 +384,6 @@ pub(super) fn mirror_value(label: String, host: &str, room: usize) -> String {
     }
 }
 
-/// System pane: cache size, orphans, overlaps, scan age — the analyzer's
-/// dashboard debut (design §13 "dashboard enrichment").
 pub(super) fn render_system_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let focused = app.dash_focus() == DashPane::Attention;
@@ -429,7 +412,6 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             Span::styled(theme.glyphs.prose(value), style),
         ])
     };
-    // The key that opens a finding, at the right edge of its row.
     let open = |found: &mut Vec<Line<'static>>, key: &'static str| {
         if let Some(line) = found.last_mut()
             && let Some(gap) = usize::from(width).checked_sub(line.width() + 1)
@@ -440,7 +422,7 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
         }
     };
     let mut found: Vec<Line<'static>> = Vec::new();
-    // First among the findings: `u` will not run past it (#5).
+    // First, since `u` will not run past it.
     if let Some(label) = app.db_lock().label() {
         found.push(kv("pacman db", label, theme.error));
     }
@@ -504,7 +486,7 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             open(&mut found, "S");
         }
     }
-    // `-Syu` skips these silently, every time (#78).
+    // `-Syu` skips these silently.
     let stranded = app.stranded_count();
     if stranded > 0 {
         found.push(kv(
@@ -573,7 +555,6 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             theme.accent,
         )));
     }
-    // A fresh scan is the normal case. An old one is a finding.
     let age = chrono::Utc::now() - app.scan().scanned_at;
     if !app.is_scanning() && age > chrono::TimeDelta::hours(1) {
         lines.push(kv(
@@ -585,8 +566,7 @@ pub(super) fn attention_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     wrap_lines(lines, width)
 }
 
-/// A package and its versions in `width` columns. Short on room, the old
-/// version goes first and then the end of the name.
+/// Short on room, the old version goes first, then the end of the name.
 pub(super) fn version_spans(
     t: &Theme,
     name: &str,
@@ -615,7 +595,6 @@ pub(super) fn version_spans(
     spans
 }
 
-/// The new version with the part that changed marked.
 pub(super) fn changed_version(t: &Theme, old: &str, new: &str) -> Vec<Span<'static>> {
     if new.is_empty() {
         return vec![Span::styled("?", t.dim)];
@@ -627,11 +606,8 @@ pub(super) fn changed_version(t: &Theme, old: &str, new: &str) -> Vec<Span<'stat
     ]
 }
 
-/// Pending-updates pane: grouped per source, capped per group.
 pub(super) fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App, beside_sources: bool) {
     let theme = &app.theme;
-    // The pane follows the sources cursor: only the selected source's
-    // updates show (user decision 2026-07-08).
     let source = app.dash_source();
     let ups = source.map(|s| app.updates_for(&s.id)).unwrap_or_default();
     // Alone on a small window, nothing else says whose updates these are.
@@ -639,7 +615,6 @@ pub(super) fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App, besi
         Some(s) => format!(" {} updates ", s.id),
         None => " Updates ".into(),
     };
-    // What to do about this source, in the pane that is about it (#17).
     let note = source
         .filter(|s| s.scan_error.is_none())
         .and_then(|s| {
@@ -656,7 +631,6 @@ pub(super) fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App, besi
         .unwrap_or_default();
     let focused = app.dash_focus() == DashPane::Updates;
     let mut pane = focus_pane(theme, title, focused);
-    // One frame colour for a source and its updates.
     if beside_sources && app.dash_focus() == DashPane::Sources {
         pane = pane.border_style(theme.focus);
     }
@@ -681,8 +655,7 @@ pub(super) fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App, besi
 
     if ups.is_empty() {
         let name = source.map(|s| s.id.to_string()).unwrap_or_default();
-        // A source whose update check has not come back is not up to date;
-        // it is unchecked, and the pane says which.
+        // Not checked is not up to date.
         let msg = if source.is_none() {
             if app.is_scanning() {
                 "Detecting sources".into()
@@ -700,7 +673,7 @@ pub(super) fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App, besi
         } else if source.is_some_and(|s| s.updates_unknown()) {
             format!("{name} update check unavailable")
         } else if source.is_some_and(|s| s.counts_floor()) {
-            // Not "up to date": nobody refreshed that index (#17).
+            // Not "No updates": nobody refreshed that index.
             "No known updates".into()
         } else if source.is_none_or(|s| app.source_counted(&s.id)) {
             "No updates".into()
@@ -717,9 +690,7 @@ pub(super) fn render_updates_pane(frame: &mut Frame, area: Rect, app: &App, besi
         return;
     }
 
-    // The full list — ↑/↓ (j/k) scroll it while the pane has focus.
     let mut lines: Vec<Line> = Vec::new();
-    // Sizes only where the tool reports them, and only with room to spare.
     const DOWNLOAD: usize = 13;
     const NET: usize = 14;
     let full = usize::from(inner.width);
@@ -818,7 +789,6 @@ pub(super) fn summary_line(app: &App) -> Line<'static> {
             theme.accent,
         ))
     } else if floor {
-        // Which sources are cached is in their rows (#17).
         Line::from(if updates == 0 {
             Span::styled("no known updates", theme.primary)
         } else {
@@ -859,7 +829,7 @@ pub(super) fn render_table(
         .max()
         .unwrap_or(5)
         .max(5) as u16;
-    // A floor's `+` takes its own column, so the digits stay aligned (#17).
+    // A floor's `+` takes its own column, so the digits stay aligned.
     let any_floor = rows.iter().any(|r| r.floor);
     let updates_w = rows
         .iter()
@@ -868,8 +838,7 @@ pub(super) fn render_table(
         .max()
         .unwrap_or(4)
         .max(4) as u16;
-    // Five gaps and the pointer use seven columns in the full table. Switch
-    // before ratatui can squeeze a number into a misleading partial value.
+    // Compact before ratatui squeezes a number into a misleading partial value.
     let full_width = 3 + 7 + installed_w.max(5) + updates_w.max(4) + 11 + 7;
     let compact = area.width < full_width;
     // Three more columns, when there are any, fit "read 1234/1713".
@@ -924,13 +893,6 @@ pub(super) fn render_table(
         .enumerate()
         .map(|(i, r)| {
             let selected = current == Some(i);
-            // "ok / not found", not "available": next to the UPDATES column
-            // that read like "updates available" (wording chosen with the user).
-            // A source carrying a note is flagged on its own row, whether or
-            // not it still works — a stale pin leaves the aur source perfectly
-            // functional, and without this the only hint lives behind the
-            // cursor. The explanation stays in the system pane; this just says
-            // there is one.
             let warned = app
                 .scan()
                 .source_warning(&crate::model::SourceId(r.id.clone()));
@@ -939,16 +901,10 @@ pub(super) fn render_table(
                 .sources
                 .iter()
                 .any(|s| s.id.as_str() == r.id && s.scan_error.is_some());
-            // "no helper" rather than the generic "not found", but only when
-            // the helper is actually the reason — a missing pacman takes the
-            // aur source down too, and that is a different sentence.
             let status = match (r.available, warned) {
                 (true, false) => Span::raw(""),
                 (true, true) => Span::styled(format!("{} ok", theme.glyphs.warning), theme.accent),
                 (false, warned) => {
-                    // The same answer the CLI status table gives, from the
-                    // same place (P5) — a source added later gets its state
-                    // without either renderer learning its name.
                     let reason = app
                         .scan()
                         .unavailable_reason(&crate::model::SourceId(r.id.clone()));
@@ -957,14 +913,7 @@ pub(super) fn render_table(
                             format!("{} {}", theme.glyphs.warning, reason.unwrap_or("not found")),
                             theme.accent,
                         ),
-                        // An explained limitation: the source lists fine, it
-                        // just cannot check for updates. Grey "ok" — green
-                        // would claim its update count meant something, and
-                        // "not found" would claim it was missing while it is
-                        // listing packages perfectly well. The glyph is the
-                        // hollow one so the state reads without relying on
-                        // the grey. The `—` in the updates column and the
-                        // pane's note carry the rest.
+                        // Lists fine but cannot check for updates: not "ok", not "not found".
                         (false, Some(reason)) => Span::styled(
                             format!("{} {reason}", theme.glyphs.unavailable),
                             theme.unavailable,
@@ -976,21 +925,14 @@ pub(super) fn render_table(
                     }
                 }
             };
-            // A count the scan has not produced yet is a dash, not a zero:
-            // "nothing to update" and "not checked yet" are different answers
-            // (design §3), and while scanning the row says which it is.
-            // A cell whose lane is still out shows the climbing estimate,
-            // which arrives through the `stale` path below. With nothing to
-            // climb toward — a first run, with no previous scan — it is left
-            // empty: a placeholder in a numeric column reads as a value.
+            // Not counted yet stays empty, never a zero: those are different answers.
             let waiting = |theme: &Theme| Span::styled(String::new(), theme.dim);
-            // An estimate is drawn plainly: it is moving, and the row's
-            // breathing "scanning" status is what says it is not settled.
+            // An estimate: the status says it is not settled.
             let approx = |n: usize, theme: &Theme| Span::styled(n.to_string(), theme.dim);
             let updates = if failed {
                 Span::styled(theme.glyphs.dash, theme.dim)
             } else {
-                // A cached index makes the count a floor (#17).
+                // A cached index makes the count a floor.
                 let plus = match (r.floor, any_floor) {
                     (true, _) => "+",
                     (false, true) => " ",
@@ -1012,17 +954,7 @@ pub(super) fn render_table(
                     (None, _) => waiting(theme),
                 }
             };
-            // A row still being counted keeps its own dot and turns yellow —
-            // the colour carries "pending", the same as it does for a pending
-            // update. One animated spinner on a screen is a progress
-            // indicator; one per row is a light show.
-            // A row whose lane is still out says what the lane is doing,
-            // with a count only where there is a real one (#61). Its numbers
-            // hold at the last scan's until then.
-            //
-            // Unless the scan gave up: then the row is not scanning and its
-            // numbers are the previous run's, which it has to say, or a dead
-            // scan would leave stale counts wearing a green ok.
+            // When the scan gave up, last scan's counts must not wear an ok.
             let unfinished = r.updates.is_none() || r.stale;
             let id = crate::model::SourceId(r.id.clone());
             let settled = !failed && !unfinished && !warned;
@@ -1038,9 +970,6 @@ pub(super) fn render_table(
             } else {
                 match (r.available, app.is_scanning(), unfinished) {
                     (true, true, true) => {
-                        // Dot and word breathe together — one glowing cell, not a
-                        // glowing dot beside a static label. Nothing moves across
-                        // the screen, which is what the spinners did wrong.
                         let id = crate::model::SourceId(r.id.clone());
                         Line::from(Span::styled(
                             format!(
@@ -1051,9 +980,7 @@ pub(super) fn render_table(
                             theme.accent,
                         ))
                     }
-                    // The scan gave up before this source answered. `unchecked`
-                    // rather than `last scan`: what is wrong is that this run
-                    // never looked, not that the old numbers are bad.
+                    // This run never looked; the old numbers are not bad.
                     (true, false, true) => Line::from(Span::styled(
                         format!("{} unchecked", theme.glyphs.warning),
                         theme.accent,
@@ -1068,17 +995,12 @@ pub(super) fn render_table(
             } else {
                 status
             };
-            // Space toggles the source in/out of the plan; a clean source
-            // has nothing to toggle and shows a dim dash.
             let toggle = match r.enabled {
                 Some(true) => Span::styled(format!("[{}]", theme.glyphs.check), theme.primary),
                 Some(false) => Span::styled("[ ]".to_string(), theme.dim),
                 None => Span::styled(" - ".to_string(), theme.dim),
             };
-            // The selected row is coloured here rather than by ratatui's
-            // `row_highlight_style`, which patches the whole row's area and
-            // would overwrite the breathing status with the selection hue —
-            // the cursor would stop the animation wherever it landed.
+            // Not `row_highlight_style`: it would overwrite the status colour.
             let mark = |span: Span<'static>| {
                 if selected {
                     let style = span.style.patch(theme.selected);
@@ -1177,8 +1099,7 @@ pub(super) fn render_table(
         .highlight_spacing(ratatui::widgets::HighlightSpacing::Always)
         .header(header)
         .column_spacing(1)
-        // No `row_highlight_style`: the rows colour themselves (see above).
-        // The pointer still comes from the selection.
+        // No `row_highlight_style`: the rows colour themselves.
         .highlight_symbol(theme.glyphs.pointer);
 
     let mut state = TableState::default();

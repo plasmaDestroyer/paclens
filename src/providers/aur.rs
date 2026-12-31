@@ -1,16 +1,4 @@
-//! The AUR side of libalpm: foreign packages and their updates via whichever
-//! AUR helper is installed.
-//!
-//! AUR packages are installed through pacman, so the pacman provider already
-//! scanned their full metadata — this module only *identifies* them
-//! (`pacman -Qm`, which works with no helper at all) and detects their updates
-//! (`<helper> -Qua`). A helper is optional: none installed means the `aur`
-//! source shows as not found and update detection is skipped, but the packages
-//! still list under the `aur` source. Not a `Provider` impl on purpose —
-//! source-specific logic, no generic shortcuts (P6).
-//!
-//! A helper is **never run under sudo** — every one of them builds as the user
-//! and self-elevates for the install step. That was never a paru rule.
+//! A helper is never run under sudo: it builds as the user and elevates by itself.
 
 use std::collections::HashSet;
 
@@ -19,10 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{PendingUpdate, SourceId};
 use crate::providers::{CommandRunner, ProviderError, pacman};
 
-/// An AUR helper paclens knows how to drive.
-///
-/// Variant order is detection priority (paru → yay → pikaur), and
-/// [`AurHelper::ALL`] depends on it, so do not reorder casually.
+/// Variant order is detection priority; keep [`AurHelper::ALL`] the same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AurHelper {
@@ -32,10 +17,8 @@ pub enum AurHelper {
 }
 
 impl AurHelper {
-    /// Every known helper, in detection priority order.
     pub const ALL: [AurHelper; 3] = [AurHelper::Paru, AurHelper::Yay, AurHelper::Pikaur];
 
-    /// The binary name, which is also the config value that pins it.
     pub fn bin(self) -> &'static str {
         match self {
             AurHelper::Paru => "paru",
@@ -44,20 +27,13 @@ impl AurHelper {
         }
     }
 
-    /// Parse a config value. Case-insensitive; unknown names are `None`.
     pub fn parse(name: &str) -> Option<AurHelper> {
         let name = name.trim().to_ascii_lowercase();
         AurHelper::ALL.into_iter().find(|h| h.bin() == name)
     }
 
-    /// The suggested cache-clean command for the cleanup screen — copiable
-    /// text the user runs themselves, never executed by paclens.
-    ///
-    /// paru and yay both read `-a`/`--aur` as "restrict this to the AUR", so
-    /// they get it and leave the repo cache to `paccache`. pikaur documents
-    /// `--aur` as a *query* filter only, and its `-Sc` prompts for each cache
-    /// it would clear anyway, so it is suggested bare rather than with a flag
-    /// whose meaning here is unverified.
+    /// Text for the user to copy, never run by paclens. pikaur documents `--aur` only
+    /// for queries, so it gets the bare `-Sc`.
     pub fn clean_command(self) -> Vec<String> {
         let mut cmd = vec![self.bin().to_string(), "-Sc".to_string()];
         if self != AurHelper::Pikaur {
@@ -67,27 +43,24 @@ impl AurHelper {
     }
 }
 
-/// What [`choose`] decided, and why — the "why" exists so the caller can say
-/// so rather than silently doing something other than what the config asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HelperChoice {
-    /// Nothing configured; this is the first helper found on `PATH`.
     Detected(AurHelper),
-    /// Configured, and present.
     Pinned(AurHelper),
-    /// Configured but not installed, so detection ran anyway and found this.
-    /// A stale config is not a fatal error (design §13).
-    FellBack { configured: String, to: AurHelper },
-    /// Configured but not installed, and nothing else is either.
-    ConfiguredMissing { configured: String },
-    /// Nothing configured and no helper on `PATH`.
+    /// Configured but not installed, so detection found this one instead.
+    FellBack {
+        configured: String,
+        to: AurHelper,
+    },
+    ConfiguredMissing {
+        configured: String,
+    },
     #[default]
     None,
 }
 
 impl HelperChoice {
-    /// The helper to actually use, if there is one.
     pub fn helper(&self) -> Option<AurHelper> {
         match self {
             HelperChoice::Detected(h) | HelperChoice::Pinned(h) => Some(*h),
@@ -96,16 +69,7 @@ impl HelperChoice {
         }
     }
 
-    /// The one-line explanation the dashboard and `paclens status` both print,
-    /// or `None` when there is nothing to explain.
-    ///
-    /// Shared rather than written twice so the two surfaces cannot drift (P5).
-    /// It names the capability that is missing and what restores it — design
-    /// §3 rules out a bare "optional dependency missing", because a source
-    /// reading "not found" tells you nothing about what to do next.
-    ///
-    /// Deliberately plain ASCII: `--no-color` also switches to ASCII glyphs,
-    /// and a note is no place for a character that renders as a box.
+    /// Plain ASCII, because `--no-color` switches to ASCII.
     pub fn note(&self) -> Option<String> {
         const INSTALL: &str = "install paru, yay or pikaur for update detection";
         match self {
@@ -121,27 +85,12 @@ impl HelperChoice {
         }
     }
 
-    /// Is paclens using a different helper than the config asked for?
-    ///
-    /// This, and not "there is something to say about this source", is what
-    /// the row-level marker is for (design §13, 2026-08-24): a stale pin
-    /// leaves the source working, so nothing else on the row says it is not
-    /// what was configured. A helper that is simply absent needs no marker —
-    /// the row already reads as unavailable.
+    /// Marks the row: a stale pin still works, so nothing else there shows it.
     pub fn differs_from_config(&self) -> bool {
         matches!(self, HelperChoice::FellBack { .. })
     }
 
-    /// [`note`](Self::note) squeezed onto one line for the dashboard's system
-    /// pane, which has exactly one row to spare.
-    ///
-    /// A separate string rather than a wrapped one: wrapping pushes the last
-    /// row out of a fixed-height pane, and a note clipped at "aur: config asks
-    /// for yay, which is not" has lost the half that matters. Kept short
-    /// enough that the pane truncates only on genuinely narrow terminals,
-    /// where every other row truncates too.
-    ///
-    /// The long form stays in `paclens status`, which has the width for it.
+    /// One row of the dashboard's system pane, which does not wrap.
     pub fn compact_note(&self) -> Option<String> {
         match self {
             HelperChoice::Detected(_) | HelperChoice::Pinned(_) => Option::None,
@@ -156,15 +105,8 @@ impl HelperChoice {
     }
 }
 
-/// Pick a helper from the config value and what is installed.
-///
-/// Pure: `present` is passed in rather than probed, so the whole decision is
-/// testable without a `PATH`. An empty (or whitespace) `configured` means
-/// autodetect; anything else pins, and a pin that is not installed falls back
-/// to detection rather than failing.
-///
-/// An unknown name is treated exactly like a known-but-missing one: paclens
-/// will not run a binary it does not know the argv for.
+/// An unknown name counts as not installed: paclens never runs a binary
+/// whose arguments it does not know.
 pub fn choose(configured: &str, present: impl Fn(AurHelper) -> bool) -> HelperChoice {
     let first_present = || AurHelper::ALL.into_iter().find(|h| present(*h));
     let configured = configured.trim();
@@ -190,14 +132,12 @@ pub fn choose(configured: &str, present: impl Fn(AurHelper) -> bool) -> HelperCh
     }
 }
 
-/// [`choose`], against the real `PATH`.
 pub fn detect(configured: &str) -> HelperChoice {
     choose(configured, |h| super::binary_on_path(h.bin()))
 }
 
-/// The packages a `.SRCINFO` lists for building and checking only, and the
-/// installed package it belongs to. `None` when none of its packages is
-/// installed or it needs nothing extra. Version bounds are dropped.
+/// Build and check dependencies in a `.SRCINFO`, without version bounds,
+/// with the installed package they belong to.
 pub fn parse_build_deps(
     srcinfo: &str,
     installed: impl Fn(&str) -> bool,
@@ -214,22 +154,19 @@ pub fn parse_build_deps(
     (!deps.is_empty()).then(|| (owner.1.to_string(), deps))
 }
 
-/// Sync and upgrade repo and AUR packages even when the helper runs alone.
-/// The helper keeps its prompts in the terminal.
+/// `-Syu`, never the AUR alone: that could be a partial upgrade.
 pub fn update_command(helper: AurHelper) -> Vec<String> {
     vec![helper.bin().to_string(), "-Syu".to_string()]
 }
 
-/// Build installed packages again at the same version, for when a library
-/// they link against changed under them (#35). The three helpers share it.
+/// Same version again, for when a library they link against changed under them.
 pub fn rebuild_command(helper: AurHelper, names: &[String]) -> Vec<String> {
     let mut cmd = vec![helper.bin().into(), "-S".into(), "--rebuild".into()];
     cmd.extend(names.iter().cloned());
     cmd
 }
 
-/// Names of foreign (non-repo) packages, via `pacman -Qm`. Needs pacman, not
-/// paru. `pacman -Qm` exits 1 with empty output on none — not an error.
+/// `pacman -Qm` exits 1 with no output when there are none.
 pub fn foreign_names(runner: &dyn CommandRunner) -> Result<HashSet<String>, ProviderError> {
     let out = runner
         .run("pacman", &["-Qm"])
@@ -253,17 +190,8 @@ pub fn foreign_names(runner: &dyn CommandRunner) -> Result<HashSet<String>, Prov
     }
 }
 
-/// Pending AUR updates via `<helper> -Qua` — the same `name old -> new` line
-/// format as `pacman -Qu`, and the same exit-1-means-none convention.
-/// `devel` adds `--devel`: the helper compares VCS (`-git`) packages against
-/// the upstream HEAD instead of the version string (config `scan.aur_devel`;
-/// slower, off by default).
-///
-/// The argv is shared across helpers because `-Qua` and `--devel` are
-/// the same in all three. Whether each one *also* shares paru's
-/// exit-1-means-none convention is verified per helper in #52 and #53; until
-/// then a helper that disagrees reports a `CommandFailed` rather than a wrong
-/// number, which is the failure mode design §3 asks for.
+/// `-Qua` exits 1 with no output when nothing is pending.
+/// `devel` compares VCS packages with the upstream HEAD, which is slower.
 pub fn scan_updates(
     runner: &dyn CommandRunner,
     helper: AurHelper,
@@ -301,9 +229,7 @@ mod tests {
     const QUA_YAY: &str = include_str!("../../tests/fixtures/aur/qua_yay.txt");
     const QUA_PIKAUR: &str = include_str!("../../tests/fixtures/aur/qua_pikaur.txt");
 
-    /// yay appends a `[20h47m]` age column that paru does not emit. The parser
-    /// reads four fields and stops, so the extra one is ignored rather than
-    /// mistaken for a version — captured from real `yay -Qua` output.
+    /// yay appends a `[20h47m]` age column that paru does not have.
     #[test]
     fn yay_qua_parses_despite_the_trailing_age_column() {
         assert!(
@@ -319,8 +245,7 @@ mod tests {
         assert_eq!(ups[0].source_id, SourceId::aur());
     }
 
-    /// IgnorePkg: `-Syu` leaves it alone, so counting it would promise an
-    /// update that never comes. The real line paru 2.2 prints.
+    /// `-Syu` leaves an IgnorePkg package alone. This is the line paru 2.2 prints.
     #[test]
     fn an_ignored_package_is_not_an_update() {
         let out = "ttf-advent-pro 3.0.0-1 -> 20131203-3 [ignored]\nfoo 1-1 -> 2-1\n";
@@ -330,9 +255,7 @@ mod tests {
         assert_eq!(ups[0].package_name, "foo");
     }
 
-    /// pikaur indents every row and pads to aligned columns. `split_whitespace`
-    /// skips both, but that is worth pinning: a switch to `split(' ')` would
-    /// silently produce empty package names — captured from real output.
+    /// pikaur indents every row and pads its columns; `split(' ')` would give empty names.
     #[test]
     fn pikaur_qua_parses_despite_indentation_and_column_padding() {
         assert!(
@@ -347,10 +270,7 @@ mod tests {
         assert!(ups.iter().all(|u| !u.package_name.is_empty()));
     }
 
-    /// paru and yay both exit 1 with no output when nothing is out of date;
-    /// pikaur's behaviour there could not be produced on the capture machine,
-    /// so both endings are accepted. Either way the answer is "no updates",
-    /// never an error.
+    /// paru and yay exit 1 here; pikaur's exit code is not known, so both are accepted.
     #[test]
     fn no_updates_is_empty_for_every_helper_on_either_ending() {
         for helper in AurHelper::ALL {
@@ -367,9 +287,6 @@ mod tests {
         }
     }
 
-    /// A working helper has nothing to explain; every degraded state does, and
-    /// the sentence has to name what is missing and what restores it rather
-    /// than leaving a bare "not found" (design §3).
     #[test]
     fn only_degraded_choices_carry_a_note() {
         assert_eq!(HelperChoice::Detected(AurHelper::Paru).note(), None);
@@ -399,8 +316,6 @@ mod tests {
         assert!(missing.contains("update detection"), "{missing}");
     }
 
-    /// `--no-color` also switches to ASCII glyphs, so a note carrying an em
-    /// dash or any other non-ASCII character would render as a box there.
     #[test]
     fn notes_are_plain_ascii() {
         let choices = [
@@ -419,9 +334,6 @@ mod tests {
         }
     }
 
-    /// The cache round-trips the whole choice, not just the resolved helper —
-    /// dropping the configured name is what would make the stale-pin note
-    /// impossible to write on a cached scan.
     #[test]
     fn a_stale_pin_survives_the_cache_round_trip() {
         let original = HelperChoice::FellBack {
@@ -442,11 +354,7 @@ mod tests {
         choice: HelperChoice,
     }
 
-    /// The dashboard's system pane has exactly one row to spare and does not
-    /// wrap, so a compact note that outgrows the pane gets clipped — losing
-    /// the half that says what to do. 44 is the usable width of that pane on a
-    /// 100-column terminal; anything longer needs the pane rethought, not the
-    /// sentence quietly truncated.
+    /// 44 is the usable width of the system pane on a 100-column terminal.
     #[test]
     fn compact_notes_fit_one_row_of_the_system_pane() {
         const MAX: usize = 44;
@@ -473,9 +381,6 @@ mod tests {
         assert_eq!(HelperChoice::Pinned(AurHelper::Yay).compact_note(), None);
     }
 
-    /// The compact form is shorter, not different: whatever the long note
-    /// names, the short one names too. Two strings that drift would have the
-    /// dashboard and `paclens status` disagreeing about the same machine.
     #[test]
     fn the_compact_note_names_whatever_the_long_one_does() {
         let fell_back = HelperChoice::FellBack {
@@ -492,7 +397,6 @@ mod tests {
         let short = missing.compact_note().expect("degraded");
         assert!(short.contains("trizen"), "{short}");
 
-        // Both forms exist for exactly the same set of states.
         for c in [
             HelperChoice::None,
             HelperChoice::Detected(AurHelper::Paru),
@@ -520,12 +424,9 @@ mod tests {
             vec!["paru", "-Sc", "--aur"]
         );
         assert_eq!(AurHelper::Yay.clean_command(), vec!["yay", "-Sc", "--aur"]);
-        // pikaur reads --aur as a query filter only, so it is left off.
         assert_eq!(AurHelper::Pikaur.clean_command(), vec!["pikaur", "-Sc"]);
     }
 
-    /// Whatever the helper, the suggestion must never carry --noconfirm: the
-    /// cleanup screen hands the user text to review, not a command to trust.
     #[test]
     fn no_clean_command_suppresses_confirmation() {
         for helper in AurHelper::ALL {
@@ -583,7 +484,6 @@ mod tests {
             scan_updates(&runner, AurHelper::Paru, true).unwrap().len(),
             2
         );
-        // Without the mock for plain -Qua, the non-devel call must fail.
         assert!(scan_updates(&runner, AurHelper::Paru, false).is_err());
     }
 
@@ -622,8 +522,6 @@ mod tests {
         let runner = MockRunner::new().with("yay -Qua", QUA, 0);
         let ups = scan_updates(&runner, AurHelper::Yay, false).unwrap();
         assert_eq!(ups.len(), 2);
-        // paru is not what ran, so asking for it must fail rather than
-        // quietly reusing yay's output.
         assert!(scan_updates(&runner, AurHelper::Paru, false).is_err());
     }
 
@@ -655,7 +553,6 @@ mod tests {
         }
     }
 
-    /// `present` for a fixed set of installed helpers.
     fn installed(set: &[AurHelper]) -> impl Fn(AurHelper) -> bool + use<'_> {
         move |h| set.contains(&h)
     }
@@ -681,7 +578,6 @@ mod tests {
 
     #[test]
     fn detection_order_does_not_depend_on_the_order_given() {
-        // The caller's slice order must not leak into the decision.
         let c = choose("", installed(&[AurHelper::Pikaur, AurHelper::Yay]));
         assert_eq!(c.helper(), Some(AurHelper::Yay));
     }
@@ -702,7 +598,6 @@ mod tests {
                 to: AurHelper::Yay,
             }
         );
-        // Falling back still yields a usable helper — not a fatal error.
         assert_eq!(c.helper(), Some(AurHelper::Yay));
     }
 
@@ -727,8 +622,6 @@ mod tests {
 
     #[test]
     fn an_unknown_name_is_treated_as_missing_never_executed() {
-        // paclens does not know aurman's argv, so it must not run it — the
-        // installed helper wins instead.
         let c = choose("aurman", installed(&[AurHelper::Paru]));
         assert_eq!(
             c,
@@ -765,7 +658,6 @@ mod tests {
             true
         });
         assert_eq!(c.helper(), Some(AurHelper::Paru));
-        // A paru user pays exactly one lookup, as they do today.
         assert_eq!(*asked.borrow(), vec![AurHelper::Paru]);
     }
 }

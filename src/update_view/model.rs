@@ -1,10 +1,3 @@
-//! One picture of a pacman run, folded from screen and pacman.log (#81).
-//!
-//! The classifiers read one line at a time; whatever spans lines (the hook
-//! a line belongs to, an optdepends block, a wrapped package list) is kept
-//! here. Re-seen items change nothing: packages are keyed by name, hooks by
-//! index, databases by name.
-
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -50,40 +43,33 @@ pub struct Phase {
     pub total: Option<usize>,
     pub started: Option<Duration>,
     pub ended: Option<Duration>,
-    /// pacman's own measured percent, when it draws one (download: bytes,
-    /// not files).
+    /// pacman's own percent. In the download it counts bytes, not files.
     pub pct: Option<u8>,
-    /// pacman's own words on the bar, e.g. bytes, rate and time left.
     pub detail: Option<String>,
-    /// When `done` last rose, and the count it rose to: the count lights.
+    /// When `done` last rose.
     pub bumped: Option<Duration>,
     pub seen_done: usize,
 }
 
-/// One file pacman is downloading right now, as its live row shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InFlight {
     pub name: String,
     pub pct: u8,
-    /// pacman's `1.8 MiB  460 KiB/s 00:33`: bytes so far, rate, time left.
+    /// `1.8 MiB  460 KiB/s 00:33`: bytes so far, rate, time left.
     pub detail: String,
-    /// Listed but not started: no numbers of its own yet.
+    /// Listed but not started.
     pub queued: bool,
-    /// Started, but pacman shows no time left now (`--:--`): the numbers
-    /// are the last ones it drew.
+    /// pacman shows no time left (`--:--`): the numbers are the last ones it drew.
     pub stalled: bool,
-    /// When it stalled.
     pub stalled_since: Option<Duration>,
-    /// Finished at this time: it stays a beat, full, then leaves.
     pub done_at: Option<Duration>,
 }
 
-/// How long a finished file stays on, full and green, before it leaves:
-/// the moment it is done gets seen.
+/// How long a finished file stays on screen.
 pub const BEAT: Duration = Duration::from_millis(800);
 
 impl InFlight {
-    /// `detail` split into bytes so far, rate, time left.
+    /// Bytes so far, rate, time left.
     pub fn parts(&self) -> (String, String, String) {
         let t: Vec<&str> = self.detail.split_whitespace().collect();
         let two = |i: usize| t.get(i..i + 2).map(|p| p.join(" ")).unwrap_or_default();
@@ -96,8 +82,6 @@ impl InFlight {
 }
 
 impl Phase {
-    /// How far along, in percent: pacman's own measure when it draws one
-    /// (download bytes), else the done count over the total.
     pub fn share(&self) -> Option<u8> {
         let total = self.total.filter(|&t| t > 0)?;
         Some(
@@ -111,7 +95,6 @@ impl Phase {
 pub struct Pkg {
     pub name: String,
     pub repo: Option<String>,
-    /// Download size from pacman's verbose plan (`1.99 MiB`).
     pub download: Option<String>,
     pub old: Option<String>,
     pub new: Option<String>,
@@ -152,12 +135,11 @@ pub enum Outcome {
     Running,
     Succeeded,
     NothingChanged,
-    /// `None` = killed by a signal.
+    /// `None`: killed by a signal.
     Failed(Option<i32>),
     Unknown,
 }
 
-/// pacman's own chatter that carries nothing to show.
 const QUIET: [&str; 3] = [
     "",
     "resolving dependencies...",
@@ -172,47 +154,38 @@ pub struct Run {
     pub packages: Vec<Pkg>,
     pub pre_hooks: Vec<Hook>,
     pub post_hooks: Vec<Hook>,
-    /// Not tied to a hook: warnings, errors, pacnew, optdepends.
+    /// Those not tied to a hook.
     pub notes: Vec<Note>,
     pub totals: Vec<(String, String)>,
     pub prompt: Option<String>,
-    /// Every settled screen line, in order.
     pub lines: Vec<String>,
     /// `lines` with pacman's colours, same index.
     pub styled: Vec<String>,
-    /// Files downloading now (download phase only), in screen order.
     pub in_flight: Vec<InFlight>,
     /// Every download Total row seen, to spot its numbers left on a file row.
     pub totals_seen: std::collections::HashSet<(u8, String)>,
-    /// Every file that has shown progress of its own, in the order it first
-    /// did, with its last real row: a started file never goes back to queued.
+    /// Files that have shown progress, in the order they started, each with its last real row.
     pub started_files: Vec<InFlight>,
-    /// The package pacman is working on now (verb, name, percent), read
-    /// from its live row: settled lines only say which ones are done.
+    /// (verb, name, percent) from the live row: settled lines only say which ones are done.
     pub live_package: Option<(String, String, u8)>,
-    /// pacman's `(i/n)` on the live package row.
+    /// `(i/n)` on the live package row.
     pub live_at: Option<(usize, usize)>,
-    /// The check pacman is drawing now, with its percent.
     pub live_check: Option<(String, u8)>,
-    /// pacman's answer choices (`[Y/n]`) while its question waits, unanswered,
-    /// on the last screen row.
+    /// `[Y/n]` while the question on the last screen row is unanswered.
     pub asking: Option<String>,
-    /// Each db's last drawn state during sync: pacman's percent and its
-    /// words (`15.6 KiB 0.00 B/s --:--`). A db is on screen only once its
-    /// transfer has started (pacman prints the name then).
+    /// Percent and words (`15.6 KiB 0.00 B/s --:--`) by db name.
     pub db_live: HashMap<String, (u8, String)>,
     /// Files pacman counted finished, newest last.
     pub eaten: Vec<String>,
     /// Started files pacman stopped listing, not yet counted finished.
     pub left: Vec<InFlight>,
-    /// Unrecognised lines, verbatim, in order — unrecognised hook output too.
+    /// Verbatim, hook output included.
     pub unknown: Vec<String>,
     /// Where each `unknown` line sits in `lines`.
     pub unknown_at: Vec<usize>,
-    /// Where each warning line sits in `lines`: shown verbatim, like an
-    /// unknown line, but not counted as one.
+    /// Where each warning sits in `lines`.
     pub warning_at: Vec<usize>,
-    /// name → version from the scan cache: the old version for `PlanNames`.
+    /// Name to version, from the scan cache: pacman's short plan has no old versions.
     pub installed: HashMap<String, String>,
     pub log_seen: bool,
     pub tx_started: bool,
@@ -220,13 +193,12 @@ pub struct Run {
     pub exit: Option<i32>,
     pub ended: Option<Duration>,
     medians: HashMap<String, Median>,
-    /// Hooks the log has named so far, before / after the transaction.
     log_pre: usize,
     log_post: usize,
     tx_completed: bool,
-    /// The hook the screen is in (index into the current phase's list).
+    /// Index into the current section's hook list.
     screen_hook: Option<usize>,
-    /// The hook section the screen is in: `PreHooks`, `PostHooks` or none.
+    /// `PreHooks`, `PostHooks` or none.
     screen_section: Option<PhaseKind>,
     /// Inside an `Optional dependencies for X` block.
     optdeps_for: Option<String>,
@@ -235,8 +207,6 @@ pub struct Run {
     saw_package: bool,
 }
 
-/// A db's row during sync: its name, percent and words. `is up to date`
-/// is done, with no words.
 fn db_row(row: &str) -> Option<(String, u8, String)> {
     let ScreenEvent::Db(db) = classify_screen(row, true) else {
         return None;
@@ -254,7 +224,6 @@ fn db_row(row: &str) -> Option<(String, u8, String)> {
     ))
 }
 
-/// `[Y/n]` when `row` ends in pacman's question with no answer typed yet.
 fn unanswered(row: &str) -> Option<&str> {
     ["[Y/n]", "[y/N]"]
         .into_iter()
@@ -324,12 +293,10 @@ impl Run {
         }
     }
 
-    /// One settled screen line: kept in `lines`, classified, applied.
     pub fn apply_line(&mut self, line: &str, at: Duration) {
         self.apply_line_styled(line, line, at);
     }
 
-    /// [`Run::apply_line`], with the line as pacman coloured it.
     pub fn apply_line_styled(&mut self, line: &str, styled: &str, at: Duration) {
         self.styled.push(styled.to_string());
         self.lines.push(line.to_string());
@@ -404,8 +371,7 @@ impl Run {
                 ph.detail = Some(detail);
             }
             S::Check { name, .. } => {
-                // Counted in steps (keys, integrity, files, conflicts, disk
-                // space): each one walks every package again.
+                // Counts steps (keys, integrity, files): each one walks every package again.
                 self.enter(PhaseKind::Checks, at);
                 let ph = self.phase_mut(PhaseKind::Checks);
                 if ph.detail.as_ref() != Some(&name) {
@@ -445,15 +411,10 @@ impl Run {
         }
     }
 
-    /// The live screen rows (not settled yet): pacman redraws its download
-    /// `Total` row in place and settles it only when the download ends, so
-    /// it is read from here while the download runs.
-    /// What pacman's live rows show now; then each phase whose count rose
-    /// since the last look notes when.
+    /// Takes rows not settled yet: pacman redraws its download `Total` row in place until the
+    /// download ends.
     pub fn observe_screen(&mut self, rows: &[String], at: Duration) {
-        // The check pacman is on now and its own percent. Its live row is
-        // pacman saying checks began: the phase starts on it, not only once
-        // a check line settles.
+        // The live row starts the phase; a check line settles only when that check is over.
         self.live_check = None;
         self.asking = rows.last().and_then(|r| unanswered(r)).map(str::to_string);
         let checking = rows
@@ -487,7 +448,6 @@ impl Run {
                 self.db_live.insert(db, (pct, detail));
             }
         }
-        // The package pacman is on now: its row is drawn, not yet settled.
         self.live_package = None;
         self.live_at = None;
         if self.current() == Some(PhaseKind::Packages) {
@@ -517,21 +477,16 @@ impl Run {
                 ev @ ScreenEvent::DownloadTotal { .. } => Some(ev),
                 _ => None,
             });
-        // pacman writes a new file's name over the row a Total line used to
-        // be on, and that Total's numbers stay there until the file's first
-        // update: a file row that repeats any Total seen so far is queued.
+        // pacman writes a new file's name over an old Total row, whose numbers stay until the
+        // file's first update: such a file is queued.
         if let Some(ScreenEvent::DownloadTotal { pct, detail, .. }) = &total {
             self.totals_seen.insert((*pct, detail.clone()));
         }
         let rows: Vec<InFlight> = rows.iter().filter_map(|r| self.in_flight_row(r)).collect();
         let mut flight: Vec<InFlight> = Vec::new();
-        // Finished files leave. When the last one finishes, pacman redraws
-        // every row at 100%; those are not live again: the last row seen
-        // stays, at 100%, until the download closes.
+        // After the last file pacman redraws every row at 100%: those are not live again.
         if !rows.is_empty() && rows.iter().all(|f| f.pct >= 100) {
             for f in &mut self.in_flight {
-                // Its final size from the redraw; no rate, no time left:
-                // it is done.
                 let src = rows.iter().find(|r| r.name == f.name).unwrap_or(f);
                 let size: Vec<&str> = src.detail.split_whitespace().take(2).collect();
                 f.detail = size.join(" ");
@@ -543,14 +498,14 @@ impl Run {
             }
             return;
         }
-        for mut f in rows.into_iter().filter(|f| f.pct < 100) {
+        let (full, rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|f| f.pct >= 100);
+        for mut f in rows {
             if self.totals_seen.contains(&(f.pct, f.detail.clone())) {
                 f.queued = true;
             }
             let known = self.started_files.iter_mut().find(|k| k.name == f.name);
             match (f.queued, known) {
-                // Real numbers: remember them. The same bytes again are no
-                // progress: a stall that began keeps its start.
+                // The same bytes again are no progress, so a stall keeps its start.
                 (false, Some(k)) => {
                     let got = |d: &str| d.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
                     let since = k.stalled_since.filter(|_| got(&k.detail) == got(&f.detail));
@@ -558,8 +513,7 @@ impl Run {
                     k.stalled_since = since;
                 }
                 (false, None) => self.started_files.push(f.clone()),
-                // A started file that looks queued has stalled: keep what
-                // it last showed, and say so.
+                // A started file that looks queued has stalled: keep what it last showed.
                 (true, Some(k)) => {
                     k.stalled_since.get_or_insert(at);
                     f = k.clone();
@@ -569,19 +523,15 @@ impl Run {
             }
             flight.push(f);
         }
-        // Started files in the order they started, then the queue: rows
-        // never swap places while pacman reshuffles its own.
+        // In the order they started, because pacman reshuffles its own rows.
         let order = |f: &InFlight| {
             self.started_files
                 .iter()
                 .position(|k| k.name == f.name)
                 .unwrap_or(usize::MAX)
         };
-        // A started file pacman no longer lists waits in `left`; pacman's
-        // own count says how many finished. While the count is ahead of
-        // what is eaten, the one furthest along is eaten: it stays a beat
-        // at 100%, its final size kept, then goes. Leaving the list alone
-        // is not proof.
+        // Leaving the list does not prove a file finished; pacman's count does. The one furthest
+        // along goes first.
         for o in &self.in_flight {
             let listed = flight.iter().any(|f| f.name == o.name);
             let known = self.left.iter().any(|l| l.name == o.name) || self.eaten.contains(&o.name);
@@ -597,6 +547,13 @@ impl Run {
             _ => 0,
         }
         .max(self.phases[idx(PhaseKind::Download)].done);
+        // A small file is often seen only at 100%.
+        for f in full {
+            if !self.eaten.contains(&f.name) && !flight.iter().any(|o| o.name == f.name) {
+                self.left.retain(|l| l.name != f.name);
+                self.left.push(f);
+            }
+        }
         self.left.sort_by_key(|l| l.pct);
         while self.eaten.len() < done {
             let Some(mut d) = self.left.pop() else { break };
@@ -622,9 +579,8 @@ impl Run {
     }
 
     pub fn apply_log(&mut self, ev: LogEvent, at: Duration) {
-        // Evidence that the log speaks for this run: its `Running` line or a
-        // transaction (pacman's db lock keeps those ours). A stray
-        // `synchronizing` line alone must not read as "nothing to do".
+        // Proof that the log is about this run. A stray `synchronizing` line must not read as
+        // "nothing to do".
         if matches!(
             ev,
             LogEvent::RunStart(_) | LogEvent::TxStarted | LogEvent::TxCompleted
@@ -671,8 +627,7 @@ impl Run {
                 }
                 p.done = true;
             }
-            // Scriptlet output also reaches the screen, where it is placed
-            // under its hook; the log copy would only duplicate it.
+            // Scriptlet output also reaches the screen; the log copy would duplicate it.
             LogEvent::RunStart(_) | LogEvent::Scriptlet(_) | LogEvent::TxFailed => {}
             LogEvent::Other => {}
         }
@@ -684,7 +639,7 @@ impl Run {
         self.exit = exit;
         self.ended = Some(at);
         self.end_running(PHASES.len(), at);
-        // A hook the screen started after the log ended its phase is open still.
+        // A hook the screen started after the log ended its phase is still open.
         for h in self.pre_hooks.iter_mut().chain(self.post_hooks.iter_mut()) {
             if h.started.is_some() {
                 h.ended.get_or_insert(at);
@@ -713,11 +668,7 @@ impl Run {
         }
     }
 
-    /// How far along the running phase is, in percent. Hook phases go by
-    /// time, not count: one initramfs rebuild can take most of the phase,
-    /// and a count would sit still through it, then jump. Finished hooks
-    /// count what they took, the running one its elapsed time against its
-    /// median, hooks still to come the typical median. No history → count.
+    /// Hook phases go by time, not count: one initramfs rebuild can take most of the phase.
     pub fn progress(&self, now: Duration) -> Option<u8> {
         let k = self.current()?;
         let ph = self.phases.iter().find(|p| p.kind == k)?;
@@ -772,7 +723,6 @@ impl Run {
         }
     }
 
-    /// The phase that is running now.
     pub fn current(&self) -> Option<PhaseKind> {
         self.phases
             .iter()
@@ -780,7 +730,6 @@ impl Run {
             .map(|p| p.kind)
     }
 
-    /// What the user should act on or know after the run.
     pub fn needs_you(&self) -> Vec<&Note> {
         let hook_notes = self
             .pre_hooks
@@ -809,9 +758,8 @@ impl Run {
         &mut self.phases[idx(kind)]
     }
 
-    /// Start `kind`, ending whatever runs before it. A phase already
-    /// reached — or passed — is left alone, so late or repeated events
-    /// never move the run backwards.
+    /// A phase already reached or passed is left alone, so late or repeated events never move the
+    /// run back.
     fn enter(&mut self, kind: PhaseKind, at: Duration) {
         let i = idx(kind);
         if self.phases[i..]
@@ -826,8 +774,6 @@ impl Run {
         ph.started = Some(at);
     }
 
-    /// Phases before index `upto` that still run are done at `at`, and so is
-    /// any hook still open in them.
     fn end_running(&mut self, upto: usize, at: Duration) {
         for ph in self.phases.iter_mut().take(upto) {
             if ph.state != PhaseState::Running {
@@ -843,8 +789,8 @@ impl Run {
             for h in hooks.iter_mut().filter(|h| h.started.is_some()) {
                 h.ended.get_or_insert(at);
             }
-            // pacman moved on, so every hook it counted ran — even one
-            // whose line never settled on screen.
+            // pacman moved on, so every hook it counted ran, even one whose line never settled on
+            // screen.
             ph.done = ph
                 .done
                 .max(hooks.iter().filter(|h| h.started.is_some()).count())
@@ -852,8 +798,7 @@ impl Run {
         }
     }
 
-    /// The hook list the screen is in — by its own section marker, so a log
-    /// that runs ahead cannot pull screen output into the wrong list.
+    /// Goes by the screen's own section marker: the log can run ahead of the screen.
     fn hooks_now(&mut self) -> Option<&mut Vec<Hook>> {
         match self.screen_section? {
             PhaseKind::PreHooks => Some(&mut self.pre_hooks),
@@ -883,7 +828,7 @@ impl Run {
         reclassify(h, &mut self.unknown, &mut self.unknown_at);
         self.screen_hook = Some(i);
         let ph = self.phase_mut(kind);
-        // `(i/n)` starts hook i: the ones before it are done, it is not.
+        // `(i/n)` starts hook i, so only the ones before it are done.
         ph.done = ph.done.max(index.saturating_sub(1));
         ph.total = Some(total);
     }
@@ -925,8 +870,7 @@ impl Run {
         self.unknown.push(line);
     }
 
-    /// A per-file download row for a planned package: its file stem
-    /// `name-ver-rel-arch` alone, or the stem followed by a bar ending `NN%`.
+    /// The file stem `name-ver-rel-arch` alone, or followed by a bar ending `NN%`.
     fn download_row(&self, t: &str) -> bool {
         let mut words = t.split_whitespace();
         let (Some(stem), more) = (words.next(), words.next().is_some()) else {
@@ -937,7 +881,7 @@ impl Run {
             && (!more || bar_pct(t).is_some())
     }
 
-    /// The planned package a download file stem `name-ver-rel-arch` is for.
+    /// `stem` is `name-ver-rel-arch`.
     fn planned(&self, stem: &str) -> Option<String> {
         let names = stem
             .rsplit_once('-')
@@ -951,7 +895,7 @@ impl Run {
             .flatten()
     }
 
-    /// A live per-file download row: ` stem  1.8 MiB  460 KiB/s 00:33 [bar]  9%`.
+    /// ` stem  1.8 MiB  460 KiB/s 00:33 [bar]  9%`
     fn in_flight_row(&self, row: &str) -> Option<InFlight> {
         let t = row.trim();
         let stem = t.split_whitespace().next()?;
@@ -1019,8 +963,7 @@ fn hook_at(list: &mut Vec<Hook>, i: usize) -> &mut Hook {
     &mut list[i]
 }
 
-/// The hook just learned its file or description: read its notes again, and
-/// a note no longer `Plain` leaves `unknown` (which holds the raw line).
+/// For when a hook learns its file or description late. A note no longer `Plain` leaves `unknown`.
 fn reclassify(h: &mut Hook, unknown: &mut Vec<String>, unknown_at: &mut Vec<usize>) {
     let kinds: Vec<_> = h.notes.iter().map(|n| hook_note_kind(&n.text, h)).collect();
     for (n, kind) in h.notes.iter_mut().zip(kinds) {
@@ -1035,7 +978,6 @@ fn reclassify(h: &mut Hook, unknown: &mut Vec<String>, unknown_at: &mut Vec<usiz
     }
 }
 
-/// What one line of hook output means.
 fn hook_note_kind(t: &str, h: &Hook) -> NoteKind {
     if let Some((config, n)) = t.strip_prefix("==> ").and_then(|r| r.split_once(": "))
         && !config.contains(char::is_whitespace)
@@ -1069,7 +1011,6 @@ fn verb_of(kind: EventKind) -> &'static str {
     }
 }
 
-/// The fixture run: every settled screen line, then the log, then exit 0.
 #[cfg(test)]
 pub(crate) fn fixture_run() -> Run {
     let mut r = Run::new("pacman -Syu", HashMap::new(), HashMap::new());
@@ -1163,7 +1104,6 @@ mod tests {
 
     #[test]
     fn fixture_has_no_unknown_lines() {
-        // Download rows, blank lines and pacman's own chatter are all known.
         assert_eq!(fixture_run().unknown, Vec::<String>::new());
     }
 
@@ -1419,7 +1359,6 @@ mod tests {
             " deno-1-1-x86_64   2.0 MiB  1.0 MiB/s 00:30 [C o o o]   5%".to_string(),
         ];
         r.observe_screen(&first, Z);
-        // pacman swaps the rows, and zed's rate drops to nothing.
         let later = [
             " deno-1-1-x86_64   4.0 MiB  1.0 MiB/s 00:28 [-C o o]  10%".to_string(),
             " zed-1-1-x86_64   40.1 MiB  0.00 B/s --:-- [---C o o]  50%".to_string(),
@@ -1475,7 +1414,6 @@ mod tests {
         let early = r.progress(secs(2)).unwrap();
         let late = r.progress(secs(16)).unwrap();
         assert!(early < 15 && late > 60, "{early} {late}");
-        // Count alone would sit at 0% for all of it.
         assert_eq!(r.phases[idx(PhaseKind::PostHooks)].share(), Some(0));
     }
 
@@ -1727,7 +1665,6 @@ mod tests {
             "[2026-10-16T11:37:05+0530] [ALPM] transaction started",
         );
         assert_eq!(r.current(), Some(PhaseKind::Packages));
-        // A late line for an earlier phase does not move the run back.
         feed(&mut r, &[":: Running pre-transaction hooks..."]);
         assert_eq!(r.current(), Some(PhaseKind::Packages));
     }
@@ -1752,7 +1689,6 @@ mod tests {
             r
         };
         let ms = Duration::from_millis;
-        // Gone from the list, but pacman's count did not rise: no beat.
         let mut q = start();
         q.observe_screen(&[uv.into(), t0.into()], ms(100));
         assert!(
@@ -1760,7 +1696,6 @@ mod tests {
             "{:?}",
             q.in_flight
         );
-        // Gone, and pacman counts one more done: it stays a beat, full.
         let mut r = start();
         r.observe_screen(&[uv.into(), t1.into()], ms(100));
         let z = r.in_flight.iter().find(|f| f.name == "zed");
@@ -1777,6 +1712,26 @@ mod tests {
             "{:?}",
             r.in_flight
         );
+    }
+
+    #[test]
+    fn a_file_first_seen_at_100_percent_is_eaten() {
+        let mut r = run();
+        r.apply_line(":: Retrieving packages...", Z);
+        for n in ["aaa", "bbb"] {
+            r.packages.push(Pkg {
+                name: n.into(),
+                new: Some("1-1".into()),
+                ..Pkg::default()
+            });
+        }
+        let a = " aaa-1-1-x86_64   9.5 MiB  1.0 MiB/s 00:01 [---C o o]  95%";
+        let b = " bbb-1-1-x86_64   20.0 KiB  1.0 MiB/s 00:00 [---------] 100%";
+        let total = |n| format!(" Total ({n}/2)   9.5 MiB  2.0 MiB/s 00:02:51 [---C o o] 50%");
+        r.observe_screen(&[a.into(), b.into(), total(0)], Z);
+        assert!(r.eaten.is_empty(), "pacman has not counted it yet");
+        r.observe_screen(&[a.into(), b.into(), total(1)], Z);
+        assert_eq!(r.eaten, ["bbb"]);
     }
 
     #[test]
@@ -1797,7 +1752,7 @@ mod tests {
         let ms = Duration::from_millis;
         r.observe_screen(&[a.into(), b.into(), t0.into()], Z);
         r.observe_screen(&[b.into(), t0.into()], ms(50));
-        // aaa is back; bbb gone; pacman counts one done: that is bbb.
+        // aaa is back and bbb gone, so the one pacman counts done is bbb.
         r.observe_screen(&[a.into(), t1.into()], ms(100));
         assert_eq!(r.eaten, ["bbb"]);
         assert_eq!(r.in_flight.iter().filter(|f| f.name == "aaa").count(), 1);
@@ -1834,7 +1789,6 @@ mod tests {
             db_row(" extra is up to date"),
             Some(("extra".into(), 100, String::new()))
         );
-        // Just named: started, nothing drawn yet.
         assert_eq!(db_row(" multilib"), None);
         assert_eq!(db_row(":: Synchronizing package databases..."), None);
     }

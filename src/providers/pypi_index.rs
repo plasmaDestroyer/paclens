@@ -1,5 +1,4 @@
-//! Do uv or pipx take packages from somewhere else than PyPI? A search there
-//! would then describe another package than the one they install.
+//! With another index than PyPI, a search would describe a different package.
 
 use std::path::PathBuf;
 

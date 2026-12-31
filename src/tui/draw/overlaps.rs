@@ -173,8 +173,6 @@ pub(super) fn draw_overlaps(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-/// The design §9 tradeoff table for the selected overlap, plus the primary
-/// heuristic and the flatpak profile path/size when one exists.
 pub(super) fn render_tradeoff_pane(
     frame: &mut Frame,
     area: Rect,
@@ -257,9 +255,6 @@ pub(super) fn render_tradeoff_pane(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// The migration advisory pane: Enter on an overlap swaps the
-/// tradeoff pane for this. Per mapping two lines (from + to), then the
-/// analyzer's warnings. Scroll the report before reviewing the copy.
 pub(super) fn render_migrate_pane(
     frame: &mut Frame,
     area: Rect,
@@ -391,7 +386,3 @@ pub(super) fn render_overlaps_footer(
     }
     frame.render_widget(Paragraph::new(line), area);
 }
-
-// ---------------------------------------------------------------------------
-// History screen (#8) — what past upgrades actually changed
-// ---------------------------------------------------------------------------

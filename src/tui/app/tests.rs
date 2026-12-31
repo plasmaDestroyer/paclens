@@ -56,9 +56,7 @@ fn three_sources() -> Vec<Source> {
             accurate_updates: true,
             scan_error: None,
         },
-        // Third row: a source that is configured but cannot run — no
-        // helper on PATH. It used to be flatpak-system, back when a
-        // scope was a source of its own.
+        // No helper on PATH.
         Source {
             id: SourceId::aur(),
             kind: SourceKind::Aur,
@@ -246,7 +244,6 @@ fn only_a_complete_live_pacman_plan_accepts_an_inline_answer() {
     ));
 }
 
-/// A list that leaves something out is not the whole plan.
 #[test]
 fn a_name_list_short_of_its_count_is_not_a_plan() {
     for (list, whole) in [
@@ -268,8 +265,6 @@ fn a_name_list_short_of_its_count_is_not_a_plan() {
     }
 }
 
-/// A question on screen while the user reads older output: the live line
-/// decides, in both directions.
 #[test]
 fn scrolling_back_never_changes_which_question_is_answered() {
     let asks = b":: Proceed with installation? [Y/n] ";
@@ -301,7 +296,6 @@ fn scrolling_back_never_changes_which_question_is_answered() {
     assert_eq!(app.scroll_exec(2), Some(b"\x1b[B\x1b[B".to_vec()));
 }
 
-// --- dashboard (unchanged behavior) ---
 #[test]
 fn shared_pty_prompts_always_stay_manual() {
     let mut app = app();
@@ -340,8 +334,6 @@ fn shared_pty_prompts_always_stay_manual() {
     }
 }
 
-/// Full auto answers one question, once, and hands every other one back
-/// (#27, design §3).
 #[test]
 fn full_auto_answers_only_the_routine_question() {
     let mut app = app();
@@ -412,7 +404,6 @@ fn auto_settings_change_the_next_plan_and_name_their_config_keys() {
     assert_eq!(before[0], after[0], "full auto is untouched");
     for (old, new) in before.iter().zip(&after).skip(1) {
         assert_ne!(old, new);
-        // Every one is a real key of the default config.
         let defaults: toml::Table = include_str!("../../../config.default.toml")
             .parse()
             .unwrap();
@@ -537,16 +528,13 @@ fn dashboard_navigation_clamps() {
     assert_eq!(app.selected(), Some(1));
     app.on_next();
     app.on_next();
-    assert_eq!(app.selected(), Some(2)); // clamped at last
+    assert_eq!(app.selected(), Some(2));
     app.on_prev();
     assert_eq!(app.selected(), Some(1));
 }
 
-// --- dashboard update toggles ---
 #[test]
 fn source_rows_carry_the_toggle_state() {
-    // Every source with an update path toggles, clean or not — its tool
-    // checks for itself. aur is unavailable → nothing to toggle (None).
     let rows = app().rows();
     assert_eq!(rows[0].enabled, Some(true));
     assert_eq!(rows[1].enabled, Some(true));
@@ -558,7 +546,6 @@ fn toggles_default_on_and_plan_includes_pacman() {
     let app = app();
     assert!(app.is_enabled(&SourceId::pacman()));
     let plan = app.update_plan();
-    // The same full upgrade the CLI runs: clean sources are included.
     assert_eq!(plan.source_count(), 2);
     assert_eq!(plan.steps[0].source_id, SourceId::pacman());
 }
@@ -566,7 +553,6 @@ fn toggles_default_on_and_plan_includes_pacman() {
 #[test]
 fn toggling_the_selected_source_removes_it_from_the_plan() {
     let mut app = app();
-    // Dashboard cursor row 0 = pacman (the source with updates).
     app.toggle_selected();
     assert!(!app.is_enabled(&SourceId::pacman()));
     let plan = app.update_plan();
@@ -596,8 +582,6 @@ fn updates_for_filters_by_source() {
 
 #[test]
 fn the_spinner_follows_the_clock_not_the_redraw_rate() {
-    // Redraws run at 30ms while scanning; the spinner must not turn into
-    // a blur because of it, so its frame comes from elapsed time.
     let mut app = app();
     app.tick();
     let first = app.spinner();
@@ -663,7 +647,6 @@ fn flash_sets_and_clears() {
     assert!(app.flash().is_none());
 }
 
-// --- post-update handoff ---
 fn sample_report() -> ExecutionReport {
     use crate::executor::{StepReport, StepStatus};
     ExecutionReport {
@@ -706,7 +689,6 @@ fn finish_update_lands_on_the_dashboard_and_keeps_the_outcome() {
     app.finish_update(&sample_report(), &Default::default());
     assert_eq!(app.screen(), Screen::Dashboard);
     assert_eq!(app.last_run(), Some(("1 ok".to_string(), false)));
-    // Unlike a flash, a key press does not clear it.
     app.clear_flash();
     assert!(app.last_run().is_some());
 }
@@ -982,8 +964,7 @@ fn a_source_held_back_behind_pacman_is_retried_with_it() {
     );
     assert!(!app.is_enabled(&SourceId::flatpak()), "flatpak ran fine");
 
-    // No privilege tool: pacman skipped, not failed — still retried, so
-    // the retry is never aur alone.
+    // Skipped, not failed: still retried, so never aur alone.
     let mut report = report;
     report.steps[0].status = StepStatus::Skipped {
         reason: "no privilege tool found (sudo/doas/pkexec)".into(),
@@ -995,8 +976,7 @@ fn a_source_held_back_behind_pacman_is_retried_with_it() {
     );
     assert!(app.is_enabled(&SourceId::aur()));
 
-    // pacman's status was lost (the status file write failed), so it reads
-    // as never reached; aur is still held. The retry must not be aur alone.
+    // pacman's status was lost, so it reads as never reached.
     report.steps[0].status = StepStatus::Skipped {
         reason: "cancelled".into(),
     };
@@ -1145,7 +1125,6 @@ fn two_failed_steps_of_one_source_retry_it_once() {
     assert!(outcome.contains("u retries flatpak · L"), "{outcome}");
 }
 
-// --- package list ---
 #[test]
 fn enter_on_a_dashboard_row_opens_that_sources_packages() {
     let mut app = app();
@@ -1217,13 +1196,12 @@ fn visible_packages_sort_by_name_and_cursor_clamps() {
     app.pkg_move(1);
     assert_eq!(app.pkg_cursor(), 1);
     app.pkg_move(5);
-    assert_eq!(app.pkg_cursor(), 1); // clamped
+    assert_eq!(app.pkg_cursor(), 1);
     app.pkg_move(-10);
     assert_eq!(app.pkg_cursor(), 0);
     assert_eq!(app.pkg_total(), 2);
 }
 
-// --- overlap screen ---
 fn overlap_scan() -> ScanResult {
     let mut s = scan_with_sources(three_sources());
     let mut ff_native = pkg("firefox", SourceId::pacman());
@@ -1252,7 +1230,6 @@ fn overlaps_recompute_per_scan_and_drive_the_screen() {
     app.open_overlaps();
     assert_eq!(app.screen(), Screen::Overlaps);
     assert_eq!(app.input_mode(), InputMode::Overlaps);
-    // Sorted by display name: Firefox, GIMP.
     assert_eq!(app.selected_overlap().unwrap().display_name, "Firefox");
     app.on_next();
     assert_eq!(app.selected_overlap().unwrap().display_name, "GIMP");
@@ -1274,15 +1251,13 @@ fn migrate_pane_toggles_flips_and_unwinds() {
     app.open_overlaps();
     assert!(!app.is_migrate_open());
 
-    // Enter (ToggleWhy on this screen) opens the report.
     app.toggle_why();
     assert!(app.is_migrate_open());
     let report = app.migration_report().expect("report");
-    // firefox is explicit native + unknown flatpak → primary native.
+    // Explicit native beats an unknown flatpak.
     assert_eq!(report.direction, Direction::ToNative);
     assert_eq!(report.mappings.len(), 1);
 
-    // d flips; moving the cursor clears the override but keeps the pane.
     app.flip_migrate_direction();
     assert_eq!(
         app.migration_report().expect("report").direction,
@@ -1297,7 +1272,6 @@ fn migrate_pane_toggles_flips_and_unwinds() {
         "cursor movement must clear the direction override"
     );
 
-    // Esc unwinds the pane first, then the screen.
     app.close_overlaps();
     assert!(!app.is_migrate_open());
     assert_eq!(app.screen(), Screen::Overlaps);
@@ -1305,7 +1279,6 @@ fn migrate_pane_toggles_flips_and_unwinds() {
     assert_eq!(app.screen(), Screen::Dashboard);
 }
 
-// --- migration execution ---
 fn failed_report() -> ExecutionReport {
     use crate::executor::{StepReport, StepStatus};
     ExecutionReport {
@@ -1409,7 +1382,6 @@ fn esc_and_cursor_moves_disarm_and_keep_the_source() {
     app.stage_removal(Some(staged()));
     app.finish_migration(&sample_report());
     assert!(app.is_removal_armed());
-    // Esc keeps the source and names the backup.
     app.close_overlaps();
     assert!(!app.is_removal_armed());
     assert_eq!(app.screen(), Screen::Overlaps, "esc only disarms first");
@@ -1419,7 +1391,6 @@ fn esc_and_cursor_moves_disarm_and_keep_the_source() {
         app.flash()
     );
 
-    // Cursor movement disarms too — the removal was per-candidate.
     app.stage_removal(Some(staged()));
     app.finish_migration(&sample_report());
     app.on_next();
@@ -1442,7 +1413,6 @@ fn finish_removal_reports_and_clears_everything() {
         app.flash()
     );
 
-    // A failed removal reports honestly.
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.stage_removal(Some(staged()));
     app.finish_removal(&failed_report());
@@ -1460,7 +1430,6 @@ fn flip_does_nothing_while_the_pane_is_closed() {
     app.flip_migrate_direction();
     assert!(app.migration_report().is_some());
     assert!(!app.is_migrate_open());
-    // The default direction is untouched.
     assert_eq!(
         app.migration_report().expect("report").direction,
         Direction::ToNative
@@ -1477,22 +1446,18 @@ fn overlap_cursor_survives_a_shrinking_rescan() {
     assert!(app.selected_overlap().is_none());
 }
 
-// --- cleanup screen ---
 fn cleanup_scan() -> ScanResult {
     let mut s = scan_with_sources(three_sources());
-    // orphan1/orphan2: dependency-installed, nothing requires them.
     let mut o1 = pkg("orphan1", SourceId::pacman());
     o1.install_reason = InstallReason::Dependency;
     o1.size_bytes = Some(1_000_000);
     let mut o2 = pkg("orphan2", SourceId::pacman());
     o2.install_reason = InstallReason::Dependency;
-    // used dependency + its user.
     let mut used = pkg("useddep", SourceId::pacman());
     used.install_reason = InstallReason::Dependency;
     let mut user = pkg("consumer", SourceId::pacman());
     user.install_reason = InstallReason::Explicit;
     user.depends_on = vec!["useddep".to_string()];
-    // one unused runtime with a size, one used by an app.
     let mut spare_rt = pkg("org.kde.Platform", SourceId::flatpak());
     spare_rt.runtime = true;
     spare_rt.size_bytes = Some(457_000_000);
@@ -1517,7 +1482,6 @@ fn cleanup_screen_lists_orphans_with_cursor_and_why() {
     app.on_next(); // clamped
     assert_eq!(app.cleanup_cursor(), 1);
 
-    // Enter → why pane for the selection; verdict must be likely safe.
     app.toggle_why();
     assert!(app.is_cleanup_why_open());
     match app.cleanup_why_report().expect("report") {
@@ -1527,7 +1491,6 @@ fn cleanup_screen_lists_orphans_with_cursor_and_why() {
         }
         other => panic!("expected found, got {other:?}"),
     }
-    // Esc unwinds the why pane first, then the screen.
     app.back_cleanup();
     assert!(!app.is_cleanup_why_open());
     assert_eq!(app.screen(), Screen::Cleanup);
@@ -1628,7 +1591,7 @@ fn orphan_ignore_filters_the_cleanup_list() {
 
 #[test]
 fn overlap_confidence_floor_filters_the_screen() {
-    // suffix match = Inferred; a Confirmed-only floor hides it.
+    // A suffix match is only inferred.
     let mut s = scan_with_sources(three_sources());
     let mut native = pkg("celluloid", SourceId::pacman());
     native.install_reason = InstallReason::Explicit;
@@ -1654,15 +1617,12 @@ fn overlap_confidence_floor_filters_the_screen() {
 #[test]
 fn unused_runtime_summary_counts_and_sizes() {
     let app = App::new(cleanup_scan(), Theme::none(), AppOptions::test());
-    // org.kde.Platform unused (457 MB); org.gnome.Platform used by org.x.App.
     assert_eq!(app.unused_runtime_summary(), (1, 457_000_000));
     assert_eq!(app.orphan_size("orphan1"), Some(1_000_000));
     assert_eq!(app.orphan_size("orphan2"), None);
 }
 
-// --- package-list sort modes ---
 fn sorted_app() -> App {
-    // pacman: a (update pending), b explicit, c dependency w/ sizes.
     let mut s = scan_with_sources(three_sources());
     let mut b = pkg("b", SourceId::pacman());
     b.install_reason = InstallReason::Explicit;
@@ -1697,7 +1657,6 @@ fn updates_first_puts_pending_on_top_with_headers() {
         row_names(&app),
         vec!["[pending updates 1]", "a", "[up to date 2]", "b", "c"]
     );
-    // Cursor domain is packages only; row index skips the headers.
     let names: Vec<&str> = app
         .visible_packages()
         .iter()
@@ -1756,8 +1715,7 @@ fn reason_sort_labels_flatpak_apps_and_runtimes() {
 #[test]
 fn size_sort_is_largest_first_and_name_sort_is_plain() {
     let mut app = sorted_app();
-    // Size is the default, and a pending update stays on top of it:
-    // a is pending, then c (99) > b (10).
+    // A pending update stays on top of the size order.
     assert_eq!(app.pkg_sort(), PkgSort::Size);
     assert_eq!(
         row_names(&app),
@@ -1809,9 +1767,7 @@ fn filter_overrides_the_sort_without_headers() {
 
 #[test]
 fn scrolloff_counts_header_rows() {
-    // 50 packages, one pending → 52 rows under the updates sort. The
-    // offset math must run in row space or the cursor drifts by the
-    // header count.
+    // The offset counts rows, headers included, or the cursor drifts.
     let mut s = scan_with_sources(three_sources());
     s.packages = (0..50)
         .map(|i| pkg(&format!("p{i:02}"), SourceId::pacman()))
@@ -1824,11 +1780,10 @@ fn scrolloff_counts_header_rows() {
     assert_eq!(app.pkg_rows().len(), 52);
     app.pkg_move(20); // cursor pkg 20 → row 22
     assert_eq!(app.pkg_row_index(&app.pkg_rows()), 22);
-    // Row 22 must sit 4 rows above the bottom: offset 22-(10-1-4) = 17.
+    // 4 rows above the bottom: 22-(10-1-4) = 17.
     assert_eq!(app.pkg_offset(), 17);
 }
 
-// --- scrolloff ---
 #[test]
 fn scrolloff_is_inert_when_everything_fits() {
     assert_eq!(scrolloff(0, 3, 5, 10), 0);
@@ -1838,8 +1793,6 @@ fn scrolloff_is_inert_when_everything_fits() {
 
 #[test]
 fn scrolloff_keeps_a_margin_from_the_bottom_going_down() {
-    // 100 rows, 20 visible. Walking down from the top: no scroll until
-    // the cursor would come within 4 rows of the bottom edge.
     let mut offset = 0;
     for cursor in 0..=15 {
         offset = scrolloff(offset, cursor, 100, 20);
@@ -1853,8 +1806,6 @@ fn scrolloff_keeps_a_margin_from_the_bottom_going_down() {
 
 #[test]
 fn scrolloff_reversing_walks_up_before_scrolling() {
-    // Deep in the list, cursor 4 from the bottom (offset 25, cursor 40).
-    // Moving up: the view holds still until the cursor is 4 from the top.
     let mut offset = 25;
     for cursor in (30..40).rev() {
         offset = scrolloff(offset, cursor, 100, 20);
@@ -1870,7 +1821,6 @@ fn scrolloff_reversing_walks_up_before_scrolling() {
 fn scrolloff_clamps_at_the_list_edges() {
     assert_eq!(scrolloff(0, 99, 100, 20), 80, "end of list");
     assert_eq!(scrolloff(80, 0, 100, 20), 0, "back to the top");
-    // Tiny viewport: margin shrinks instead of the bounds crossing.
     assert_eq!(scrolloff(0, 50, 100, 3), 49);
 }
 
@@ -1885,12 +1835,10 @@ fn pkg_move_applies_scrolloff_through_the_viewport() {
     app.set_pkg_viewport(10);
     assert_eq!(app.pkg_offset(), 0);
     app.pkg_move(20);
-    // Cursor 20, viewport 10 → cursor 4 rows above the bottom edge.
     assert_eq!(app.pkg_offset(), 15);
     app.pkg_move(-1);
     assert_eq!(app.pkg_offset(), 15, "walks up inside the view first");
     app.pkg_move(-11);
-    // Cursor 8 → must sit 4 below the top → offset 4.
     assert_eq!(app.pkg_offset(), 4);
     app.filter_push('p');
     assert_eq!(app.pkg_offset(), 0, "filter snaps the window home");
@@ -1902,13 +1850,11 @@ fn a_filter_matches_name_then_version_source_description() {
     p.version = "14.1.1-1".to_string();
     p.description = Some("A search tool that respects gitignore".to_string());
 
-    // Name is fuzzy, and outranks every other field.
     assert_eq!(pkg_match("rg", &p).map(|(f, _)| f), Some(MatchField::Name));
     assert_eq!(
         pkg_match("ripgrep", &p).map(|(f, _)| f),
         Some(MatchField::Name)
     );
-    // The rest want the query to actually appear.
     assert_eq!(
         pkg_match("14.1", &p).map(|(f, _)| f),
         Some(MatchField::Version)
@@ -1929,8 +1875,7 @@ fn short_queries_do_not_match_the_shared_fields() {
     let mut p = pkg("zzz", SourceId::pacman());
     p.version = "1".to_string();
     p.description = Some("an ordinary description".to_string());
-    // "a" is in "pacman", in the description, and one char of the version:
-    // matching on any of those would return the entire list.
+    // "a" is in every "pacman", so it would match the whole list.
     assert_eq!(pkg_match("a", &p), None);
     assert_eq!(pkg_match("pa", &p), None, "two chars is still the source");
     assert_eq!(
@@ -2023,7 +1968,6 @@ fn why_report_follows_the_cursor() {
     }
 }
 
-/// Two transactions touching one package, in the shape pacman writes.
 const LOG: &str = "\
 [2026-05-29T10:00:00+0530] [ALPM] transaction started
 [2026-05-29T10:00:01+0530] [ALPM] installed a (1.0-1)
@@ -2047,17 +1991,16 @@ fn package_history_summarises_the_seeded_log() {
 fn package_history_says_nothing_about_a_package_the_log_misses() {
     let mut app = app();
     app.set_history(LOG);
-    // Not the same claim as "never installed" — the pane omits the line.
     assert_eq!(app.package_history("b"), None);
 }
 
 #[test]
 fn package_history_is_empty_without_a_log() {
-    // Nothing seeded: no filesystem read, no history, no panic.
+    // No log is read from disk.
     assert_eq!(app().package_history("a"), None);
 }
 
-/// Two transactions: a mixed one, and an interrupted one below it.
+/// The first one has no `completed` line: it was interrupted.
 const SCREEN_LOG: &str = "\
 [2026-09-01T18:30:00+0530] [ALPM] transaction started
 [2026-09-01T18:30:01+0530] [ALPM] upgraded a (1.0-1 -> 2.0-1)
@@ -2130,8 +2073,7 @@ fn the_focused_pane_owns_the_cursor() {
 fn the_package_pane_scroll_stops_at_the_last_row() {
     let mut app = history_app();
     app.focus_right();
-    // Selection is the removed+installed transaction: two groups, two
-    // events, four rows.
+    // Two groups with one event each: four rows.
     for _ in 0..50 {
         app.on_next();
     }
@@ -2140,7 +2082,7 @@ fn the_package_pane_scroll_stops_at_the_last_row() {
 
 #[test]
 fn a_helper_run_is_one_row_not_one_per_built_package() {
-    // What paru actually writes: a transaction per package it builds.
+    // What paru writes: a transaction per package it builds.
     let mut app = app();
     app.set_history(
         "\
@@ -2176,7 +2118,7 @@ fn esc_unwinds_the_pane_focus_before_the_screen() {
 #[test]
 fn a_log_with_nothing_in_it_navigates_without_panicking() {
     let mut app = app();
-    app.open_history(); // nothing seeded — no log, no rows
+    app.open_history(); // nothing seeded: no log, no rows
     assert!(app.selected_run().is_none());
     app.on_next();
     app.focus_right();
@@ -2187,7 +2129,6 @@ fn a_log_with_nothing_in_it_navigates_without_panicking() {
 
 #[test]
 fn exec_and_log_overlays_outrank_the_screen() {
-    // Both overlays fire from the dashboard now.
     let mut app = app();
     app.open_log("a\nb\nc".to_string());
     assert_eq!(app.input_mode(), InputMode::LogView);
@@ -2228,11 +2169,9 @@ fn replace_scan_keeps_a_toggle() {
         accurate_updates: true,
         scan_error: None,
     }]));
-    assert!(!app.is_enabled(&SourceId::pacman())); // space outlives a rescan (#22)
+    assert!(!app.is_enabled(&SourceId::pacman()));
 }
 
-/// A cached brew index found no update for the rest; the header must not
-/// claim they are current (#17).
 #[test]
 fn cached_index_list_does_not_call_the_rest_up_to_date() {
     let brew = |accurate| Source {
@@ -2270,8 +2209,6 @@ fn finished_scan_invalidates_package_history() {
     assert!(a.history_runs().is_empty());
 }
 
-/// The cache is an hour old: the old numbers are on screen while a scan runs,
-/// marked, and nothing acts on them.
 #[test]
 fn an_old_scan_shows_at_once_and_is_marked_until_replaced() {
     let mut app = app();
@@ -2292,7 +2229,6 @@ fn an_old_scan_shows_at_once_and_is_marked_until_replaced() {
     assert!(!cold.whole());
 }
 
-/// GIMP copied and checked; the cursor is on it.
 fn copied_gimp() -> App {
     let mut app = App::new(overlap_scan(), Theme::none(), AppOptions::test());
     app.open_overlaps();

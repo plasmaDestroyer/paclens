@@ -1,10 +1,3 @@
-//! Application state for the multi-screen TUI.
-//!
-//! `App` owns everything the screens draw: the `ScanResult`, the
-//! resolved `Theme`, which `Screen` is active, the dashboard cursor + update
-//! toggles, and a transient flash message. Rendering borrows `&App` and never
-//! mutates; the event loop is the only mutator.
-
 mod cleanup;
 mod dashboard;
 mod exec_view;
@@ -41,28 +34,19 @@ use crate::planner;
 
 use crate::tui::theme::Theme;
 
-/// Startup knobs the `App` keeps for the whole session.
 pub struct AppOptions {
     /// [`Config::file_args`], for the paclens a run starts.
     pub config_args: Vec<String>,
     pub after_update: bool,
     pub hold_console: bool,
-    /// `config.why.max_depth`.
     pub why_depth: u32,
     pub update: crate::config::schema::Update,
-    /// The privilege tool detected at startup (design §11), if any.
     pub privilege_tool: Option<&'static str>,
-    /// `config.overlap.ignore`, for the dashboard's overlap count.
     pub overlap_ignore: Vec<String>,
-    /// `config.overlap.extra_mappings`, same.
     pub extra_mappings: Vec<ExtraMapping>,
-    /// `config.overlap.min_confidence` — the overlap screen shows only
-    /// candidates clearing this floor (same rule as the CLI report, P5).
     pub min_confidence: MinConfidence,
-    /// `config.cleanup.orphan_ignore` — names kept out of the orphan list.
     pub orphan_ignore: Vec<String>,
-    /// `config.cleanup.diff_prog` — the program the `.pacnew` review command
-    /// names. Empty defers to `$DIFFPROG`, then `vimdiff`.
+    /// Empty defers to `$DIFFPROG`, then `vimdiff`.
     pub diff_prog: String,
 }
 
@@ -83,7 +67,6 @@ impl AppOptions {
         }
     }
 
-    /// Deterministic defaults for unit tests.
     #[cfg(test)]
     pub fn test() -> Self {
         AppOptions {
@@ -95,51 +78,38 @@ impl AppOptions {
             privilege_tool: Some("sudo"),
             overlap_ignore: Vec::new(),
             extra_mappings: Vec::new(),
-            min_confidence: MinConfidence::Unknown, // tests see everything
+            min_confidence: MinConfidence::Unknown,
             orphan_ignore: Vec::new(),
-            // Named rather than resolved, so a test never depends on whatever
-            // $DIFFPROG happens to be on the machine running it.
+            // Not resolved from this machine's `$DIFFPROG`.
             diff_prog: "vimdiff".to_string(),
         }
     }
 }
 
-/// Which dashboard pane owns ↑/↓: the sources table or the updates preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DashPane {
     Sources,
     Updates,
-    /// What needs a look, when it does not fit.
     Attention,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Dashboard,
-    /// Per-source package list, entered with Enter on a dashboard row.
     Packages,
-    /// Overlap candidates, entered with `o`.
     Overlaps,
-    /// Cleanup summary, entered with `c`.
     Cleanup,
     Storage,
-    /// pacman transaction history (#8), entered with `H`.
     History,
-    /// Search and install, entered with `/`.
     Search,
 }
 
-/// Which pane of the history screen owns j/k: the transaction list, or the
-/// selected transaction's packages. Same two-pane focus the dashboard uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryPane {
     Transactions,
     Packages,
 }
 
-/// Which key map is active. The exec console and log viewer are overlays
-/// that outrank the screen (they can cover the dashboard). The package
-/// list also has filter input and an expanded why pager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     Themes,
@@ -153,23 +123,17 @@ pub enum InputMode {
     Cleanup,
     History,
     Search,
-    /// The search field: letters are typed.
     SearchField,
-    /// Inline log viewer overlay.
     LogView,
-    /// The AI prompt for a failed run.
     Prompt,
-    /// Inline execution console: keys pass through to the running command.
+    /// Keys pass through to the running command.
     Exec,
     Live(Focus),
-    /// The `?` key reference: any key closes it.
     Help,
-    /// The services to restart.
     Restart,
 }
 
-/// The services that can be restarted, and which are picked: none at first,
-/// since a stale one can be the app this runs beside.
+/// Nothing is picked at first: a stale service can be the app this runs beside.
 pub struct RestartView {
     pub units: Vec<crate::analyzer::StaleUnit>,
     /// Stale, but paclens runs inside them.
@@ -209,37 +173,31 @@ impl RestartView {
     }
 }
 
-/// A failed run as a prompt for an AI chat (#84): what `y` copies, the first
-/// row shown, and whether it was copied.
+/// `y` copies `text`; `top` is the first row shown.
 pub struct PromptView {
     pub text: String,
     pub top: u16,
     pub copied: bool,
 }
 
-/// The inline log viewer: file contents + lines scrolled up from the end.
+/// `scroll` counts lines up from the end.
 pub struct LogView {
     pub lines: Vec<String>,
     pub scroll: usize,
 }
 
-/// One source's row in the dashboard table — a view-model derived from the scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRow {
     pub id: String,
-    /// `None` while nothing is known — not the same as zero, and the table
-    /// must not render it as one (design §3).
+    /// `None` while nothing is known, which is not zero.
     pub installed: Option<usize>,
     pub updates: Option<usize>,
-    /// These counts are the *previous* scan's, carried while this source's
-    /// lane is still out. Real numbers, possibly stale — rendered as
-    /// approximate so they cannot be read as this run's answer.
+    /// The previous scan's counts, while this source is still out.
     pub stale: bool,
-    /// The update count was read against a cached index: a floor, drawn
-    /// `N+` (#17).
+    /// Read from a cached index: drawn `N+`.
     pub floor: bool,
     pub available: bool,
-    /// Included in the update plan (Space toggles; None = nothing to update).
+    /// `None`: nothing to toggle.
     pub enabled: Option<bool>,
 }
 
@@ -254,108 +212,72 @@ pub struct App {
     pub(super) storage_cursor: usize,
     pub(super) storage_detail: bool,
     scan: ScanResult,
-    /// Rebuilt with every scan (never serialized) — powers the why pane.
     graph: DepGraph,
-    /// The pacman log, parsed on first use and kept for the session (#8).
-    /// The why pane follows the cursor, and re-reading megabytes of log on
-    /// every keystroke would be felt; the log only grows at the tail, so a
-    /// session-lifetime parse is as current as anything else on screen.
+    /// Megabytes of log, so parsed once and dropped by a new scan.
     history: std::cell::OnceCell<Vec<crate::analyzer::history::Transaction>>,
-    /// Session options captured at startup.
     pub(super) opts: AppOptions,
     pub theme: Theme,
     pub picker: Option<crate::tui::theme::Picker>,
     screen: Screen,
     dash_selected: Option<usize>,
-    /// Dashboard: per-source update toggle (true = included in the plan).
     enabled: HashMap<SourceId, bool>,
-    /// Transient status line, cleared on the next key.
+    /// Cleared on the next key.
     flash: Option<String>,
-    /// pacman's lock, probed live by the event loop — never from the scan,
-    /// which can be an hour older than the lock (#5).
+    /// Probed live: the scan can be an hour older than the lock.
     db_lock: crate::analyzer::dblock::DbLock,
-    /// A background scan is running; the dashboard shows it instead of the
-    /// scan age.
     scanning: bool,
     /// The last check never finished: what is shown is only to look at.
     check_failed: bool,
     /// A finished scan is behind what is on screen, however old.
     whole: bool,
-    /// Sources whose visible numbers came from the previous scan because
-    /// their lane has not reported yet.
+    /// Showing the previous scan's numbers until their lane reports.
     carried: std::collections::HashSet<SourceId>,
-    /// When the running scan started — the clock the `count` placeholder
-    /// animates against.
     scan_started: Option<std::time::Instant>,
-    /// What each source still out is doing.
     phases: std::collections::HashMap<SourceId, (crate::scanner::Phase, std::time::Instant)>,
-    /// The plan one key press showed and a second runs (#35, #42, #48).
+    /// One key press showed it, a second runs it.
     pub armed: Option<ActionPlan>,
     pub review_key: &'static str,
-    /// How long each check took last time, in ms (#62).
+    /// In ms, from the last scan.
     usual: std::collections::BTreeMap<String, u64>,
-    /// Package list: which source's packages are shown.
     pkg_source: Option<SourceId>,
-    /// Package list: cursor over `visible_packages()`.
+    /// Index into `visible_packages()`, not the rows with headers.
     pkg_cursor: usize,
     pub(super) why_scroll: Option<u16>,
     pub(super) preview_scroll: Option<u16>,
     pub(super) migration_scroll: u16,
-    /// Package list: the fuzzy filter query.
     pkg_filter: String,
-    /// Package list: the filter input line has focus.
     filter_active: bool,
-    /// Columns added to (or taken from) the package screen's pane by `[`/`]`.
+    /// Columns given to the package pane by `[` and `]`.
     pane_bias: i16,
-    /// Package list: active sort mode (persists across list opens).
     pkg_sort: PkgSort,
-    /// Spinner animation frame, advanced by the loop's poll tick.
     spinner_frame: usize,
-    /// When this session started — the spinner's clock.
     started: std::time::Instant,
-    /// Inline log viewer overlay (any screen).
     log_view: Option<LogView>,
     pub(super) prompt: Option<PromptView>,
     pub(super) restart: Option<RestartView>,
     /// Kept when the screen is left, so `/` comes back to it.
     pub(super) search: Option<crate::tui::search::SearchView>,
-    /// The `?` key reference is open (any screen).
     help: bool,
-    /// Full auto (#27): routine prompts are answered. `auto_ask` is its
-    /// warning, open until the user takes or leaves it.
+    /// `auto_ask`: the full auto warning is open.
     auto: bool,
     auto_ask: bool,
-    /// The auto settings are open (`a`).
     auto_open: bool,
-    /// The console is running behind the dashboard (Esc).
     exec_hidden: bool,
-    /// The last update's outcome line, and whether it failed (#21).
+    /// The outcome, and whether it failed.
     last_run: Option<(String, bool)>,
-    /// The sources whose step failed (not ignored) in the last run; the run
-    /// left only them on (#22).
+    /// The sources the last run left on because they failed.
     retry: Vec<SourceId>,
-    /// Inline execution console overlay (any screen).
     exec: Option<ExecView>,
-    /// Dashboard: which pane has focus (←/→ or h/l switches).
     dash_focus: DashPane,
-    /// Dashboard: scroll offset of the pending-updates pane.
     updates_scroll: usize,
-    /// Dashboard: first visible row of the attention pane. The loop clamps
-    /// it, since only the layout knows how many rows fit.
+    /// Clamped by the loop: only the layout knows how many rows fit.
     pub(super) attention_scroll: usize,
-    /// Package list: first visible row (scrolloff keeps the cursor away from
-    /// the viewport edges).
     pkg_offset: usize,
-    /// Package list: table body rows currently on screen (set by the event
-    /// loop from the terminal size — the render side never mutates).
+    /// Set by the event loop: rendering never mutates.
     pkg_viewport: usize,
-    /// Orphan candidates in the current scan (dashboard count + cleanup
-    /// screen list). Names only; sizes come off the packages.
     orphans: Vec<String>,
-    /// The orphans that were only needed to build AUR packages, and which
-    /// (#34). They come last in `orphans`.
+    /// An orphan to the AUR packages it was needed to build. These come last in `orphans`.
     build_only: std::collections::BTreeMap<String, Vec<String>>,
-    /// Cleanup screen: cursor over `orphans`.
     cleanup_cursor: usize,
     pub(super) finding: usize,
     pub(super) review_later: bool,
@@ -365,43 +287,27 @@ pub struct App {
     pub(super) aur_notice: Option<String>,
     pub(super) aur_holds: std::collections::BTreeSet<String>,
     moved_on: bool,
-    /// History screen: cursor over the runs (see `analyzer::history::runs`).
     history_cursor: usize,
-    /// History screen: which pane j/k moves.
     history_focus: HistoryPane,
-    /// History screen: first visible row of the package pane. A single
-    /// upgrade can touch hundreds of packages, so the pane scrolls; the
-    /// transaction list is short enough not to need it yet.
     history_scroll: usize,
-    /// Cleanup screen: the why side pane is open for the selected orphan.
     cleanup_why: bool,
-    /// Detected overlaps, recomputed per scan (never cached — design §7).
     overlaps: Vec<OverlapCandidate>,
-    /// Overlap screen: cursor over `overlaps`.
     overlap_cursor: usize,
-    /// Overlap screen: Enter swaps the tradeoff pane for the migration
-    /// advisory report.
+    /// The migration report is open instead of the comparison.
     overlap_migrate: bool,
-    /// `d` direction override; `None` = the report's default (toward the
-    /// likely-primary side). Cleared when the cursor moves.
+    /// `None` is the report's default. Cleared when the cursor moves.
     migrate_direction: Option<Direction>,
-    /// What the running (or just-finished) console session is doing —
-    /// decides where dismissal lands.
+    /// Decides where dismissing the console lands.
     exec_kind: ExecKind,
-    /// Staged at migration start; armed (offered on `R`) only after the copy
-    /// run succeeds and the user has been told to verify.
+    /// Offered on `R` only after a clean copy the user was told to verify.
     staged_removal: Option<StagedRemoval>,
     removal_armed: bool,
 }
 
-/// The follow-up removal a successful migration stages.
-///
-/// Which app and which way, never a plan: that is made from the scan at hand
-/// when `R` is pressed.
+/// Holds no plan: that is made from the scan at hand when `R` is pressed.
 pub struct StagedRemoval {
     pub report: MigrationReport,
     pub candidate: OverlapCandidate,
-    /// Backup dir, for the "kept at" flash.
     pub backup: Option<String>,
 }
 
@@ -411,20 +317,16 @@ pub enum ExecKind {
     Update,
     Migrate,
     Removal,
-    /// One AUR package rebuilt from the package list (#35).
     Rebuild,
-    /// One package removed from its why report (#48).
+    /// One package, from its why report.
     Remove,
-    /// One cache cleaned from the cleanup screen (#42).
     Clean,
-    /// Services restarted from the dashboard.
     Restart,
-    /// Packages picked on the search screen.
     Install,
 }
 
 impl ExecKind {
-    /// What the console calls it, running and as a noun.
+    /// Running, and as a noun.
     pub fn words(self) -> (&'static str, &'static str) {
         match self {
             ExecKind::Rebuild => ("rebuilding", "rebuild"),
@@ -523,14 +425,12 @@ impl App {
         }
     }
 
-    // --- shared ---
     pub fn scan(&self) -> &ScanResult {
         &self.scan
     }
     pub fn screen(&self) -> Screen {
         self.screen
     }
-    /// The active key map: overlays first, then the screen.
     pub fn input_mode(&self) -> InputMode {
         if self.picker.is_some() {
             return InputMode::Themes;
@@ -539,8 +439,7 @@ impl App {
     }
 
     pub fn underlying_mode(&self) -> InputMode {
-        // Overlays outrank the screen: the console and the log viewer can
-        // cover any screen (the dashboard owns the update flow now).
+        // Overlays cover any screen, so they come first.
         if self.prompt.is_some() {
             return InputMode::Prompt;
         }
@@ -592,24 +491,17 @@ impl App {
         self.flash = None;
     }
 
-    /// Advance the spinner (called on every loop tick).
-    ///
-    /// The frame is a function of elapsed time rather than a count of ticks,
-    /// so the loop can redraw as fast as it likes — the climbing counts want
-    /// 30ms — without the spinner turning into a blur.
+    /// From elapsed time, not ticks: the redraw rate varies.
     pub fn tick(&mut self) {
         self.spinner_frame = self.started.elapsed().as_millis() as usize / 120;
     }
-    /// The current spinner glyph from the active theme's frame set.
     pub fn spinner(&self) -> &'static str {
         let frames = self.theme.glyphs.spinner;
         frames[self.spinner_frame % frames.len()]
     }
-
-    // --- screen navigation ---
 }
 
-/// The orphans, largest first but the build-only ones last, and what those were built for.
+/// Largest first but build-only ones last, and what those were built for.
 fn orphans_of(
     graph: &DepGraph,
     scan: &ScanResult,
@@ -631,7 +523,6 @@ fn orphans_of(
     (orphans, build_only)
 }
 
-/// Detected overlaps at or above the configured confidence floor.
 fn derive_overlaps(scan: &ScanResult, opts: &AppOptions) -> Vec<OverlapCandidate> {
     analyzer::detect_overlaps(scan, &opts.overlap_ignore, &opts.extra_mappings)
         .into_iter()

@@ -1,10 +1,6 @@
 use super::*;
 
-/// Commands installed by more than one source, and which copy `PATH` runs
-/// (#18). A copy counts only when its source vouches for it — the tool's
-/// own inventory, a brew link into its Cellar, a rustup proxy — never for
-/// sitting in a directory; one `pacman -Qo` says which `/usr/bin` namesakes
-/// pacman owns.
+/// A copy counts only when its source vouches for it, never for sitting in a directory.
 pub(super) fn find_shadows(
     runner: &dyn CommandRunner,
     home: Option<&Path>,
@@ -27,7 +23,7 @@ pub(super) fn find_shadows(
             })
             .unwrap_or_default()
     };
-    // What a source's inventory says it put on PATH: `(command, package)`.
+    // `(command, package)`
     let declared = |source: &str| -> Vec<(String, Option<String>)> {
         packages
             .iter()
@@ -36,13 +32,12 @@ pub(super) fn find_shadows(
             .collect()
     };
     let mut dirs: Vec<BinDir> = Vec::new();
-    // ponytail: env and default locations only, not `go env` / `brew
-    // --prefix`; a relocated install without its variable set is missed.
+    // Env and default locations only: a relocated install without its variable set is missed.
     if let Some(dir) = env("CARGO_HOME")
         .or_else(|| under(".cargo"))
         .map(|c| c.join("bin"))
     {
-        // rustup's proxies are links (or hard links) to rustup itself.
+        // rustup's proxies are links, or hard links, to rustup itself.
         let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
         let rustup = id(&dir.join("rustup"));
         let proxies = names(&dir)

@@ -1,7 +1,4 @@
-//! Play a `script` recording of a pacman run through the live view (#81):
-//!
-//! cargo run --example replay -- <typescript> --timing <file> [--log <file>]
-//!     [--speed F] [--exit N] [--width W]
+//! Play a `script` recording of a pacman run through the live view.
 
 use std::io::IsTerminal;
 
@@ -21,7 +18,7 @@ fn main() -> Result<()> {
             "--log" => log = Some(value()?),
             "--speed" => {
                 speed = value()?.parse()?;
-                // 0 = no sleeping; a tiny speed would overflow the sleep.
+                // 0 does not sleep; a tiny speed would overflow the sleep.
                 if !(speed == 0.0 || (0.01..=1000.0).contains(&speed)) {
                     bail!("--speed is 0 or between 0.01 and 1000");
                 }
@@ -46,7 +43,7 @@ fn main() -> Result<()> {
         }
         _ => Vec::new(),
     };
-    // Hook medians come from the system log, as in the live view.
+    // Hook medians come from the system log.
     let history = std::fs::read("/var/log/pacman.log")
         .map(|b| {
             let tail = &b[b.len().saturating_sub(4 << 20)..];

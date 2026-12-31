@@ -1,15 +1,8 @@
-//! Migration advisory types: where an overlapping app stores its data
-//! on each side, and what a migration would involve. Copying happens only in
-//! the planner's backed-up plan; nothing here touches a file.
-
 use crate::model::Confidence;
 
-/// Which side the user would consolidate into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
-    /// Copy native profile data into the Flatpak sandbox home.
     ToFlatpak,
-    /// Copy Flatpak sandbox data out to the native locations.
     ToNative,
 }
 
@@ -21,7 +14,6 @@ impl Direction {
         }
     }
 
-    /// The side being migrated *to*, for headers ("migrate firefox → flatpak").
     pub fn target(&self) -> &'static str {
         match self {
             Direction::ToFlatpak => "flatpak",
@@ -30,17 +22,12 @@ impl Direction {
     }
 }
 
-/// What a profile directory holds, by XDG convention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathKind {
-    /// `~/.config/…` ↔ `~/.var/app/<id>/config/…`
     Config,
-    /// `~/.local/share/…` ↔ `~/.var/app/<id>/data/…`
     Data,
-    /// `~/.cache/…` ↔ `~/.var/app/<id>/cache/…` — regenerates, skip copying.
     Cache,
-    /// A non-XDG home dir (e.g. `~/.mozilla`) ↔ the same name under
-    /// `~/.var/app/<id>/` (the Flatpak sandbox HOME).
+    /// A home dir outside XDG, e.g. `~/.mozilla`.
     Profile,
 }
 
@@ -55,9 +42,7 @@ impl std::fmt::Display for PathKind {
     }
 }
 
-/// One native-path ↔ flatpak-path pair. Byte counts come from the scanner's
-/// probe (`ScanResult.profile_dir_sizes`); `None` means the directory does
-/// not exist.
+/// `None` bytes means the directory does not exist.
 #[derive(Debug, Clone)]
 pub struct PathMapping {
     pub kind: PathKind,
@@ -65,13 +50,12 @@ pub struct PathMapping {
     pub flatpak: String,
     pub native_bytes: Option<u64>,
     pub flatpak_bytes: Option<u64>,
-    /// `Confirmed` when the pair comes from the curated map's
-    /// `profile_dirs`; `Inferred` for XDG-convention guesses.
+    /// `Confirmed` from the curated map, `Inferred` for guesses from the name.
     pub confidence: Confidence,
 }
 
 impl PathMapping {
-    /// (from, from_bytes, to, to_bytes) for the given direction.
+    /// (from, from_bytes, to, to_bytes)
     pub fn endpoints(&self, direction: Direction) -> (&str, Option<u64>, &str, Option<u64>) {
         match direction {
             Direction::ToFlatpak => (
@@ -90,16 +74,10 @@ impl PathMapping {
     }
 }
 
-/// The structured advisory report for one overlap candidate:
-/// data locations per side, and warnings covering everything the user must
-/// check before touching files. No file ops.
 pub struct MigrationReport {
     pub display_name: String,
     pub direction: Direction,
-    /// The overlap match confidence — an `Unknown` match caps how much any
-    /// of this should be trusted (P3).
     pub confidence: Confidence,
-    /// Pairs where at least one side exists on disk.
     pub mappings: Vec<PathMapping>,
     pub warnings: Vec<String>,
 }

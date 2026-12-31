@@ -1,12 +1,3 @@
-//! The in-memory dependency graph (design §8), built from one scan — never from
-//! pactree, never serialized (rebuilt on every load; design §13).
-//!
-//! Nodes are package names; edges are `package → dependency` weighted with
-//! `DependencyEdge`. pacman edges are `Real`/`Confirmed`; flatpak app →
-//! runtime grouping edges are `Inferred`/`Inferred` (design §8). Virtual
-//! names from `Provides` are resolved through an alias map so a dep on `sh`
-//! lands on `bash` (pacman only). All queries run in-memory.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use petgraph::Direction;
@@ -17,11 +8,6 @@ use crate::model::{
     Confidence, DependencyEdge, EdgeKind, InstallReason, Package, ScanResult, SourceId,
 };
 
-/// Does this source report real dependency edges between installed packages?
-///
-/// This used to be `is_alpm` — a name for two unrelated facts, which a source
-/// like cargo (real versions, no dependents) could only answer by lying. The
-/// scan's capability table answers it now (design §13, 2026-09-07).
 pub(crate) fn has_dep_graph(scan: &ScanResult, source_id: &SourceId) -> bool {
     scan.capabilities(source_id).dependency_graph
 }
@@ -32,13 +18,9 @@ pub struct DepGraph {
 }
 
 impl DepGraph {
-    /// Build from the scan's packages: pacman deps as `Real`/`Confirmed`
-    /// edges, flatpak app → runtime grouping as `Inferred`/`Inferred` edges
-    /// (design §8). Pure — no IO.
     pub fn build(scan: &ScanResult) -> Self {
-        // Provides alias map (pacman only — flatpaks have no provides):
-        // virtual name → real providers. With several, pacman's own Required
-        // By says which of them the dependency holds on to.
+        // Several packages can provide one virtual name; pacman's Required By
+        // says which of them the dependency holds on to.
         let mut alias: HashMap<&str, Vec<&Package>> = HashMap::new();
         for pkg in &scan.packages {
             if !has_dep_graph(scan, &pkg.source_id) {
@@ -48,8 +30,8 @@ impl DepGraph {
                 alias.entry(provided.as_str()).or_default().push(pkg);
             }
         }
-        // A name that is itself installed comes before an alias, unless pacman
-        // says the version there does not satisfy this package.
+        // An installed name beats an alias, unless pacman says that version
+        // does not satisfy the dependency.
         let installed: HashSet<&str> = scan.packages.iter().map(|p| p.name.as_str()).collect();
         let holds: HashSet<(&str, &str)> = scan
             .packages
@@ -70,7 +52,6 @@ impl DepGraph {
             let from = dep_graph.get_or_insert(&pkg.name);
             let alpm = has_dep_graph(scan, &pkg.source_id);
             for dep in &pkg.depends_on {
-                // Resolve a virtual dep to its real provider (libalpm only).
                 let mut targets = vec![dep.as_str()];
                 let mut confidence = Confidence::Confirmed;
                 if alpm
@@ -96,9 +77,7 @@ impl DepGraph {
                         confidence,
                     }
                 } else {
-                    // flatpak's runtime column is authoritative for "uses",
-                    // but the grouping relation is our derivation — labeled
-                    // Inferred, never promoted (P3).
+                    // The edge is our derivation from the runtime column, so never Confirmed.
                     DependencyEdge {
                         kind: EdgeKind::Inferred,
                         confidence: Confidence::Inferred,
@@ -123,24 +102,19 @@ impl DepGraph {
         }
     }
 
-    /// Only tests assert membership directly today; the TUI/CLI go through
-    /// `why()`. Kept because the overlap detector needs it.
     pub fn contains(&self, name: &str) -> bool {
         self.index.contains_key(name)
     }
 
-    /// What `name` requires (forward deps), sorted.
     pub fn requires(&self, name: &str) -> Vec<String> {
         self.neighbors(name, Direction::Outgoing)
     }
 
-    /// What requires `name` (reverse deps), sorted.
     pub fn required_by(&self, name: &str) -> Vec<String> {
         self.neighbors(name, Direction::Incoming)
     }
 
-    /// Reverse deps with their edge confidence, sorted by name. On duplicate
-    /// edges the worst label wins (never promote, P3). Feeds the why tree.
+    /// On duplicate edges the worst confidence wins.
     pub fn required_by_edges(&self, name: &str) -> Vec<(String, Confidence)> {
         let Some(&idx) = self.index.get(name) else {
             return Vec::new();
@@ -172,9 +146,7 @@ impl DepGraph {
         out
     }
 
-    /// Everything that transitively requires `name` (full removal-impact set),
-    /// nearest first over incoming edges, capped at `max_depth` hops, so no
-    /// longer way to a package can hide what lies behind it. Cycle-safe.
+    /// Breadth first, so a longer way to a package never hides what lies behind it.
     pub fn transitive_required_by(&self, name: &str, max_depth: u32) -> Vec<String> {
         let Some(&start) = self.index.get(name) else {
             return Vec::new();
@@ -196,9 +168,6 @@ impl DepGraph {
         out
     }
 
-    /// Shortest hop count from `name` up to the nearest explicitly installed
-    /// package (BFS over incoming edges). `Some(0)` when `name` itself is
-    /// explicit; `None` when no explicit package reaches it.
     pub fn depth_from_explicit(&self, scan: &ScanResult, name: &str) -> Option<u32> {
         let is_explicit = |n: &str| {
             scan.packages
@@ -231,10 +200,7 @@ impl DepGraph {
         None
     }
 
-    /// Unused Flatpak runtimes: runtime-flagged packages no
-    /// installed app depends on. Name-level — a runtime name any app uses
-    /// counts as used for every branch of it (conservative; a false
-    /// negative beats suggesting a removal that breaks an app).
+    /// Matched by name: a runtime name any app uses counts as used for every branch.
     pub fn unused_runtimes<'a>(&self, scan: &'a ScanResult) -> Vec<&'a Package> {
         scan.packages
             .iter()
@@ -242,8 +208,8 @@ impl DepGraph {
             .collect()
     }
 
-    /// In scan order. Inclusive is a per-root estimate, never additive.
-    /// The graph keys by name, so ambiguous names cannot support attribution.
+    /// `(own, inclusive)` in scan order. Inclusive is an estimate per root: never add them up.
+    /// The graph keys by name, so an ambiguous name gets no inclusive size.
     pub fn sizes(&self, scan: &ScanResult) -> Vec<(Option<u64>, Option<u64>)> {
         let mut unique = HashMap::new();
         for p in &scan.packages {
@@ -252,8 +218,7 @@ impl DepGraph {
                 .and_modify(|v| *v = None)
                 .or_insert(Some(p));
         }
-        // The graph picks one provider for traversal. That choice cannot
-        // establish which provider a virtual consumer can do without.
+        // With several providers of a virtual name, which one its users need is unknown.
         let mut providers = HashMap::<&str, HashSet<&str>>::new();
         for p in scan
             .packages
@@ -312,9 +277,6 @@ impl DepGraph {
             .collect()
     }
 
-    /// Orphan candidates (design §8): installed as a dependency, nothing
-    /// requires them. Replaces `pacman -Qtd`.
-    /// Feeds the dashboard's attention pane.
     pub fn orphans(&self, scan: &ScanResult) -> Vec<String> {
         let mut out: Vec<String> = scan
             .packages
@@ -330,10 +292,7 @@ impl DepGraph {
         out
     }
 
-    /// Which of `orphans` an installed AUR package needed only to be built,
-    /// and which packages those are (#34). An orphan has no live dependent, and
-    /// one that an installed package lists as optional is left out: that may be
-    /// what it is used for.
+    /// An orphan that an installed package lists as optional is left out: that may be its use.
     pub fn build_only(
         scan: &ScanResult,
         orphans: &[String],
@@ -369,7 +328,6 @@ impl DepGraph {
         out
     }
 
-    /// The orphan candidates this user has not chosen to ignore.
     pub fn orphans_ignoring(&self, scan: &ScanResult, ignore: &[String]) -> Vec<String> {
         self.orphans(scan)
             .into_iter()
@@ -407,9 +365,6 @@ mod tests {
         }
     }
 
-    /// firefox(E) → glibc(D); bash(E) → readline(D) → glibc; bash provides sh;
-    /// zsh-ish "scripter"(D) depends on virtual sh; leafdep(D) orphaned;
-    /// one flatpak app grouped onto its runtime.
     fn scan() -> ScanResult {
         let mut app = pkg(
             "org.x.App",
@@ -527,7 +482,7 @@ mod tests {
         assert_eq!(g.requires("firefox"), vec!["glibc"]);
         assert_eq!(g.requires("bash"), vec!["readline"]);
         let mut rdeps = g.required_by("glibc");
-        rdeps.retain(|n| n != "scripter"); // alias edge checked separately
+        rdeps.retain(|n| n != "scripter");
         assert_eq!(rdeps, vec!["firefox", "readline"]);
         assert_eq!(g.required_by("readline"), vec!["bash"]);
     }
@@ -535,7 +490,6 @@ mod tests {
     #[test]
     fn virtual_dep_resolves_to_the_real_provider() {
         let (_, g) = graph();
-        // scripter depends on virtual "sh" → edge lands on bash.
         assert_eq!(g.requires("scripter"), vec!["bash"]);
         assert!(g.required_by("bash").contains(&"scripter".to_string()));
         assert!(!g.contains("sh"), "no node for the resolved virtual name");
@@ -558,8 +512,6 @@ mod tests {
 
     #[test]
     fn installed_name_is_never_shadowed_by_an_alias() {
-        // A package that both exists and is provided by another must resolve
-        // to itself.
         let mut s = scan();
         s.packages
             .push(pkg("sh", InstallReason::Dependency, &[], &[]));
@@ -575,8 +527,7 @@ mod tests {
         let full = g.transitive_required_by("glibc", 20);
         assert!(full.contains(&"firefox".to_string()));
         assert!(full.contains(&"readline".to_string()));
-        assert!(full.contains(&"bash".to_string())); // via readline
-        // Depth 1: only direct requirers.
+        assert!(full.contains(&"bash".to_string()));
         let shallow = g.transitive_required_by("glibc", 1);
         assert!(shallow.contains(&"firefox".to_string()));
         assert!(!shallow.contains(&"bash".to_string()));
@@ -586,7 +537,6 @@ mod tests {
     fn a_longer_way_never_hides_what_a_shorter_one_reaches() {
         let mut s = scan();
         let dep = |name, deps: &[&str]| pkg(name, InstallReason::Dependency, deps, &[]);
-        // base ← mid ← top ← far, and base ← top directly; in both orders.
         for order in [["base", "mid"], ["mid", "base"]] {
             s.packages = vec![
                 dep("base", &[]),
@@ -608,24 +558,21 @@ mod tests {
             .push(pkg("b", InstallReason::Dependency, &["a"], &[]));
         let g = DepGraph::build(&s);
         let up = g.transitive_required_by("a", 20);
-        assert_eq!(up, vec!["b"]); // terminates, excludes self
+        assert_eq!(up, vec!["b"]);
     }
 
     #[test]
     fn depth_from_explicit_counts_hops() {
         let (s, g) = graph();
-        assert_eq!(g.depth_from_explicit(&s, "firefox"), Some(0)); // explicit itself
-        assert_eq!(g.depth_from_explicit(&s, "readline"), Some(1)); // bash → readline
-        assert_eq!(g.depth_from_explicit(&s, "glibc"), Some(1)); // firefox → glibc
-        assert_eq!(g.depth_from_explicit(&s, "leafdep"), None); // nothing reaches it
+        assert_eq!(g.depth_from_explicit(&s, "firefox"), Some(0));
+        assert_eq!(g.depth_from_explicit(&s, "readline"), Some(1));
+        assert_eq!(g.depth_from_explicit(&s, "glibc"), Some(1));
+        assert_eq!(g.depth_from_explicit(&s, "leafdep"), None);
     }
 
     #[test]
     fn orphans_are_dependency_installed_with_no_requirers() {
         let (s, g) = graph();
-        // leafdep: dependency, nothing requires it. scripter: dependency but
-        // nothing requires it either → also an orphan candidate. Flatpak
-        // packages never appear (pacman-only concept).
         assert_eq!(g.orphans(&s), vec!["leafdep", "scripter"]);
         assert_eq!(
             g.orphans_ignoring(&s, &["leafdep".to_string()]),
@@ -636,7 +583,7 @@ mod tests {
     #[test]
     fn build_only_names_the_aur_packages_and_skips_live_dependencies() {
         let mut s = scan();
-        // `readline` is a build dependency too, but bash runs on it.
+        // `readline` is a build dependency too, but bash needs it.
         s.build_deps.insert(
             "some-git".into(),
             vec!["leafdep".into(), "readline".into(), "absent".into()],
@@ -647,7 +594,6 @@ mod tests {
         let built = DepGraph::build_only(&s, &orphans);
         assert_eq!(built.len(), 1, "{built:?}");
         assert_eq!(built["leafdep"], ["other", "some-git"]);
-        // Optional for something installed: it may be there for that.
         let mut wanted = s.clone();
         for p in &mut wanted.packages {
             if p.name == "bash" {
@@ -655,7 +601,6 @@ mod tests {
             }
         }
         assert!(DepGraph::build_only(&wanted, &orphans).is_empty());
-        // Matched by what it provides as well as by name.
         for p in &mut s.packages {
             if p.name == "leafdep" {
                 p.provides = vec!["virtual-tool=2".into()];
@@ -678,7 +623,6 @@ mod tests {
             .iter()
             .map(|p| p.name.as_str())
             .collect();
-        // org.gnome.Platform is used by org.x.App; org.kde.Platform is not.
         assert_eq!(unused, vec!["org.kde.Platform"]);
     }
 

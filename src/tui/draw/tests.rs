@@ -64,7 +64,7 @@ fn scan_with(updates: Vec<PendingUpdate>) -> ScanResult {
                 accurate_updates: true,
                 scan_error: None,
             },
-            // A configured source that cannot run: no helper on PATH.
+            // No helper on PATH.
             Source {
                 id: SourceId::aur(),
                 kind: SourceKind::Aur,
@@ -159,7 +159,6 @@ fn the_selected_source_runs_into_its_updates_with_their_sizes() {
     assert!(line("] pacman").contains("━▶"), "{screen}");
     assert_eq!(screen.matches("━▶").count(), 1);
 
-    // No reported sizes, no size columns.
     app.on_next();
     let next = render(&app, 140, 40);
     assert!(!next.contains("Download") && !next.contains("Net change"));
@@ -297,9 +296,6 @@ fn dashboard_renders_with_an_update_hint() {
     assert!(text.contains("enter open"), "footer hint missing:\n{text}");
 }
 
-// --- key-hint wrapping ---
-
-/// Columns a wrapped row actually occupies once `keys_line` draws it.
 fn row_width(row: &[KeyHint<'_>]) -> usize {
     row.iter().map(|&h| hint_width(h)).sum::<usize>() + HINT_SEP * row.len().saturating_sub(1)
 }
@@ -357,7 +353,6 @@ fn the_update_key_survives_every_width_that_can_show_anything() {
 #[test]
 fn the_theme_hint_drops_before_quit_and_update() {
     let r = ranked();
-    // One narrow row: only the highest-priority hints can survive.
     let rows = fit_hints(&r, 26, 1);
     let shown: Vec<&str> = rows.iter().flatten().map(|&(k, _)| k).collect();
     assert!(
@@ -390,8 +385,6 @@ fn hints_keep_their_display_order_as_they_drop() {
 
 #[test]
 fn dashboard_key_rows_fit_the_width_they_are_given() {
-    // Both glyph sets: the unicode arrows and their ASCII fallbacks are
-    // the same column count, so neither may overflow where the other fits.
     for theme in [Theme::none(), Theme::dark()] {
         for width in 8..=140 {
             for max_rows in 1..=3 {
@@ -409,7 +402,6 @@ fn dashboard_key_rows_fit_the_width_they_are_given() {
     }
 }
 
-// --- dashboard ---
 #[test]
 fn dashboard_shows_scope_changes_findings_and_keys() {
     let app = App::new(
@@ -424,10 +416,8 @@ fn dashboard_shows_scope_changes_findings_and_keys() {
     for pane in ["Sources", "1-2 of 2", "Attention", "? keys"] {
         assert!(text.contains(pane), "pane {pane} missing:\n{text}");
     }
-    // A healthy machine: no column of zeros, one line saying so.
     assert!(text.contains("| nothing "), "{text}");
     assert!(!text.contains("orphans"), "{text}");
-    // Grouped preview with version transitions.
     assert!(text.contains("6.9.1 -> 6.9.2"), "preview missing:\n{text}");
     assert!(text.contains("q quit"), "keys missing:\n{text}");
 }
@@ -513,7 +503,6 @@ fn updates_pane_scrolls_the_full_list() {
     assert!(!text.contains("pkg29"), "everything fit?!\n{text}");
     assert!(text.contains("1-19 of 30"), "range missing:\n{text}");
 
-    // Focus the pane and scroll: later rows come into view.
     app.focus_updates();
     for _ in 0..30 {
         app.on_next();
@@ -538,20 +527,17 @@ fn updates_pane_follows_the_selected_source() {
         Theme::none(),
         AppOptions::test(),
     );
-    // Row 0 = pacman: only its update shows.
     let screen = render(&app, 96, 24);
     let text = &screen[screen.find(" Updates ").unwrap()..];
     assert!(text.contains("linux"), "{text}");
     assert!(!text.contains("org.x.App"), "other source leaked:\n{text}");
 
-    // Row 1 = flatpak: swaps over.
     app.on_next();
     let screen = render(&app, 96, 24);
     let text = &screen[screen.find(" Updates ").unwrap()..];
     assert!(text.contains("org.x.App"), "{text}");
     assert!(!text.contains("linux"), "{text}");
 
-    // Row 2 = aur: unavailable, nothing pending for it.
     app.on_next();
     let screen = render(&app, 96, 24);
     let text = &screen[screen.find(" Updates ").unwrap()..];
@@ -615,13 +601,10 @@ fn package_list_scrolls_with_a_margin_not_pinned_to_the_bottom() {
     app.set_pkg_viewport(pkg_body_rows(&app, Rect::new(0, 0, 96, 21))); // 14 body rows
     app.pkg_move(30);
     let text = render(&app, 96, 21);
-    // Cursor row 30 sits 4 rows above the bottom: 31..=34 still visible.
     assert!(text.contains("pkg30"), "{text}");
     assert!(text.contains("pkg34"), "margin rows missing:\n{text}");
     assert!(!text.contains("pkg35"), "{text}");
 
-    // Reverse: the cursor walks up through the view before it scrolls,
-    // so the same window still shows (top row unchanged).
     app.pkg_move(-5);
     let text = render(&app, 96, 21);
     assert!(text.contains("pkg21"), "window moved too early:\n{text}");
@@ -636,13 +619,11 @@ fn dashboard_arrows_follow_the_focused_pane() {
     let mut scan = scan_with(ups);
     scan.packages.push(pkg("org.app", SourceId::flatpak()));
     let mut app = App::new(scan, Theme::none(), AppOptions::test());
-    // Sources focus: ↓ moves the cursor, scroll stays.
     app.on_next();
     assert_eq!(app.selected(), Some(1));
     assert_eq!(app.updates_scroll(), 0);
-    app.on_prev(); // back to pacman — the pane shows its 5 updates
+    app.on_prev(); // back to pacman: the pane shows its 5 updates
     assert_eq!(app.selected(), Some(0));
-    // Updates focus: ↓ scrolls, cursor stays.
     app.focus_updates();
     app.on_next();
     assert_eq!(app.selected(), Some(0));
@@ -650,7 +631,6 @@ fn dashboard_arrows_follow_the_focused_pane() {
     app.on_prev();
     app.on_prev(); // clamped at 0
     assert_eq!(app.updates_scroll(), 0);
-    // Back to sources.
     app.focus_sources();
     app.on_next();
     assert_eq!(app.selected(), Some(1));
@@ -670,8 +650,6 @@ fn cached_brew_scan(ups: Vec<PendingUpdate>) -> ScanResult {
     s
 }
 
-/// A cached brew index is a floor on the dashboard too (#17): never
-/// "up to date", and the pacman-contrib hint stays pacman's.
 #[test]
 fn a_cached_brew_index_reads_as_a_floor() {
     let app = App::new(
@@ -691,7 +669,6 @@ fn a_cached_brew_index_reads_as_a_floor() {
     assert!(brew.floor);
 }
 
-/// The `+` is part of the cell's width: `100+` must not clip to `00+`.
 #[test]
 fn a_floor_count_is_never_clipped() {
     let ups: Vec<_> = (0..100)
@@ -700,7 +677,7 @@ fn a_floor_count_is_never_clipped() {
     let app = App::new(cached_brew_scan(ups), Theme::none(), AppOptions::test());
     for (w, h) in [(80, 24), (120, 30)] {
         let text = render(&app, w, h);
-        // The table row, not the summary line, which says `100+` too.
+        // Not the summary line, which says `100+` too.
         let row = text
             .lines()
             .find(|l| l.contains("brew") && !l.contains("cached index"))
@@ -709,8 +686,6 @@ fn a_floor_count_is_never_clipped() {
     }
 }
 
-/// The selected source's note sits above the findings, so the short
-/// 80x24 pane still says what the `+` means (#17).
 #[test]
 fn the_brew_note_survives_a_short_pane() {
     let ups = vec![upd("linux", "1", "2", SourceId::pacman())];
@@ -727,7 +702,7 @@ fn the_brew_note_survives_a_short_pane() {
 
 #[test]
 fn a_cached_brew_with_nothing_pending_does_not_say_up_to_date() {
-    // pacman has one, so the pane shows brew's own line, not the total.
+    // pacman has one, so the pane shows brew's own line.
     let ups = vec![upd("linux", "1", "2", SourceId::pacman())];
     let mut app = App::new(cached_brew_scan(ups), Theme::none(), AppOptions::test());
     for _ in 0..app.rows().len() {
@@ -804,7 +779,6 @@ fn dashboard_sources_table_carries_the_toggles() {
         AppOptions::test(),
     );
     let text = render(&app, 96, 24);
-    // Every source with an update path toggles, clean or not.
     assert!(text.contains("[x] pacman"), "toggle missing:\n{text}");
     assert!(text.contains("[x] flatpak"), "toggle missing:\n{text}");
     assert!(text.contains("space toggle"), "footer missing:\n{text}");
@@ -911,8 +885,7 @@ fn dashboard_previews_every_flatpak_installation_before_update() {
     let plan = shown.expect("all commands fit");
     assert_eq!(plan, app.update_plan());
     assert_eq!(plan.steps.len(), 12);
-    // The ASCII panel leaves 76 columns between its padded borders.
-    // Compare every row, including continuations, in execution order.
+    // 76 columns: 80 less the ASCII panel's padded borders.
     let mut rows = text
         .lines()
         .rev()
@@ -1120,7 +1093,6 @@ fn auto_settings_show_every_value_even_on_the_smallest_screen() {
     assert!(render(&app, 80, 24).contains("saved"));
 }
 
-/// The warning fits the smallest supported screen, and the marker stays.
 #[test]
 fn full_auto_warns_first_and_stays_visible() {
     let mut app = App::new(scan_with(vec![]), Theme::none(), AppOptions::test());
@@ -1313,8 +1285,6 @@ fn system_pane_shows_what_u_will_run() {
         "all of them is the normal case:\n{text}"
     );
 
-    // A clean machine still runs its tools; only toggling every source
-    // off empties the plan.
     let mut off = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
     assert!(!off.update_plan().is_empty(), "clean sources still run");
     off.toggle_selected();
@@ -1335,8 +1305,6 @@ fn unknown_new_version_renders_as_a_question_mark() {
         Theme::none(),
         AppOptions::test(),
     );
-    // The updates pane renders the transition with a dim ? for the
-    // unknown target version.
     let text = render(&app, 96, 24);
     assert!(text.contains("49.2 -> ?"), "dangling arrow:\n{text}");
 }
@@ -1372,7 +1340,6 @@ fn finished_update_shows_its_outcome_on_the_dashboard() {
     );
 }
 
-// --- package list ---
 fn rich_pkg(name: &str, reason: InstallReason, size: Option<u64>, depends: &[&str]) -> Package {
     Package {
         install_reason: reason,
@@ -1411,15 +1378,12 @@ fn package_list_renders_columns_rows_and_footer() {
     for col in ["Name", "Version", "Type", "Size"] {
         assert!(text.contains(col), "column {col} missing:\n{text}");
     }
-    // KIND is Flatpak-only (#55) — on pacman it was a column of em dashes.
     assert!(!text.contains("Kind"), "KIND on a pacman list:\n{text}");
-    // The description lives in the pane, never in a column (#56).
     assert!(!text.contains("DESCRIPTION"), "description column:\n{text}");
     assert!(text.contains("firefox"), "{text}");
     assert!(text.contains("explicit"), "{text}");
     assert!(text.contains("dependency"), "{text}");
     assert!(text.contains("228.88 MiB"), "size missing:\n{text}");
-    // Header summary line.
     assert!(text.contains("2 explicit"), "summary missing:\n{text}");
     assert!(text.contains("276.57 MiB"), "summary missing:\n{text}");
     assert!(text.contains("/ filter"), "footer missing:\n{text}");
@@ -1428,8 +1392,7 @@ fn package_list_renders_columns_rows_and_footer() {
 
 #[test]
 fn the_table_ends_where_its_columns_do_so_the_pane_gets_the_rest() {
-    // Wide: the pane stops at its cap and the table keeps the rest, which
-    // goes to NAME rather than sitting dead against the divider.
+    // The pane stops at its cap and NAME takes the rest.
     let text = render(&pkg_app(), 200, 18);
     let header = text
         .lines()
@@ -1440,8 +1403,7 @@ fn the_table_ends_where_its_columns_do_so_the_pane_gets_the_rest() {
         divider >= 200 - PANE_MAX_WIDTH as usize - 6,
         "pane grew past its cap:\n{text}"
     );
-    // Modest width: no room for the column, so no dead strip either — the
-    // divider follows SIZE.
+    // Nothing to spare, so the divider follows SIZE.
     let text = render(&pkg_app(), 110, 18);
     let header = text
         .lines()
@@ -1459,11 +1421,8 @@ fn name_column_takes_what_it_needs_within_its_cap() {
     use PkgRow;
     let scan = pkg_scan();
     let rows: Vec<PkgRow<'_>> = scan.packages.iter().map(PkgRow::Pkg).collect();
-    // Short names sit on the floor; the cap never pushes below it.
     assert_eq!(name_column_width(&rows, 40), 12);
     assert_eq!(name_column_width(&rows, 5), 12, "never below the floor");
-    // A header sets the floor: "• pending updates (9)" is wider than any
-    // of these names.
     let mut with_header = vec![PkgRow::Header("pending updates", 9)];
     with_header.extend(scan.packages.iter().map(PkgRow::Pkg));
     assert_eq!(name_column_width(&with_header, 40), 21);
@@ -1471,14 +1430,10 @@ fn name_column_takes_what_it_needs_within_its_cap() {
 
 #[test]
 fn no_dead_strip_between_table_and_pane_at_any_width() {
-    // A long name is what pushes the columns past the point where a
-    // DESCRIPTION column still fits — the width in between used to fall
-    // between the table and the pane and be drawn by neither.
     let mut s = pkg_scan();
     s.packages[0].name = "heroic-games-launcher-bin-extra".to_string();
     for p in &mut s.packages {
-        // Real descriptions, so trailing blanks cannot be mistaken for
-        // layout: what is measured is where the columns end.
+        // Filled, so trailing blanks cannot be mistaken for layout.
         p.description =
             Some("a description long enough to fill whatever column it is given here".to_string());
     }
@@ -1515,8 +1470,6 @@ fn a_pending_update_reads_accented_under_the_size_sort() {
         Some("glibc")
     );
 
-    // Read the styles back: the pending row's name carries the accent,
-    // an up-to-date one does not.
     let backend = TestBackend::new(120, 16);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
@@ -1533,8 +1486,7 @@ fn a_pending_update_reads_accented_under_the_size_sort() {
                 .collect()
         })
         .collect();
-    // The pane titles its report with the same name in the same accent,
-    // so only look left of the divider.
+    // The pane repeats the name in the same accent: look left of the divider.
     let divider = rows
         .iter()
         .find(|l| l.contains("Name"))
@@ -1615,9 +1567,6 @@ fn group_headers_are_set_like_headers_not_like_rows() {
 
 #[test]
 fn the_columns_move_by_one_for_every_column_of_width() {
-    // #57: NAME used to follow one rule in a narrow table and another in a
-    // full one, so the surviving column landed somewhere else entirely.
-    // Inside either mode the layout must now walk, not jump.
     let app = pkg_app();
     let version_at = |w: u16| -> Option<usize> {
         let text = render(&app, w, 10);
@@ -1800,7 +1749,6 @@ fn the_system_pane_reports_a_kernel_that_needs_a_reboot() {
         "the stronger case must reach the pane:\n{text}"
     );
 
-    // Running what is installed: the row is not furniture.
     s.packages[0].version = "7.2.2-1".to_string();
     let app = App::new(s, Theme::none(), AppOptions::test());
     let text = render(&app, 100, 24);
@@ -1846,7 +1794,6 @@ fn the_system_pane_reports_a_core_mirror_behind_arch_and_nothing_else() {
         "{wide}"
     );
 
-    // Unknown stays in `status`; current is not furniture.
     for m in [None, Some(1_793_902_445 - 60)] {
         s.mirror = Some(check(m));
         let app = App::new(s.clone(), Theme::none(), AppOptions::test());
@@ -1942,7 +1889,6 @@ fn the_dashboard_counts_services_wanting_a_restart() {
     let text = render(&app, 100, 24);
     assert!(text.contains("1 stale"), "attention row:\n{text}");
 
-    // Nothing stale: no row, the way the reboot row behaves.
     let app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
     let text = render(&app, 100, 24);
     assert!(!text.contains(" stale"), "furniture:\n{text}");
@@ -1964,7 +1910,6 @@ fn the_cleanup_screen_lists_config_leftovers_as_copiable_text() {
     let text = render(&app, 110, 26);
     assert!(text.contains("config leftovers"), "row missing:\n{text}");
     assert!(text.contains("pacdiff"), "suggestion missing:\n{text}");
-    // Named, not just counted — but capped, with the rest behind pacdiff.
     assert!(text.contains("/etc/conf0.conf"), "{text}");
     assert!(
         text.contains("2 more"),
@@ -1989,7 +1934,7 @@ fn a_clean_system_still_gets_a_config_leftovers_row() {
 fn brackets_move_the_split() {
     fn divider(app: &App) -> usize {
         let text = render(app, 140, 18);
-        // The outer panel border is a '|' too — look inside it.
+        // The outer panel border is a '|' too: look inside it.
         text.lines()
             .find(|l| l.contains("Name"))
             .and_then(|l| l.get(1..l.len() - 1))
@@ -1998,20 +1943,19 @@ fn brackets_move_the_split() {
     }
     let mut app = pkg_app();
     let start = divider(&app);
-    app.resize_pane(6); // ] — a wider pane starts further left
+    app.resize_pane(6); // ]: a wider pane starts further left
     let wider = divider(&app);
     assert!(
         wider < start,
         "] did not widen the pane: {wider} vs {start}"
     );
-    app.resize_pane(-12); // [ — past the start, the other way
+    app.resize_pane(-12); // [: past the start, the other way
     assert!(divider(&app) > wider, "[ did not narrow the pane");
 }
 
 #[test]
 fn pane_sits_beside_the_table_when_wide_and_under_it_when_narrow() {
     let app = pkg_app();
-    // Wide: the pane shares rows with the table, so one line carries both.
     let wide = render(&app, 120, 18);
     assert!(
         wide.lines().any(|l| l.contains("firefox")
@@ -2019,7 +1963,6 @@ fn pane_sits_beside_the_table_when_wide_and_under_it_when_narrow() {
             && l.contains("no description")),
         "pane is not beside the table:\n{wide}"
     );
-    // Narrow: it stacks, so no line carries both.
     let narrow = render(&app, 70, 22);
     assert!(
         !narrow
@@ -2032,9 +1975,6 @@ fn pane_sits_beside_the_table_when_wide_and_under_it_when_narrow() {
 
 #[test]
 fn a_flatpak_list_names_the_installation_each_app_is_in() {
-    // One flatpak source, two installations (design §13). The list is
-    // where they separate: TYPE would be a column of em dashes, since
-    // flatpak records no install reason.
     let mut s = scan_with(Vec::new());
     let mut user = pkg("org.gnome.Calculator", SourceId::flatpak());
     user.scope = Some(crate::model::FlatpakScope::User);
@@ -2050,7 +1990,6 @@ fn a_flatpak_list_names_the_installation_each_app_is_in() {
     assert!(text.contains("Where"), "column header missing:\n{text}");
     assert!(text.contains("user"), "{text}");
     assert!(text.contains("system"), "{text}");
-    // And the pane names it for the row under the cursor.
     assert!(text.contains("installation"), "pane line missing:\n{text}");
 }
 
@@ -2086,12 +2025,11 @@ fn package_list_marks_runtimes_in_the_kind_column() {
     let mut app = App::new(s, Theme::none(), AppOptions::test());
     app.on_next(); // select flatpak on the dashboard
     app.open_packages();
-    // Flatpak IDs are long: below this the table drops to name + reason.
+    // Flatpak IDs are long: below this the table drops columns.
     let text = render(&app, 130, 18);
     assert!(text.contains("Kind"), "kind column missing:\n{text}");
     assert!(text.contains("runtime"), "kind missing:\n{text}");
     assert!(text.contains("app"), "kind missing:\n{text}");
-    // The pane carries the selected row's description (#56).
     assert!(text.contains("Calculator"), "description missing:\n{text}");
     assert!(text.contains("1 runtime "), "summary missing:\n{text}");
 }
@@ -2338,13 +2276,13 @@ fn the_expanded_why_shows_the_armed_command() {
 #[test]
 fn why_pane_shows_live_verdict_for_the_cursor_row() {
     let mut app = pkg_app();
-    // cursor row 0 = firefox (size-sorted) → explicit, nothing requires it.
+    // Row 0 is firefox: sorted by size.
     let text = render(&app, 110, 20);
     assert!(text.contains("firefox  1"), "pane header missing:\n{text}");
     assert!(text.contains("likely safe"), "{text}");
     assert!(text.contains("[confirmed]"), "{text}");
 
-    app.on_next(); // glibc — needed by bash + firefox
+    app.on_next(); // glibc: needed by bash + firefox
     let text = render(&app, 110, 20);
     assert!(text.contains("glibc  1"), "pane must follow:\n{text}");
     assert!(text.contains("is a dependency"), "{text}");
@@ -2368,7 +2306,6 @@ fn why_pane_shows_when_the_package_arrived() {
 
 #[test]
 fn why_pane_omits_history_the_log_does_not_have() {
-    // Nothing seeded — the pane says nothing rather than guessing.
     let app = pkg_app();
     let text = render(&app, 110, 20);
     assert!(!text.contains("history"), "history claimed:\n{text}");
@@ -2388,7 +2325,7 @@ fn why_pane_draws_the_dependency_chain_with_labels() {
     let text = render(&app, 100, 22);
     assert!(text.contains("glibc  1"), "pane header missing:\n{text}");
     assert!(text.contains("chain"), "chain section missing:\n{text}");
-    // Confirmed links go unmarked; the verdict carries the label.
+    // Confirmed links go unmarked.
     assert!(text.contains("`- readline"), "edge missing:\n{text}");
     assert!(text.contains("`- bash"), "nested edge missing:\n{text}");
     assert!(!text.contains("readline [confirmed]"), "{text}");
@@ -2405,8 +2342,7 @@ fn why_pane_labels_flatpak_runtime_edges_inferred() {
     let mut app = App::new(s, Theme::none(), AppOptions::test());
     app.on_next(); // select the flatpak-user source
     app.open_packages();
-    // name-sorted: org.gnome.Platform is row 0. Wide enough that the
-    // pane does not wrap the label being asserted.
+    // Wide enough that the label does not wrap.
     let text = render(&app, 130, 22);
     assert!(
         text.contains("org.gnome.Platform  1"),
@@ -2455,7 +2391,6 @@ fn empty_filter_result_says_how_to_recover() {
     assert!(text.contains("0 of 3"), "{text}");
 }
 
-// --- overlap screen ---
 fn overlap_scan() -> crate::model::ScanResult {
     let mut s = scan_with(Vec::new());
     let mut native = rich_pkg("firefox", InstallReason::Explicit, None, &[]);
@@ -2504,7 +2439,7 @@ fn migrate_pane_replaces_the_tradeoff_on_enter() {
     app.open_overlaps();
     app.toggle_why();
     let text = render(&app, 110, 26);
-    // Explicit native + unknown flatpak → primary native → to-native.
+    // Explicit native beats an unknown flatpak.
     assert!(
         text.contains("Migrate Firefox -> native [confirmed]"),
         "pane title missing:\n{text}"
@@ -2561,7 +2496,6 @@ fn migrate_footer_offers_run_then_remove() {
     assert!(text.contains("nothing deleted"), "{text}");
     assert!(!text.contains("R remove source"), "{text}");
 
-    // A successful copy run arms R.
     app.stage_removal(Some(crate::tui::app::StagedRemoval {
         report: app.migration_report().unwrap(),
         candidate: app.selected_overlap().unwrap().clone(),
@@ -2612,8 +2546,6 @@ fn the_key_list_names_the_overlap_screen() {
     assert!(words.windows(2).any(|w| w == ["o", "overlaps"]), "{text}");
 }
 
-/// The dashboard says the same thing `paclens status` does (P5): which
-/// capability the missing helper costs, and what restores it.
 #[test]
 fn dashboard_shows_a_helperless_aur_as_inactive() {
     use crate::providers::aur::HelperChoice;
@@ -2621,15 +2553,11 @@ fn dashboard_shows_a_helperless_aur_as_inactive() {
     s.packages.push(pkg("tool", SourceId::aur()));
     s.packages.push(pkg("org.app", SourceId::flatpak()));
     s.aur_helper = HelperChoice::None;
-    // The fixture already carries the aur row; this test only decides
-    // whether it can run.
     for source in s.sources.iter_mut().filter(|s| s.id == SourceId::aur()) {
         source.available = false;
     }
     let mut app = App::new(s, Theme::none(), AppOptions::test());
-    // The row reads as inactive rather than broken: it lists AUR packages
-    // perfectly well, it just cannot check them (2026-09-12). What is
-    // missing, and the fix, is the note — which waits for the cursor.
+    // The row says it is inactive; the fix waits for the cursor.
     let text = render(&app, 110, 30);
     let row = source_row(&text, "aur");
     assert!(row.contains("no helper"), "row: {row:?}");
@@ -2650,7 +2578,6 @@ fn dashboard_shows_a_helperless_aur_as_inactive() {
     );
 }
 
-/// Walk the sources cursor to the aur row.
 fn select_aur(app: &mut App) {
     for _ in 0..app.rows().len() {
         if app.dash_source().map(|s| s.id.clone()) == Some(SourceId::aur()) {
@@ -2661,9 +2588,6 @@ fn select_aur(app: &mut App) {
     panic!("no aur row to select");
 }
 
-/// A stale pin is surfaced on the dashboard too, even though the source is
-/// working — silently using a helper other than the configured one is the
-/// unexplained behaviour design §2 rules out.
 #[test]
 fn dashboard_reports_a_stale_pin() {
     use crate::providers::aur::{AurHelper, HelperChoice};
@@ -2674,8 +2598,7 @@ fn dashboard_reports_a_stale_pin() {
         configured: "yay".to_string(),
         to: AurHelper::Paru,
     };
-    // The fixture already carries an aur row; a helper was found, so it
-    // is available — degraded, not missing.
+    // A helper was found: degraded, not missing.
     for source in s.sources.iter_mut().filter(|s| s.id == SourceId::aur()) {
         source.available = true;
         source.last_scanned = Some(Utc::now());
@@ -2691,14 +2614,8 @@ fn dashboard_reports_a_stale_pin() {
     assert!(text.contains("no yay, using paru"), "{text}");
 }
 
-/// The row is marked whatever the cursor is doing. The note is the
-/// explanation and stays behind the cursor; the marker is the reason you
-/// would move the cursor there at all.
 #[test]
 fn an_inactive_row_reads_as_present_not_missing() {
-    // STATUS is twelve columns wide. "no cargo-update" needed seventeen
-    // and came out clipped mid-word, so the row says what it can in the
-    // width it has and the system pane carries the tool's name.
     let mut s = scan_with(Vec::new());
     s.packages.push(pkg("tool", SourceId::cargo()));
     s.packages.push(pkg("org.app", SourceId::flatpak()));
@@ -2713,10 +2630,8 @@ fn an_inactive_row_reads_as_present_not_missing() {
     let app = App::new(s, Theme::none(), AppOptions::test());
     let text = render(&app, 110, 30);
     let row = source_row(&text, "cargo");
-    // Inactive, not broken: it lists crates, it just cannot check them.
     assert!(!row.contains(" ok"), "row: {row:?}");
-    // The hollow glyph, not the filled one — the state has to read in a
-    // terminal where grey and green look alike.
+    // The hollow glyph: grey and green can look alike.
     let theme = Theme::none();
     assert!(
         row.contains(&format!("{} inventory", theme.glyphs.unavailable)),
@@ -2731,7 +2646,6 @@ fn an_inactive_row_reads_as_present_not_missing() {
         !row.contains("not found"),
         "the source is not missing: {row:?}"
     );
-    // Nothing in the cell may run off the end of it.
     for word in ["not found", "ok"] {
         if let Some(at) = row.find(word) {
             assert!(row[at..].contains(word), "the reason is cut off: {row:?}");
@@ -2741,8 +2655,6 @@ fn an_inactive_row_reads_as_present_not_missing() {
 
 #[test]
 fn the_pane_note_follows_whichever_source_is_selected() {
-    // The note used to be the aur helper's alone; any degraded source
-    // gets one now (#11).
     let mut s = scan_with(Vec::new());
     s.packages.push(pkg("tool", SourceId::cargo()));
     s.packages.push(pkg("org.app", SourceId::flatpak()));
@@ -2755,7 +2667,6 @@ fn the_pane_note_follows_whichever_source_is_selected() {
         scan_error: None,
     });
     let mut app = App::new(s, Theme::none(), AppOptions::test());
-    // Move the cursor onto the cargo row.
     for _ in 0..app.rows().len() {
         if app.dash_source().is_some_and(|s| s.id == SourceId::cargo()) {
             break;
@@ -2779,8 +2690,6 @@ fn a_degraded_aur_row_is_marked_without_selecting_it() {
         configured: "yay".to_string(),
         to: AurHelper::Paru,
     };
-    // The fixture already carries the aur row; this test only decides
-    // whether it can run.
     for source in s.sources.iter_mut().filter(|s| s.id == SourceId::aur()) {
         source.available = true;
         source.last_scanned = Some(Utc::now());
@@ -2788,9 +2697,7 @@ fn a_degraded_aur_row_is_marked_without_selecting_it() {
     let app = App::new(s, Theme::none(), AppOptions::test());
     let text = render(&app, 110, 30);
     assert!(source_row(&text, "aur").contains("! ok"));
-    // Not selected, so no explanation yet.
     assert!(!text.contains("no yay, using paru"), "{text}");
-    // And a healthy source is untouched.
     assert!(!source_row(&text, "pacman").contains("ok"));
 }
 
@@ -2828,9 +2735,7 @@ fn dashboard_at_80_columns_keeps_counts_and_new_versions_whole() {
     );
 }
 
-/// The dashboard table row for `name`.
-///
-/// Anchored past the table header: other lines may name the source too.
+/// Past the table header: other lines may name the source too.
 fn source_row<'a>(text: &'a str, name: &str) -> &'a str {
     text.lines()
         .skip_while(|l| !l.contains("Inst."))
@@ -2838,8 +2743,6 @@ fn source_row<'a>(text: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {name} row in:\n{text}"))
 }
 
-/// Selecting a healthy source must not carry the aur note along with it —
-/// the note belongs to the row it describes.
 #[test]
 fn the_helper_note_follows_the_cursor_off_the_aur_row() {
     use crate::providers::aur::HelperChoice;
@@ -2847,8 +2750,6 @@ fn the_helper_note_follows_the_cursor_off_the_aur_row() {
     s.packages.push(pkg("tool", SourceId::aur()));
     s.packages.push(pkg("org.app", SourceId::flatpak()));
     s.aur_helper = HelperChoice::None;
-    // The fixture already carries the aur row; this test only decides
-    // whether it can run.
     for source in s.sources.iter_mut().filter(|s| s.id == SourceId::aur()) {
         source.available = false;
     }
@@ -2863,8 +2764,6 @@ fn the_helper_note_follows_the_cursor_off_the_aur_row() {
     );
 }
 
-/// On a healthy system the note is absent — it must not eat a row of the
-/// sources pane permanently.
 #[test]
 fn dashboard_prints_no_note_when_the_helper_is_fine() {
     let app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
@@ -2873,12 +2772,6 @@ fn dashboard_prints_no_note_when_the_helper_is_fine() {
     assert!(!text.contains("no helper"), "{text}");
 }
 
-// --- cleanup screen ---
-
-/// The build-cache row and its suggestion name the helper actually in use.
-/// A yay user reading "paru build cache" would be looking at a figure
-/// attributed to a tool they do not have, and copying a command that would
-/// not run (design §3).
 #[test]
 fn cache_pane_names_the_helper_in_use_not_paru() {
     let mut s = scan_with(Vec::new());
@@ -2896,8 +2789,6 @@ fn cache_pane_names_the_helper_in_use_not_paru() {
     );
 }
 
-/// No helper means no build-cache row and no clean suggestion — nothing to
-/// attribute, so nothing is claimed.
 #[test]
 fn cache_pane_omits_the_build_cache_without_a_helper() {
     let mut s = scan_with(Vec::new());
@@ -2931,7 +2822,6 @@ fn cache_pane_shows_honest_reclaimable_and_paru_cache() {
     assert!(text.contains("8.38 GiB"), "paru size missing:\n{text}");
     assert!(text.contains("paru -Sc --aur"), "{text}");
 
-    // A real reclaimable number shows inline and keeps the suggestion.
     let mut s = scan_with(Vec::new());
     s.cache_sizes.pacman_cache_bytes = Some(11_000_000_000);
     s.cache_sizes.pacman_cache_reclaimable_bytes = Some(846_000_000);
@@ -3094,7 +2984,6 @@ fn cleanup_screen_shows_orphans_cache_and_suggestions() {
     );
     assert!(!small.contains("R remove"), "why is not open:\n{small}");
 
-    // Enter swaps the right pane to the orphan's why report.
     app.toggle_why();
     let text = render(&app, 100, 24);
     assert!(text.contains("why - leafdep"), "why pane missing:\n{text}");
@@ -3221,8 +3110,7 @@ fn failed_scan_is_not_a_green_zero_on_dashboard() {
     );
 }
 
-/// A scan in flight with a *previous* scan behind it, so the estimate has
-/// a number to climb toward. `big` gives pacman a realistic package count.
+/// `big` gives pacman a realistic package count.
 fn mid_scan_after(landed: &[SourceId], big: bool) -> App {
     let mut full = scan_with(vec![
         upd("linux", "6.9.1", "6.9.2", SourceId::pacman()),
@@ -3284,9 +3172,7 @@ fn a_scanning_dashboard_never_claims_a_number_it_does_not_have() {
         text.contains("checking for updates"),
         "the plan line must say it does not know yet:\n{text}"
     );
-    // No placeholder in the count columns either — an empty cell, not a
-    // dash that could be read as a value. (The cache size's own "—" is a
-    // different question: that one is genuinely unknown and settled.)
+    // An empty cell, never a dash that reads as a value.
     for row in text.lines().filter(|l| l.contains("* scanning")) {
         assert!(!row.contains('—'), "a dash sits in a count column:\n{row}");
     }
@@ -3294,8 +3180,6 @@ fn a_scanning_dashboard_never_claims_a_number_it_does_not_have() {
 
 #[test]
 fn an_unfinished_row_says_scanning_and_marks_nothing() {
-    // One word, in the column that exists for row state and that no width
-    // ever drops. No punctuation on any number.
     let text = render(&mid_scan_after(&[], false), 88, 10);
     let row = text
         .lines()
@@ -3340,8 +3224,7 @@ fn a_row_says_what_its_lane_is_doing() {
     assert!(row.contains("read 1841 "), "{row}");
     app.set_phase(SourceId::pacman(), Phase::Checking);
     assert!(status(&app, 120, "pacman").contains("checking"));
-    // With a time from the last scan it says about how long, and stops
-    // saying it once this check takes longer.
+    // The estimate goes once this check takes longer.
     let mut timed = app.scan().clone();
     timed.check_ms = [("pacman".to_string(), 1600)].into();
     let mut app = App::new(timed.clone(), Theme::none(), AppOptions::test());
@@ -3354,15 +3237,13 @@ fn a_row_says_what_its_lane_is_doing() {
     app.set_phase(SourceId::pacman(), Phase::Checking);
     let row = status(&app, 120, "pacman");
     assert!(row.contains("checking") && !row.contains('~'), "{row}");
-    // A new scan starts without the last one's phases.
     app.set_scanning(true);
     assert!(status(&app, 120, "pacman").contains("scanning"));
 }
 
 #[test]
 fn half_an_answer_is_neither_shown_nor_added_up() {
-    // The AUR's updates land before pacman's package list does, and every
-    // later partial brings them again.
+    // The AUR's updates land before its packages, and again with every later partial.
     let mut full = scan_with(vec![upd("timr-bin", "1", "2", SourceId::aur())]);
     full.packages = vec![pkg("timr-bin", SourceId::aur())];
     for source in full.sources.iter_mut() {
@@ -3410,7 +3291,6 @@ fn a_lane_still_out_shows_an_estimate_and_the_one_that_landed_shows_truth() {
         .expect("flatpak row");
     assert!(row.contains("scanning"), "its lane is still out:\n{row}");
 
-    // The source that did report reads as settled, with its real count.
     let pacman = rows.iter().find(|r| r.id == "pacman").expect("row");
     assert!(!pacman.stale, "this one reported");
     assert_eq!(pacman.installed, Some(2), "and shows what it found");
@@ -3423,8 +3303,6 @@ fn a_lane_still_out_shows_an_estimate_and_the_one_that_landed_shows_truth() {
 
 #[test]
 fn a_scan_that_dies_leaves_its_rows_saying_so() {
-    // The bug: `fail` stopped the scan, every row went green, and last
-    // scan's numbers sat there looking like this run's answer.
     let mut app = mid_scan_after(&[SourceId::pacman()], false);
     app.fail_scan();
     assert!(!app.is_scanning(), "the scan is over");
@@ -3450,7 +3328,6 @@ fn a_scan_that_dies_leaves_its_rows_saying_so() {
 
 #[test]
 fn a_cold_start_has_nothing_to_carry() {
-    // No previous scan behind this one: `last` cannot invent a number.
     let mut app = App::new(
         crate::model::ScanResult::empty(),
         Theme::none(),
@@ -3495,8 +3372,6 @@ fn a_settled_scan_shows_every_number_including_the_zeroes() {
         "nothing is pending once the scan is done"
     );
 }
-
-// --- history screen (#8) ---
 
 const HISTORY_LOG: &str = "\
 [2026-09-01T18:30:00+0530] [ALPM] transaction started
@@ -3655,7 +3530,6 @@ fn an_unreadable_log_says_so_rather_than_drawing_an_empty_list() {
     assert!(text.contains("nothing in the pacman log"), "{text}");
 }
 
-// --- inline exec console + log viewer ---
 #[test]
 fn dashboard_live_view_fits_small_screens_and_uses_ascii_without_color() {
     let mut app = pkg_app();
@@ -3680,8 +3554,6 @@ fn dashboard_live_view_fits_small_screens_and_uses_ascii_without_color() {
     }
 }
 
-/// paru gets Pac-Man too: what it is on, how far, and a glimpse of its
-/// output without curl's table. A source beside it gets a small one.
 #[test]
 fn a_tool_that_is_not_pacman_shows_its_step_and_bar() {
     use crate::tui::dashboard::Lane;
@@ -3748,7 +3620,6 @@ fn a_meter_wider_than_the_terminal_still_moves() {
     assert!(!text.contains("00:02"), "{text}");
 }
 
-/// pacman is done, so its phases are, while the next tool runs.
 #[test]
 fn no_phase_stays_open_after_pacman() {
     let mut app = pkg_app();
@@ -3769,7 +3640,6 @@ fn no_phase_stays_open_after_pacman() {
     assert!(hooks(&app).contains("done"), "{}", hooks(&app));
 }
 
-/// sudo, pacman and any other tool ask in one place, in one way.
 #[test]
 fn a_wide_answer_wraps_by_columns() {
     let mut parser = vt100::Parser::new(5, 80, 0);
@@ -3835,7 +3705,6 @@ fn every_question_is_asked_beside_the_sources() {
     }
 }
 
-/// The last package must be reachable, big title or not.
 #[test]
 fn the_plan_scrolls_to_its_last_package() {
     let mut app = pkg_app();
@@ -3900,7 +3769,6 @@ fn exec_console_renders_the_vt100_screen_and_swaps_footer_when_done() {
     }
     let text = render(&app, 90, 20);
     assert!(text.contains("updating"), "title missing:\n{text}");
-    // The vt100 screen keeps only what a terminal would: the tail.
     assert!(
         text.contains("downloading package 39"),
         "not tailing:\n{text}"
@@ -3925,8 +3793,7 @@ fn exec_console_renders_the_vt100_screen_and_swaps_footer_when_done() {
 
 #[test]
 fn exec_console_honors_carriage_return_progress_lines() {
-    // pacman redraws progress with bare \r — a real terminal overwrites
-    // the line, and so must the console.
+    // pacman redraws progress with a bare \r.
     let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
     app.start_exec(10, 40, ExecKind::Update);
     app.exec_feed(b"progress:  10%\rprogress: 100%\r\n");
@@ -3941,7 +3808,6 @@ fn exec_console_honors_carriage_return_progress_lines() {
 #[test]
 fn exec_pty_size_mirrors_the_console_layout() {
     assert_eq!(exec_pty_size(90, 20), (17, 86));
-    // Degenerate terminals clamp instead of underflowing.
     assert_eq!(exec_pty_size(4, 2), (2, 20));
 }
 
@@ -3972,8 +3838,6 @@ fn log_viewer_scrolls_and_shows_position() {
     assert!(rendered.contains("more"), "position missing:\n{rendered}");
 }
 
-/// The whole prompt can be read before it is copied: long lines go on in
-/// the next row, and the last row is reachable.
 #[test]
 fn the_ai_prompt_shows_every_character_it_would_copy() {
     let mut app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());
@@ -4007,10 +3871,8 @@ fn the_ai_prompt_shows_every_character_it_would_copy() {
     );
 }
 
-// --- startup splash ---
 #[test]
 fn cold_start_scanning_draws_the_splash_with_a_spinner() {
-    // Scanning + no sources yet = the splash owns the whole frame.
     let mut s = scan_with(Vec::new());
     s.sources.clear();
     s.packages.clear();
@@ -4202,7 +4064,6 @@ fn storage_shows_flatpak_branch_and_scope() {
     assert!(text.contains("user org.test/x86_64/beta"), "{text}");
 }
 
-/// A popup steps in front of the screen it belongs to, never instead of it.
 #[test]
 fn popups_leave_the_screen_behind_them_in_sight() {
     let mut app = pkg_app();
@@ -4214,7 +4075,6 @@ fn popups_leave_the_screen_behind_them_in_sight() {
     );
 }
 
-/// Every screen has the same head and foot, so nothing jumps between them.
 #[test]
 fn every_screen_shares_the_frame() {
     let mut app = App::new(scan_with(Vec::new()), Theme::dark(), AppOptions::test());

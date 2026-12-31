@@ -1,16 +1,11 @@
 use super::*;
 
-/// Package-list sort modes; `s` cycles them in this order (user decision
-/// 2026-07-11). Fuzzy filtering overrides the sort while a query is set.
+/// A filter overrides the sort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PkgSort {
-    /// Packages with a pending update first, then the rest (default).
     UpdatesFirst,
-    /// Grouped by install reason: explicit / dependencies / apps / runtimes.
     Reason,
-    /// Plain A–Z.
     Name,
-    /// Largest install size first.
     Size,
 }
 
@@ -33,16 +28,12 @@ impl PkgSort {
     }
 }
 
-/// One renderable package-list row: a dim section header (group label +
-/// count, never selectable) or a package.
 pub enum PkgRow<'a> {
     Header(&'static str, usize),
     Pkg(&'a Package),
 }
 
-/// Which field a filter query hit. Ordered best-first: the derived `Ord` is
-/// the ranking, so a name match sorts above a description match whatever the
-/// two scored (#58).
+/// Best first: the derived `Ord` is the ranking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchField {
     Name,
@@ -62,12 +53,7 @@ impl MatchField {
     }
 }
 
-/// Match a filter query against a package, best field first.
-///
-/// Only the name is fuzzy. A subsequence match over a sentence hits nearly
-/// everything — "abc" would match any description carrying an a, a b and a c
-/// in that order — so the other fields want the query to actually appear in
-/// them.
+/// Only the name is fuzzy: a subsequence match over a sentence hits nearly everything.
 pub fn pkg_match(query: &str, p: &Package) -> Option<(MatchField, fuzzy::Score)> {
     if let Some(score) = fuzzy::matches(query, &p.name) {
         return Some((MatchField::Name, score));
@@ -75,9 +61,8 @@ pub fn pkg_match(query: &str, p: &Package) -> Option<(MatchField, fuzzy::Score)>
     let needle = query.to_lowercase();
     let len = needle.chars().count();
     let contains = |hay: &str, min: usize| len >= min && hay.to_lowercase().contains(&needle);
-    // Minimum lengths, because these fields are shared: every pacman package
-    // has "pacman" in its source and a "1" somewhere in its version, so a
-    // one-letter query would match the whole list rather than narrow it.
+    // Every pacman package has "pacman" as its source and a digit in its version:
+    // short queries would match the whole list.
     if contains(&p.version, 2) {
         return Some((MatchField::Version, 0));
     }
@@ -85,27 +70,20 @@ pub fn pkg_match(query: &str, p: &Package) -> Option<(MatchField, fuzzy::Score)>
         return Some((MatchField::Source, 0));
     }
     match &p.description {
-        // Longer descriptions carry more noise, so the shorter one wins a tie
-        // — the same instinct fuzzy scoring already follows for names.
+        // The shorter description wins a tie: less noise.
         Some(d) if contains(d, 3) => Some((MatchField::Description, -(d.len() as fuzzy::Score))),
         _ => None,
     }
 }
 
-/// Rows the cursor keeps between itself and the viewport edges (vim
-/// `scrolloff`): scrolling down parks it MARGIN rows above the bottom, and
-/// reversing walks it up through the view before the list scrolls again.
+/// Rows kept between the cursor and the viewport edges.
 pub(super) const SCROLL_MARGIN: usize = 4;
 
-/// Next scroll offset for a cursor list with a scroll margin. Pure: previous
-/// offset in, new offset out; clamps to the list bounds so short lists and
-/// tiny viewports degrade to no scrolling.
 pub(super) fn scrolloff(offset: usize, cursor: usize, len: usize, viewport: usize) -> usize {
     if viewport == 0 || len <= viewport {
         return 0;
     }
-    // A viewport shorter than 2×margin+1 can't honor the full margin; shrink
-    // it so the clamp bounds never cross.
+    // Smaller in a tiny viewport, so the clamp bounds never cross.
     let margin = SCROLL_MARGIN.min(viewport.saturating_sub(1) / 2);
     let min = (cursor + margin + 1).saturating_sub(viewport); // cursor ≥ margin from the bottom
     let max = cursor.saturating_sub(margin); // cursor ≥ margin from the top
@@ -113,8 +91,6 @@ pub(super) fn scrolloff(offset: usize, cursor: usize, len: usize, viewport: usiz
 }
 
 impl App {
-    // --- package list ---
-    /// Dashboard Enter: open the selected source's package list.
     pub fn open_packages(&mut self) {
         let Some(source) = self.dash_source() else {
             return;
@@ -132,24 +108,19 @@ impl App {
         self.pkg_source.as_ref()
     }
 
-    /// The render side selects by `pkg_row_index()`; tests assert the raw
-    /// package-space cursor through this.
+    /// Only tests use it: rendering goes by `pkg_row_index()`.
     #[cfg_attr(not(test), expect(dead_code))]
     pub fn pkg_cursor(&self) -> usize {
         self.pkg_cursor
     }
 
-    /// Is the open package list a Flatpak source? Only there does `kind`
-    /// (app vs runtime) carry information — see `render_package_table`.
     pub fn pkg_source_is_flatpak(&self) -> bool {
         self.pkg_source
             .as_ref()
             .is_some_and(|s| s == &SourceId::flatpak())
     }
 
-    /// What the current filter matched on, best field first, with a count
-    /// each. A row that hit on its description says nothing on its own — the
-    /// filter line is where that gets explained (#58).
+    /// Best field first, with a count each.
     pub fn filter_fields(&self) -> Vec<(MatchField, usize)> {
         if self.pkg_filter.is_empty() {
             return Vec::new();
@@ -203,10 +174,7 @@ impl App {
         self.filter_active
     }
 
-    /// The reader's own split, in columns given to the pane — so `[` (divider
-    /// left, wider pane) is positive and `]` is negative. Bounded so neither
-    /// side can be squeezed to nothing; the render clamps again against the
-    /// real width.
+    /// In columns given to the pane, so `[` is positive. Rendering clamps it again.
     pub fn resize_pane(&mut self, delta: i16) {
         self.pane_bias = (self.pane_bias + delta).clamp(-30, 60);
     }
@@ -215,7 +183,6 @@ impl App {
         self.pane_bias
     }
 
-    /// The version this package (of the open source) can be updated to.
     pub fn pkg_update(&self, name: &str) -> Option<&str> {
         let source = self.pkg_source.as_ref()?;
         let mut updates = self.scan.updates.iter();
@@ -224,13 +191,8 @@ impl App {
             .map(|u| u.available_version.as_str())
     }
 
-    /// The install-reason group a package belongs to (`Reason` sort). Flatpak
-    /// apps scan with an Unknown reason — they group as "apps", not
-    /// "unknown" (that label is a pacman data gap).
     pub(super) fn reason_group(p: &Package) -> &'static str {
-        // Flatpak records no install reason, so the group that would say
-        // "unknown" says something true instead: which installation it is in
-        // (design §13, 2026-09-07 — flatpak is one source, two installations).
+        // Flatpak records no install reason: group by installation instead.
         if let Some(scope) = p.scope {
             return match (scope, p.runtime) {
                 (crate::model::FlatpakScope::User, false) => "user apps",
@@ -256,9 +218,7 @@ impl App {
         }
     }
 
-    /// The open source's packages in display order, grouped for the active
-    /// sort. An empty label means "no header row". Fuzzy filtering overrides
-    /// the sort with score order.
+    /// An empty label means no header row.
     pub(super) fn grouped(&self) -> Vec<(&'static str, Vec<&Package>)> {
         let Some(source) = &self.pkg_source else {
             return Vec::new();
@@ -274,8 +234,7 @@ impl App {
                 .into_iter()
                 .filter_map(|p| pkg_match(&self.pkg_filter, p).map(|(f, s)| (f, s, p)))
                 .collect();
-            // Field first, then the match's own score: a name hit outranks a
-            // description hit however well the description scored.
+            // A name hit outranks a description hit, whatever they scored.
             scored.sort_by(|a, b| {
                 a.0.cmp(&b.0)
                     .then_with(|| b.1.cmp(&a.1))
@@ -284,8 +243,7 @@ impl App {
             return vec![("", scored.into_iter().map(|(_, _, p)| p).collect())];
         }
         pkgs.sort_by(|a, b| a.name.cmp(&b.name));
-        // A cached index found no update for these; that is not the same as
-        // knowing they are current (#17).
+        // A cached index found none, which is not the same as current.
         let rest_label = if self
             .scan
             .sources
@@ -305,8 +263,7 @@ impl App {
                         .cmp(&a.size_bytes.unwrap_or(0))
                         .then_with(|| a.name.cmp(&b.name))
                 };
-                // Size answers "what is worth looking at", but a pending
-                // update is worth looking at whatever it weighs.
+                // Pending updates stay on top whatever they weigh.
                 let (mut pending, mut rest): (Vec<_>, Vec<_>) = pkgs
                     .into_iter()
                     .partition(|p| self.pkg_update(&p.name).is_some());
@@ -323,7 +280,6 @@ impl App {
                     .into_iter()
                     .partition(|p| self.pkg_update(&p.name).is_some());
                 if pending.is_empty() {
-                    // Nothing pending: headers would be noise.
                     vec![("", rest)]
                 } else {
                     vec![("pending updates", pending), (rest_label, rest)]
@@ -356,14 +312,11 @@ impl App {
         }
     }
 
-    /// Packages of the open source in display order (the cursor's domain —
-    /// headers are a render concern, see `pkg_rows`).
+    /// What the cursor indexes: no header rows.
     pub fn visible_packages(&self) -> Vec<&Package> {
         self.grouped().into_iter().flat_map(|(_, v)| v).collect()
     }
 
-    /// Renderable rows: packages in display order with dim section headers
-    /// interleaved (only labeled, non-empty groups get one).
     pub fn pkg_rows(&self) -> Vec<PkgRow<'_>> {
         let mut out = Vec::new();
         for (label, members) in self.grouped() {
@@ -375,8 +328,7 @@ impl App {
         out
     }
 
-    /// The table-row index of the cursor's package (accounts for the header
-    /// rows above it) — feeds the table selection and the scrolloff math.
+    /// The cursor's table row, counting the headers above it.
     pub fn pkg_row_index(&self, rows: &[PkgRow<'_>]) -> usize {
         let mut pkgs_seen = 0;
         for (i, row) in rows.iter().enumerate() {
@@ -394,14 +346,13 @@ impl App {
         self.pkg_sort
     }
 
-    /// `s`: next sort mode; the cursor snaps home (the list reorders).
     pub fn cycle_sort(&mut self) {
         self.pkg_sort = self.pkg_sort.next();
         self.pkg_cursor = 0;
         self.pkg_offset = 0;
     }
 
-    /// Total packages of the open source, unfiltered (for the "n of N" line).
+    /// Unfiltered.
     pub fn pkg_total(&self) -> usize {
         match &self.pkg_source {
             Some(source) => self
@@ -414,8 +365,7 @@ impl App {
         }
     }
 
-    /// Header summary for the open source: (explicit, dependencies, runtimes,
-    /// total size in bytes).
+    /// Explicit, dependencies, runtimes, total bytes.
     pub fn pkg_summary(&self) -> (usize, usize, usize, u64) {
         let Some(source) = &self.pkg_source else {
             return (0, 0, 0, 0);
@@ -439,7 +389,7 @@ impl App {
     }
 
     pub(super) fn can_hold(scan: &ScanResult, name: &str) -> bool {
-        // IgnorePkg accepts patterns and paru splits commas. Accept literal names only.
+        // `IgnorePkg` takes patterns and paru splits on commas: literal names only.
         scan.aur_helper.helper() == Some(crate::providers::aur::AurHelper::Paru)
             && scan.aur_only.contains(name)
             && !name.is_empty()
@@ -480,7 +430,6 @@ impl App {
         }
     }
 
-    /// The plan `b` runs: the selected AUR package, built again (#35).
     pub fn rebuild_plan(&self) -> Option<ActionPlan> {
         let p = self.selected_package()?;
         let helper = self.scan.aur_helper.helper()?;
@@ -488,8 +437,7 @@ impl App {
             .then(|| crate::planner::plan_rebuild(helper, std::slice::from_ref(&p.name)))
     }
 
-    /// The plan `R` runs: remove the package whose why report is on screen
-    /// (#48). An error is the reason there is none.
+    /// An error is why there is no plan.
     pub fn remove_plan(&self) -> Result<ActionPlan, String> {
         let (pkg, report) = match self.screen {
             Screen::Packages if self.why_scroll.is_some() => {
@@ -528,7 +476,6 @@ impl App {
         self.visible_packages().get(self.pkg_cursor).copied()
     }
 
-    /// The why report for the row under the cursor (feeds the side pane).
     pub fn why_report(&self) -> Option<WhyReport> {
         Some(self.why_for(self.selected_package()?))
     }
@@ -546,7 +493,6 @@ impl App {
         report
     }
 
-    /// Move the package cursor by `delta` rows (±1 nav, ±20 page), clamped.
     pub fn pkg_move(&mut self, delta: i32) {
         let len = self.visible_packages().len();
         if len == 0 {
@@ -559,8 +505,6 @@ impl App {
         self.sync_pkg_offset();
     }
 
-    /// Told by the event loop how many table body rows fit — the offset math
-    /// needs the viewport, and render fns never mutate.
     pub fn set_pkg_viewport(&mut self, rows: usize) {
         if self.pkg_viewport != rows {
             self.pkg_viewport = rows;
@@ -573,7 +517,7 @@ impl App {
     }
 
     pub(super) fn sync_pkg_offset(&mut self) {
-        // Row space, not package space — header rows scroll like any other.
+        // Row space, not package space: header rows scroll like any other.
         let rows = self.pkg_rows();
         self.pkg_offset = scrolloff(
             self.pkg_offset,
@@ -598,19 +542,16 @@ impl App {
         self.clamp_pkg_cursor();
     }
 
-    /// Enter: keep the query, return focus to the list.
     pub fn filter_accept(&mut self) {
         self.filter_active = false;
     }
 
-    /// Esc while typing: drop the query entirely.
     pub fn filter_cancel(&mut self) {
         self.filter_active = false;
         self.pkg_filter.clear();
         self.clamp_pkg_cursor();
     }
 
-    /// On the package list, expand the permanent pane to read long reports.
     pub fn toggle_why(&mut self) {
         match self.screen {
             Screen::Packages if self.selected_package().is_some() => self.why_scroll = Some(0),
@@ -618,7 +559,6 @@ impl App {
                 self.storage_detail = !self.storage_detail
             }
             Screen::Cleanup => self.cleanup_why = !self.cleanup_why,
-            // The overlap screen's detail toggle is the migration report.
             Screen::Overlaps if self.selected_overlap().is_some() => {
                 self.migration_scroll = 0;
                 self.overlap_migrate = !self.overlap_migrate;
@@ -628,7 +568,6 @@ impl App {
         }
     }
 
-    /// Esc on the list unwinds one layer at a time: why pane → filter → back.
     pub fn back_packages(&mut self) {
         if self.why_scroll.take().is_some() || self.preview_scroll.take().is_some() {
             return;

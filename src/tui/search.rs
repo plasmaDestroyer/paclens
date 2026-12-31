@@ -1,5 +1,4 @@
-//! The search screen (`/`): every source at once, marked packages from any of
-//! them, installed by the tool that owns each (design §13, 2026-12-27).
+//! The search screen: packages from every source, each installed by its own tool.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -33,7 +32,6 @@ struct Answer {
 }
 
 pub struct SearchView {
-    /// The sources here, for the search and the install.
     pub scan: ScanResult,
     pub typing: bool,
     /// Updates pacman knew of when the commands were made.
@@ -49,13 +47,12 @@ pub struct SearchView {
     source: usize,
     cursor: usize,
     marks: Vec<Hit>,
-    /// The commands being made for `i`.
     pub check: Option<Check>,
 }
 
-/// Making the commands asks pacman, which can take a while.
+/// Making them asks pacman, which can take a while.
 pub struct Check {
-    /// Or the source whose packages would come from somewhere else now.
+    /// `Err`: the source whose packages would come from somewhere else now.
     made: mpsc::Receiver<Result<anyhow::Result<Prepared>, SourceId>>,
     /// The commands were on screen when `i` was pressed.
     run: bool,
@@ -84,7 +81,7 @@ impl SearchView {
         self.job.is_some() || self.check.is_some()
     }
 
-    /// Make the commands for what is picked; false when nothing is.
+    /// False: nothing is picked.
     pub fn prepare<R: CommandRunner>(
         &mut self,
         runner: impl FnOnce() -> R + Send + 'static,
@@ -103,8 +100,7 @@ impl SearchView {
                 scanner::check_npm(&mut scan, &runner);
             }
             let made = prepare(&runner, &scan, &picks, false, &update, tool.as_deref());
-            // A mark can be older than the settings of its tool. Asked last:
-            // pacman can take a while, and they can change meanwhile.
+            // Asked last: pacman can take a while, and a tool's settings can change meanwhile.
             let made = search::same_origin(&runner, &picks).map(|()| made);
             let _ = tx.send(made);
         });
@@ -112,7 +108,7 @@ impl SearchView {
         true
     }
 
-    /// The commands once they are made, and whether they may run at once.
+    /// The bool: they were on screen, so they may run at once.
     pub fn checked(&mut self) -> Option<(anyhow::Result<Prepared>, bool)> {
         let check = self.check.as_ref()?;
         let made = match check.made.try_recv() {
@@ -139,7 +135,7 @@ impl SearchView {
         self.typing = true;
     }
 
-    /// A key in the search field. True: leave the screen.
+    /// True: leave the screen.
     pub fn edit<R: CommandRunner>(
         &mut self,
         action: Action,
@@ -184,7 +180,6 @@ impl SearchView {
         self.job = Some(rx);
     }
 
-    /// Take the answer when it is there.
     pub fn land(&mut self) {
         let Some(job) = &self.job else { return };
         match job.try_recv() {
@@ -217,8 +212,7 @@ impl SearchView {
         self.typing |= self.found.hits.is_empty();
     }
 
-    /// An install ended: what a source did not finish stays marked. Look
-    /// again, so what is installed now says so.
+    /// What a source did not finish stays marked.
     pub fn installed<R: CommandRunner>(
         &mut self,
         report: &ExecutionReport,
@@ -268,7 +262,7 @@ impl SearchView {
         self.shown().get(self.cursor).copied()
     }
 
-    /// Mark or unmark the package under the cursor; why not, if not.
+    /// `Some`: why it cannot be marked.
     pub fn mark(&mut self) -> Option<String> {
         if self.job.is_some() {
             return None;
@@ -296,7 +290,7 @@ impl SearchView {
         one.cloned().into_iter().collect()
     }
 
-    /// How many a source has, `+` where it was not asked for all.
+    /// `+` where it was not asked for all.
     fn count(&self, id: Option<&SourceId>) -> String {
         let of = |id: &SourceId| self.found.hits.iter().filter(|h| &h.source == id).count();
         let cut =
@@ -481,7 +475,6 @@ fn draw_details(frame: &mut Frame, area: Rect, t: &Theme, view: &SearchView) {
 
 const NOBODY: &str = "nobody";
 
-/// What is worth knowing before an install, label and value.
 fn details(hit: &Hit, facts: Option<&Vec<(String, String)>>) -> Vec<(&'static str, String)> {
     let day = |unix: i64| {
         chrono::DateTime::from_timestamp(unix, 0)
@@ -497,7 +490,6 @@ fn details(hit: &Hit, facts: Option<&Vec<(String, String)>>) -> Vec<(&'static st
         out.push(("Here", "installed".into()));
     }
     for (label, value) in facts.into_iter().flatten() {
-        // The labels are ours, only looked up by name.
         let label = ["Download", "Installed", "Built", "Page"]
             .into_iter()
             .find(|l| l == label);
@@ -550,7 +542,6 @@ fn draw_right(frame: &mut Frame, area: Rect, app: &App, view: &SearchView) {
     ])
     .areas(inner);
     let room = usize::from(list.height.saturating_sub(1)).max(1);
-    // The cursor stays in the middle until the list ends.
     let top = view
         .cursor
         .saturating_sub(room / 2)
@@ -690,7 +681,7 @@ fn cut(text: &str, room: u16, t: &Theme) -> String {
     crate::cli::install::cut(text, room.into(), t.glyphs.ellipsis)
 }
 
-/// What to know about the commands above, and whether it is a warning.
+/// The bool: it is a warning.
 fn notes(view: &SearchView, plan: &ActionPlan) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     if view.pending > 0 {
@@ -733,7 +724,6 @@ fn notes(view: &SearchView, plan: &ActionPlan) -> Vec<(String, bool)> {
     out
 }
 
-/// The steps of a running install, one row a source.
 pub fn draw_steps(frame: &mut Frame, area: Rect, t: &Theme, d: &Dashboard) -> Option<u16> {
     let on = d
         .foreground
@@ -907,7 +897,6 @@ mod tests {
         assert_eq!(view.mark(), None);
         view.move_by(9);
         assert!(view.mark().unwrap().contains("already installed"));
-        // Another source on screen drops nothing.
         view.next_source(1);
         assert_eq!(view.shown().len(), 2);
         let names: Vec<_> = view.picks().into_iter().map(|h| h.name).collect();

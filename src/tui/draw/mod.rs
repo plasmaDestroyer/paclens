@@ -1,10 +1,4 @@
-//! Immediate-mode rendering. Every function here takes `&App` and never mutates
-//! it: each frame rebuilds the whole UI from current state.
-//!
-//! `draw` dispatches on the active screen after the overlays (exec console,
-//! log viewer). The dashboard pairs the sources with the selected plan or
-//! live activity. Below a minimum size the panel is replaced by a terse
-//! notice so the frame never renders broken.
+//! Rendering from `&App`, which is never mutated here.
 
 mod chrome;
 mod cleanup;
@@ -46,15 +40,11 @@ const MIN_WIDTH: u16 = 40;
 
 const MIN_HEIGHT: u16 = 10;
 
-/// Below this the package screen stacks the detail pane under the table
-/// instead of beside it (design: the pane is always open).
+/// Below this the detail pane goes under the table.
 const SIDE_PANE_MIN_WIDTH: u16 = 90;
 
-/// The pane never grows past this: its text is one description and one why
-/// report, and the width beyond that reads better as table.
 const PANE_MAX_WIDTH: u16 = 64;
 
-/// Below this nothing but a notice is drawn.
 pub fn too_small(area: Rect) -> bool {
     area.width < MIN_WIDTH || area.height < MIN_HEIGHT
 }
@@ -68,7 +58,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
         return None;
     }
     let displayed = draw_screen(frame, area, app);
-    // The terminal view has no title line of its own to carry the count.
+    // The terminal view has no title line for the count.
     if let Some(view) = app.exec()
         && view.done.is_none()
         && view.waiting.is_none()
@@ -90,7 +80,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
         }
     }
     if app.auto() {
-        // On every screen while it is on, not only when it was turned on.
+        // On every screen while it is on.
         let mark = " full auto on ";
         let w = mark.len() as u16;
         let rect = Rect::new(area.right() - w - 2, area.y, w, 1);
@@ -104,11 +94,6 @@ pub fn draw(frame: &mut Frame, app: &App) -> Option<crate::model::ActionPlan> {
 }
 
 fn draw_screen(frame: &mut Frame, area: Rect, app: &App) -> Option<crate::model::ActionPlan> {
-    // No cold-start splash: the scan reports its detected sources before it
-    // counts anything, so the first frame is a dashboard with rows in it
-    // (design §13, 2026-09-09).
-    // Overlays cover whatever screen is active (the dashboard owns the
-    // update flow — the console and log viewer draw on top of it).
     if let Some(view) = &app.prompt {
         draw_prompt(frame, area, app, view);
         return None;

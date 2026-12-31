@@ -177,8 +177,6 @@ pub(super) fn inventory_checked(app: &App, id: crate::model::SourceId) -> bool {
             .any(|s| s.id == id && s.available && s.scan_error.is_none())
 }
 
-/// Orphan candidates: dependency-installed, nothing requires them. Enter
-/// opens the why pane before any suggestion is trusted.
 pub(super) fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let pane = focus_pane(theme, " Orphans ", !app.is_cleanup_why_open());
@@ -254,7 +252,6 @@ pub(super) fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
         .highlight_symbol(theme.glyphs.pointer);
     let mut state = TableState::default();
     state.select(Some(app.cleanup_cursor()));
-    // What the selected one was for, when that was only a build (#34).
     let built = orphans.get(app.cleanup_cursor()).and_then(|n| app.built(n));
     let [list, note] = Layout::vertical([
         Constraint::Min(3),
@@ -270,7 +267,6 @@ pub(super) fn render_orphan_pane(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_stateful_widget(table, list, &mut state);
 }
 
-/// Cache summary + the suggested commands, shown as copiable advisory text.
 pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let pane = subpane(theme, " Findings ");
@@ -283,9 +279,7 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(spans)
     };
     let sizes = &app.scan().cache_sizes;
-    // Honesty rule (design §13, 2026-07-14): the total is mostly the
-    // current-version tarballs paccache never touches — show what the
-    // suggested command would actually free next to it.
+    // The total is mostly current versions, which paccache never removes.
     let pacman_cache = match (
         sizes.pacman_cache_bytes,
         sizes.pacman_cache_reclaimable_bytes,
@@ -362,8 +356,7 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
             .extend(ratio_bar(theme.primary, theme.border, part, total, 10));
     }
     lines.push(cache);
-    // Named for the helper actually in use — "paru build cache" on a machine
-    // with only yay is a figure attributed to the wrong tool.
+    // Named for the helper in use, not always paru.
     let aur_helper = app.scan().aur_helper.helper();
     if let (Some(b), Some(helper)) = (sizes.aur_cache_bytes, aur_helper) {
         lines.push(kv(
@@ -444,7 +437,6 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
         Line::default(),
         Line::from(Span::styled("Commands", theme.dim)),
     ]);
-    // Only suggest what would actually do something.
     if sizes.pacman_cache_reclaimable_bytes != Some(0) {
         for command in sizes.paccache.split(" && ").filter(|c| !c.is_empty()) {
             lines.push(Line::from(Span::styled(
@@ -465,8 +457,7 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
             theme.primary,
         )));
     }
-    // A package no repo carries can never update, and nothing else on this
-    // screen would say so (#77).
+    // A package no repo carries can never update.
     if !unowned.is_empty() {
         for (who, n) in crate::analyzer::provenance::by_packager(&unowned) {
             lines.push(Line::from(Span::styled(
@@ -476,8 +467,7 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
 
-    // Inferred, so it says so: a deleted mapping proves the file changed,
-    // not that anything is broken (#4).
+    // Inferred: a deleted mapping proves the file changed, not that anything is broken.
     if !stale.is_empty() {
         for u in stale.iter().take(4) {
             if let Some(command) = u.restart_command() {
@@ -505,8 +495,7 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
         }
     }
 
-    // Merging a config is genuinely destructive, so this stays where the
-    // trust ladder puts it: text you read, then run yourself (#2).
+    // Text only: merging a config is destructive.
     let pacfiles = app.pacfiles();
     if !pacfiles.is_empty() {
         let diff = app.diff_program();
@@ -514,8 +503,6 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
             format!("  {}", crate::analyzer::pacfiles::review_all_command(&diff)),
             theme.primary,
         )));
-        // The newest few by name, so the list says *what* is waiting rather
-        // than only how many. The rest are behind pacdiff above.
         for f in pacfiles.iter().take(3) {
             lines.push(Line::from(Span::styled(
                 format!("  {} {}", f.kind.label(), f.base()),
@@ -535,8 +522,6 @@ pub(super) fn render_cache_pane(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-/// The selected orphan's why report, in the same pane the cache summary
-/// uses (Enter toggles between them).
 pub(super) fn render_cleanup_why_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let pane = focus_pane(theme, " Why ", true);
@@ -552,7 +537,3 @@ pub(super) fn render_cleanup_why_pane(frame: &mut Frame, area: Rect, app: &App) 
         inner,
     );
 }
-
-// ---------------------------------------------------------------------------
-// Package list + why side pane
-// ---------------------------------------------------------------------------

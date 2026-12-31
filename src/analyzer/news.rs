@@ -1,10 +1,4 @@
-//! Which Arch news posts are about this machine (#1).
-//!
-//! A post counts when its title names an installed package. That is a match on
-//! words, so it is `Inferred` (P3): a miss leaves the post unshown, which is
-//! what every other tool's feed reader does anyway, while a wrong match costs
-//! a line. Only posts newer than `since` count — the last upgrade, so a post
-//! about something already dealt with stops showing.
+//! A post is matched by the words of its title, so a match is Inferred.
 
 use chrono::{DateTime, FixedOffset};
 
@@ -16,8 +10,6 @@ const GENERIC: [&str; 8] = [
     "linux", "arch", "base", "core", "extra", "main", "update", "packages",
 ];
 
-/// When the last upgrade happened: the newest transaction that upgraded
-/// anything. A post older than that was out before the system moved on.
 pub fn last_upgrade(
     transactions: &[crate::analyzer::history::Transaction],
 ) -> Option<DateTime<FixedOffset>> {
@@ -28,15 +20,12 @@ pub fn last_upgrade(
         .max()
 }
 
-/// A post about something installed here, and the package it names.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Relevant<'a> {
     pub item: &'a NewsItem,
     pub package: String,
 }
 
-/// The posts since `since` (all of them when `None`) whose title names an
-/// installed package, newest first.
 pub fn relevant(scan: &ScanResult, since: Option<DateTime<FixedOffset>>) -> Vec<Relevant<'_>> {
     let installed: std::collections::HashSet<String> = scan
         .packages

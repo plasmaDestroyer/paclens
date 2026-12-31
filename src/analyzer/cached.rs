@@ -1,4 +1,4 @@
-//! Cached filenames are evidence of possible versions, never of compatibility.
+//! A cached filename shows a possible version, not that it is compatible.
 use super::{WhyReport, history, version};
 use crate::model::ScanResult;
 
@@ -30,7 +30,7 @@ fn candidate<'a>(file: &'a str, name: &str, accepted: &[String]) -> Option<&'a s
     (!pkgver.is_empty() && !rel.is_empty() && !rel.contains('-')).then_some(version)
 }
 
-/// Copyable advice only. Never part of an ActionPlan.
+/// Text to copy only. Never part of an ActionPlan.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Downgrade {
     pub version: String,
@@ -120,7 +120,7 @@ pub fn annotate(
         ""
     };
     if archives.is_empty() {
-        // Nothing found is nothing to say, unless something could be missed.
+        // Say nothing, unless something could have been missed.
         if !fallback.is_empty() {
             let note = format!("No older matching archives at scan time.{fallback}");
             d.caveats.push(note);

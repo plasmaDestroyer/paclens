@@ -52,7 +52,6 @@ pub(super) fn draw_picker(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Every key, by screen — what the one-line footers have no room for.
 pub(super) const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "everywhere",
@@ -158,7 +157,6 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-/// What an update does by itself, one letter each (`a`).
 pub(super) fn draw_auto_settings(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let update = &app.opts.update;
@@ -220,12 +218,12 @@ pub(super) fn draw_auto_settings(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Can the whole warning be read here? Its `y` counts only then.
+/// The warning's `y` counts only when all of it can be read here.
 pub fn auto_warning_fits(area: Rect) -> bool {
     area.width >= 70 && area.height >= 18
 }
 
-/// What full auto gives up, shown every time it is turned on (#27, design §4).
+/// Shown every time full auto is turned on.
 pub(super) fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let mut text: Vec<Line> = crate::executor::full_auto::warning(
@@ -261,8 +259,8 @@ pub(super) fn draw_auto_warning(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-/// The prompt as rows of the view, cut at the width, so that nothing `y`
-/// copies is off the screen; and the last row it can start at.
+/// Cut at the width, so nothing `y` copies is off the screen.
+/// Also the last row the view can start at.
 pub(in crate::tui) fn prompt_rows(text: &str, body: Rect) -> (Vec<String>, u16) {
     let width = usize::from(body.width.saturating_sub(4).max(1));
     let mut rows = Vec::new();
@@ -281,7 +279,7 @@ pub(in crate::tui) fn prompt_rows(text: &str, body: Rect) -> (Vec<String>, u16) 
     (rows, limit)
 }
 
-/// The commands the picks come to, wrapped: what enter runs.
+/// What enter runs.
 pub(super) fn restart_commands(app: &App, view: &RestartView, width: u16) -> Vec<Line<'static>> {
     let theme = &app.theme;
     let plan = view.plan();
@@ -313,11 +311,10 @@ pub(super) fn restart_commands(app: &App, view: &RestartView, width: u16) -> Vec
     wrap_lines(lines, width)
 }
 
-/// Rows the screen keeps beside the commands: a sentence, a gap, three
-/// services, a gap and the keys.
+/// A sentence, a gap, three services, a gap and the keys.
 pub(super) const RESTART_CHROME: usize = 7;
 
-/// Are all the commands on screen? Enter works only then.
+/// Enter works only when all the commands are on screen.
 pub(in crate::tui) fn restart_fits(area: Rect, app: &App) -> bool {
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         return false;
@@ -422,7 +419,7 @@ pub(super) fn draw_restart(frame: &mut Frame, area: Rect, app: &App, view: &Rest
     frame.render_widget(Paragraph::new(keys_line(theme, &keys)), footer);
 }
 
-/// Everything `y` would copy, before it does (design P1, #84).
+/// Everything `y` would copy, before it does.
 pub(super) fn draw_prompt(
     frame: &mut Frame,
     area: Rect,
@@ -445,7 +442,7 @@ pub(super) fn draw_prompt(
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
     let line = if view.copied {
-        // A terminal does not answer whether it took it.
+        // A terminal does not say whether it took it.
         Line::styled(
             "Sent to the clipboard. Empty? paclens transcript --prompt | wl-copy",
             theme.accent,
@@ -466,7 +463,6 @@ pub(super) fn draw_prompt(
     frame.render_widget(Paragraph::new(line), footer);
 }
 
-/// The inline log viewer: the newest update log, scrollable like a pager.
 pub(super) fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::tui::app::LogView) {
     let theme = &app.theme;
     let (outer, footer) = page(frame, area, theme, "update log", Vec::new());
@@ -508,7 +504,3 @@ pub(super) fn draw_log(frame: &mut Frame, area: Rect, app: &App, view: &crate::t
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), footer);
 }
-
-// ---------------------------------------------------------------------------
-// Dashboard
-// ---------------------------------------------------------------------------

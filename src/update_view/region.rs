@@ -1,7 +1,3 @@
-//! Where the view goes (#81): a live region drawn inline under the shell
-//! prompt when stdout is a terminal — no alternate screen, so scrollback
-//! keeps everything printed above it — or plain appended lines otherwise.
-
 use std::io::{self, Write};
 use std::time::Duration;
 
@@ -17,11 +13,8 @@ use super::render::{Delivered, Frame, frame};
 
 const HIDE: &str = "\x1b[?25l";
 const SHOW: &str = "\x1b[?25h";
-/// A cursor drawn in the text: a reverse-video cell.
 const BLOCK: &str = "\x1b[7m \x1b[27m";
 
-/// Shows the cursor again when dropped: every return path and unwinding
-/// leave the terminal as they found it.
 pub struct CursorGuard;
 
 impl Drop for CursorGuard {
@@ -32,16 +25,12 @@ impl Drop for CursorGuard {
     }
 }
 
-/// How many terminal rows the last drawn region took; the cursor sits on
-/// the row under it.
+/// The cursor always sits on the row under the region.
 #[derive(Default)]
 pub struct Region {
     height: u16,
-    /// The lines the last region put on screen, and the width now: a
-    /// terminal that narrows re-wraps them onto more rows (a wider one onto
-    /// fewer), so the way back up is counted again at the new width.
-    // ponytail: assumes the terminal reflows (kitty, foot, vte, xterm.js,
-    // tmux do); one that cuts lines instead would be moved up too far.
+    /// Kept because a resized terminal re-wraps them. Assumes it reflows: one that cuts lines is
+    /// moved up too far.
     drawn: Vec<String>,
     cols: u16,
 }
@@ -51,10 +40,8 @@ impl Region {
         Self::default()
     }
 
-    /// Erase the last region, print `frame.above` for good, then draw
-    /// `frame.region` on a `rows`×`cols` terminal. A region taller than
-    /// `rows - 1` keeps its last rows: `MoveUp` cannot reach rows already in
-    /// scrollback. A line wider than `cols` counts every row it wraps onto.
+    /// A region taller than `rows - 1` keeps its last rows: `MoveUp` cannot reach rows already in
+    /// scrollback.
     pub fn draw(
         &mut self,
         out: &mut impl Write,
@@ -62,17 +49,16 @@ impl Region {
         rows: u16,
         cols: u16,
     ) -> io::Result<()> {
-        // One synchronized update (mode 2026): a terminal that knows it
-        // shows the whole frame at once, never half drawn; others ignore it.
+        // Synchronized update (mode 2026): the frame shows whole or not at all. Other terminals
+        // ignore it.
         write!(out, "\x1b[?2026h{HIDE}")?;
         self.cols = cols;
         self.erase(out)?;
         for l in &frame.above {
             put(out, l)?;
         }
-        // Waiting for an answer: a drawn cursor block after the question.
-        // The terminal's own cursor never moves into the region, so every
-        // redraw starts from the one row it can be sure of: the one below.
+        // The real cursor never moves into the region: every redraw counts up from the row below
+        // it.
         let mut region = frame.region.clone();
         if frame.cursor
             && let Some(l) = region.last_mut()
@@ -93,8 +79,7 @@ impl Region {
         for l in &region[skip..] {
             put(out, l)?;
         }
-        // The last line alone is too tall: its end still shows, so a long
-        // prompt keeps its answer choices.
+        // The last line alone is too tall: keep its end, where a prompt has its answer choices.
         if skip == region.len()
             && room > 0
             && let Some(whole) = region.last()
@@ -104,20 +89,17 @@ impl Region {
             put(out, &end)?;
             self.drawn = vec![end];
         }
-        // Rows the last frame had and this one has not.
         queue!(out, Clear(ClearType::FromCursorDown))?;
         self.height = u16::try_from(used).unwrap_or(u16::MAX);
         write!(out, "\x1b[?2026l")?;
         out.flush()
     }
 
-    /// Erase the last region and print `lines` for good.
     pub fn close(&mut self, out: &mut impl Write, lines: &[String]) -> io::Result<()> {
         self.erase(out)?;
         self.leave(out, lines)
     }
 
-    /// Keep the last region on screen and print `lines` under it.
     pub fn leave(&mut self, out: &mut impl Write, lines: &[String]) -> io::Result<()> {
         for l in lines {
             put(out, l)?;
@@ -129,7 +111,6 @@ impl Region {
         out.flush()
     }
 
-    /// The terminal's width now, for the next erase.
     pub fn resize(&mut self, cols: u16) {
         self.cols = cols;
     }
@@ -144,20 +125,18 @@ impl Region {
         if up > 0 {
             queue!(out, MoveUp(up))?;
         }
-        // No erase to the screen's end from here: from the top row that is
-        // a whole-screen clear, which tmux and others push into scrollback,
-        // a copy per frame. Each line clears its own row as it is written.
+        // No erase to the screen's end from the top row: tmux and others push that into scrollback,
+        // a copy per frame.
         write!(out, "\r")
     }
 }
 
-/// One line over whatever was on its row: the row cleared first, the rest
-/// of its last wrapped row after.
+/// Clears its own row first, and the rest of its last wrapped row after.
 fn put(out: &mut impl Write, l: &str) -> io::Result<()> {
     write!(out, "\x1b[2K{l}\x1b[K\r\n")
 }
 
-/// The visible characters of `line`, colour escapes left out.
+/// Leaves colour escapes out.
 fn visible(line: &str) -> impl Iterator<Item = char> + '_ {
     let mut esc = false;
     line.chars().filter(move |&c| match (esc, c) {
@@ -173,8 +152,7 @@ fn visible(line: &str) -> impl Iterator<Item = char> + '_ {
     })
 }
 
-/// Terminal rows `line` takes at `cols` columns. A wide character that does
-/// not fit at the end of a row starts the next one, as terminals do.
+/// A wide character that does not fit at the end of a row starts the next one, as terminals do.
 fn rows_of(line: &str, cols: u16) -> usize {
     let cols = usize::from(cols.max(1));
     let (mut rows, mut col) = (1, 0);
@@ -188,7 +166,7 @@ fn rows_of(line: &str, cols: u16) -> usize {
     rows
 }
 
-/// The end of `line` that fits in `room` rows of `cols`, without colour.
+/// The end of `line` that fits, without colour.
 fn tail_fit(line: &str, room: usize, cols: u16) -> String {
     let chars: Vec<char> = visible(line).collect();
     let mut start = chars.len();
@@ -202,7 +180,6 @@ fn tail_fit(line: &str, room: usize, cols: u16) -> String {
     chars[start..].iter().collect()
 }
 
-/// The view's output, for the live run and the replay alike.
 pub struct Painter {
     live: bool,
     rows: u16,
@@ -211,13 +188,11 @@ pub struct Painter {
     sent: Delivered,
     /// Plain mode: the unfinished line already printed while pacman waited.
     shown: String,
-    /// Plain mode line end: `\r\n` while raw mode is on — raw mode turns off
-    /// the terminal's own `\n` → `\r\n`, and `| cat` lands there.
+    /// Raw mode turns off the terminal's own `\n` to `\r\n`, so plain lines need `\r\n` there.
     eol: &'static str,
 }
 
 impl Painter {
-    /// `live`: stdout is a terminal of `rows`×`cols`.
     pub fn new(live: bool, rows: u16, cols: u16) -> Self {
         Self {
             live,
@@ -230,22 +205,18 @@ impl Painter {
         }
     }
 
-    /// The terminal's size now: a pane resized mid-run is drawn for and
-    /// erased at its new size, not the one it had at the start.
     pub fn resize(&mut self, rows: u16, cols: u16) {
         self.region.resize(cols);
         self.rows = rows;
         self.cols = cols;
     }
 
-    /// Plain lines end `\r\n`, for while stdin is in raw mode.
+    /// For while stdin is in raw mode.
     pub fn raw(mut self) -> Self {
         self.eol = "\r\n";
         self
     }
 
-    /// A line pacman finished. Plain mode prints it (less the prompt text
-    /// already shown); the live region gets it through the next frame.
     pub fn line(&mut self, out: &mut impl Write, line: &str) -> io::Result<()> {
         if !self.live {
             let rest = line.strip_prefix(self.shown.as_str()).unwrap_or(line);
@@ -255,10 +226,8 @@ impl Painter {
         Ok(())
     }
 
-    /// Plain mode: pacman's unfinished line once it is `idle` (waiting),
-    /// printed without a newline so a piped run still shows the question;
-    /// after that, what the answer adds to it (pacman's echo of the keys
-    /// typed), with a backspace taking a character back.
+    /// Plain mode: no newline, so a piped run still shows the question. Later calls print only what
+    /// the answer changes.
     pub fn prompt(&mut self, out: &mut impl Write, partial: &str, idle: bool) -> io::Result<()> {
         if self.live || partial == self.shown || (self.shown.is_empty() && !idle) {
             return Ok(());
@@ -276,8 +245,7 @@ impl Painter {
         out.flush()
     }
 
-    /// One frame of the live region (plain mode draws none). `idle` =
-    /// pacman's screen tail when it waits for an answer.
+    /// `idle`: pacman's screen tail while it waits for an answer.
     pub fn tick(
         &mut self,
         out: &mut impl Write,
@@ -289,13 +257,12 @@ impl Painter {
         if !self.live {
             return Ok(());
         }
-        // One column short of the edge: a row filled to the last column
-        // sits in the terminal's wrap limbo, and terminals differ there.
+        // One column short of the edge: terminals differ on when a full row wraps.
         let w = self.cols.saturating_sub(1).max(1);
         let (f, d) = frame(run, self.sent, w, self.rows, now, idle, s);
         self.sent = d;
         self.region.draw(out, &f, self.rows, self.cols)?;
-        // Terminal progress (OSC 9;4): the running phase's share done.
+        // Terminal progress (OSC 9;4).
         if let Some(share) = run.progress(now) {
             write!(out, "\x1b]9;4;1;{share}\x07")?;
             out.flush()?;
@@ -303,8 +270,7 @@ impl Painter {
         Ok(())
     }
 
-    /// The end: on exit 0 the region gives way to `lines`; on a failure it
-    /// stays, with `lines` under it.
+    /// A failed run keeps its region on screen, with `lines` under it.
     pub fn close(&mut self, out: &mut impl Write, run: &Run, lines: &[String]) -> io::Result<()> {
         let failed = matches!(run.outcome(), Outcome::Failed(_));
         if !self.live {
@@ -343,12 +309,10 @@ mod tests {
         let mut out = Vec::new();
         r.draw(&mut out, f, rows, 80).unwrap();
         let s = String::from_utf8(out).unwrap();
-        // Every frame is one synchronized update; the tests read inside it.
         assert!(
             s.starts_with("\x1b[?2026h") && s.ends_with("\x1b[?2026l"),
             "{s:?}"
         );
-        // Each frame opens hiding the cursor.
         s["\x1b[?2026h\x1b[?25l".len()..s.len() - "\x1b[?2026l".len()].to_string()
     }
 
@@ -393,15 +357,13 @@ mod tests {
         let mut out = Vec::new();
         r.draw(&mut out, &f, 40, 10).unwrap();
         assert_eq!(r.height, 4);
-        // Only the short line fits under a 3-row terminal.
         r.draw(&mut out, &f, 3, 10).unwrap();
         assert_eq!(r.height, 1);
     }
 
     #[test]
     fn a_narrower_terminal_erases_the_rows_its_lines_rewrapped_onto() {
-        // Two 100-column lines drawn at 120 wide take two rows; at 50 wide
-        // the terminal re-wraps each onto two, so the way up is four.
+        // At 50 wide each 100-column line re-wraps onto two rows, so the way up is four.
         let mut r = Region::new();
         let wide = "x".repeat(100);
         let f = Frame {
@@ -416,7 +378,6 @@ mod tests {
         r.draw(&mut out, &f, 40, 50).unwrap();
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("\x1b[4A"), "{s:?}");
-        // Same width again: two rows each, four up.
         let mut out = Vec::new();
         r.draw(&mut out, &f, 40, 50).unwrap();
         assert!(String::from_utf8(out).unwrap().contains("\x1b[4A"));
@@ -522,20 +483,16 @@ mod tests {
         f.region.push(":: Proceed? [Y/n] ".into());
         f.cursor = true;
         let s = draw(&mut r, &f, 40);
-        // A reverse-video cell after the question; nothing moves back up.
         assert!(
             s.ends_with("[Y/n] \x1b[7m \x1b[27m\x1b[K\r\n\x1b[J"),
             "{s:?}"
         );
-        // The next frame erases the whole region from the row below it.
         let s = draw(&mut r, &frame(&[], 1), 40);
         assert!(s.starts_with("\x1b[2A\r\x1b[2K"), "{s:?}");
     }
 
     #[test]
     fn a_redraw_never_clears_from_the_region_top() {
-        // From the top row, an erase to the screen's end is a whole-screen
-        // clear, which tmux pushes into scrollback: a copy every frame.
         let mut r = Region::new();
         draw(&mut r, &frame(&[], 2), 40);
         let s = draw(&mut r, &frame(&[], 2), 40);

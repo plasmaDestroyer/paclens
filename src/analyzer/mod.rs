@@ -1,7 +1,4 @@
-//! Analysis layer: dep graph, why queries, overlap detection, orphan detection.
-//!
-//! Pure: given the same `ScanResult`, always produces the same output. Never
-//! calls providers or subprocesses, never writes to disk.
+//! Pure: no subprocesses, no disk writes.
 
 pub mod cached;
 pub mod dblock;
@@ -28,6 +25,6 @@ pub use overlap::detect_overlaps;
 pub use pacfiles::PacFile;
 pub use services::{StaleUnit, stale_units};
 pub use why::{Verdict, WhyDetail, WhyReport, tree_lines, why, why_package};
-// Named in bin code only through WhyDetail.tree's type; tests construct it.
+// Named only in tests; the binary reaches it through `WhyDetail`.
 #[allow(unused_imports)]
 pub use why::TreeNode;

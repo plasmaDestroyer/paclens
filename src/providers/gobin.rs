@@ -1,20 +1,10 @@
-//! Binaries installed with `go install` (#16). Go records the module and
-//! version inside each binary (`go version -m`), so the inventory needs no
-//! state file. Everything lives under `$GOPATH/bin` or `$GOBIN`: never
-//! privileged.
-//!
-//! Only a binary built from a published module carries that module's
-//! checksum. One built from a local checkout has `(devel)`, or since Go 1.24
-//! a made-up version, and no checksum. It has nothing to compare against, is
-//! marked `foreign`, and the update step leaves it alone rather than
-//! replacing it with whatever `@latest` resolves to.
+//! Only a binary built from a published module carries a checksum. Local builds have none.
 
 use crate::model::{InstallReason, Package, PendingUpdate, SourceId};
 use crate::providers::{CommandRunner, ProviderError};
 
 pub const GO_BIN: &str = "go";
 
-/// One binary as `go version -m` describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoBinary {
     pub bin: String,
@@ -24,8 +14,7 @@ pub struct GoBinary {
     pub version: Option<String>,
 }
 
-/// Parse `go version -m <dir>`: a `<file>: goX` header per binary, then
-/// tab-indented `path` and `mod` lines among the deps.
+/// A `<file>: goX` header per binary, then tab-indented `path` and `mod` lines.
 pub fn parse_version_m(stdout: &str) -> Vec<GoBinary> {
     let mut out: Vec<GoBinary> = Vec::new();
     for line in stdout.lines() {
@@ -74,7 +63,7 @@ fn run(runner: &dyn CommandRunner, args: &[&str]) -> Result<String, ProviderErro
     Ok(out.stdout)
 }
 
-/// Where `go install` puts binaries: `$GOBIN`, else `$GOPATH/bin`.
+/// `$GOBIN`, else `$GOPATH/bin`.
 fn bin_dir(runner: &dyn CommandRunner) -> Result<String, ProviderError> {
     let env = run(runner, &["env", "GOBIN", "GOPATH"])?;
     let mut lines = env.lines().map(str::trim);
@@ -87,7 +76,7 @@ fn bin_dir(runner: &dyn CommandRunner) -> Result<String, ProviderError> {
     })
 }
 
-/// Has `go install` put anything here? Having go is not having such binaries.
+/// Having go is not having such binaries.
 pub fn present(runner: &dyn CommandRunner) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let runs = |e: std::io::Result<std::fs::DirEntry>| {
@@ -159,9 +148,8 @@ fn latest_versions(
     Ok(updates)
 }
 
-/// Reinstall every binary that came from a published module at `@latest`.
-/// One fixed command, because `update` runs without a scan; a build without
-/// a checksum (`$4`) is skipped so a local checkout is never overwritten.
+/// One fixed command, because `update` runs without a scan. A build without
+/// a checksum (`$4`) is skipped, so a local checkout is never overwritten.
 pub fn update_command() -> Vec<String> {
     let script = r#"d=$(go env GOBIN) && d=${d:-$(go env GOPATH)/bin} || exit 1; [ -d "$d" ] || exit 0; l=$(go version -m "$d") || exit 1; printf '%s\n' "$l" | awk '$1=="path"{p=$2} $1=="mod"&&$4{print p"@latest"}' | xargs -rn1 go install"#;
     vec!["sh".to_string(), "-c".to_string(), script.to_string()]
@@ -233,7 +221,6 @@ mod tests {
         assert_eq!(b[0].version, None);
     }
 
-    /// The real script against a stand-in `go`.
     #[test]
     fn the_update_installs_published_builds_and_reports_a_failure() {
         use std::os::unix::fs::PermissionsExt;
@@ -265,7 +252,7 @@ mod tests {
             !status.success(),
             "a failed install must not look like one that worked"
         );
-        // Not being able to read the builds is no "nothing to do".
+        // Not being able to read the builds is not "nothing to do".
         std::fs::write(
             &go,
             "#!/bin/sh\n[ \"$1\" = version ] && exit 1\necho \"${0%/*}\"\n",

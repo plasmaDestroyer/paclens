@@ -1,7 +1,3 @@
-//! Full auto (#27): the one question it answers, who may be answered, and how
-//! it tells the user that a run waits. Shared by the dashboard's console, the
-//! pacman view and `paclens update --auto`, so they cannot disagree.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -10,13 +6,11 @@ pub const QUIET: Duration = Duration::from_millis(600);
 /// A question that has waited this long is worth a desktop notification.
 pub const NOBODY_CAME: Duration = Duration::from_secs(10);
 pub const YES: &[u8] = b"y\r";
-/// What a shell run writes to its `--auto-session` file while pacman runs
-/// under the live view, and while the AUR helper has the terminal. Nothing
-/// there means a hook or another source: their questions are the user's.
+/// Written to the `--auto-session` file. Nothing there means a hook or another source: their
+/// questions are the user's.
 pub const VIEW: &str = "view";
 pub const HELPER: &str = "helper";
 
-/// What full auto gives up, said before it is turned on (design §4).
 pub fn warning(paru: bool, sudo: bool) -> Vec<&'static str> {
     let mut lines = vec![
         "Updates will run without you: \"Proceed with installation?\" from pacman and paru is answered yes.",
@@ -42,10 +36,8 @@ extern "C" fn note_interrupt(_: libc::c_int) {
     INTERRUPTED.store(true, Ordering::Relaxed);
 }
 
-/// A shell run under full auto leads its session, and a leader that dies
-/// hangs up on whatever is still running. So ^C must not kill it while the
-/// AUR helper cleans up: it is noted here and acted on by
-/// [`stop_if_interrupted`]. Children get the default back when they start.
+/// A session leader that dies hangs up on whatever still runs, so ^C must not kill it while the AUR
+/// helper cleans up. [`stop_if_interrupted`] acts on it.
 pub fn hold_interrupt() {
     // SAFETY: the handler only stores to an atomic.
     unsafe {
@@ -56,13 +48,12 @@ pub fn hold_interrupt() {
     };
 }
 
-/// ^C typed at the live view: it reads the keys itself, so no signal came.
+/// The live view reads the keys itself, so ^C sends no signal there.
 pub fn interrupt_typed() {
     INTERRUPTED.store(true, Ordering::Relaxed);
 }
 
-/// Pass a ^C typed at the view on to the rest of the run, once the view has
-/// given the terminal back: the steps beside it and the ones to come.
+/// Call it once the view has given the terminal back.
 pub fn pass_on_interrupt() {
     if INTERRUPTED.load(Ordering::Relaxed) {
         super::pty::interrupt_group();
@@ -70,16 +61,14 @@ pub fn pass_on_interrupt() {
     }
 }
 
-/// End the run here if ^C came, as it ends an ordinary one.
 pub fn stop_if_interrupted() {
     if INTERRUPTED.load(Ordering::Relaxed) {
         std::process::exit(130);
     }
 }
 
-/// The program asking `line`, when it is the one question full auto answers.
-/// The whole line has to match: a replacement, a removal, a key, a provider
-/// or a PKGBUILD review is the user's to answer (design §3, #27).
+/// The whole line must match: a replacement, removal, key, provider or PKGBUILD review is the
+/// user's to answer.
 pub fn routine_asker(line: &str) -> Option<&'static str> {
     match line {
         ":: Proceed with installation? [Y/n]" => Some("pacman"),
@@ -88,8 +77,8 @@ pub fn routine_asker(line: &str) -> Option<&'static str> {
     }
 }
 
-/// With `NewsOnUpgrade`, paru asks the same words after printing Arch news,
-/// and nothing on the screen tells the two apart (#27).
+/// With `NewsOnUpgrade`, paru asks the same words after printing Arch news, and the screen looks
+/// the same.
 fn paru_may_ask_about_news() -> bool {
     let user = directories::BaseDirs::new().map(|d| d.config_dir().join("paru/paru.conf"));
     [
@@ -103,15 +92,13 @@ fn paru_may_ask_about_news() -> bool {
     .any(|conf| sets_news(&conf))
 }
 
-/// An `Include` may set it too, and is not followed: that counts as set.
+/// An `Include` may set it too and is not followed, so it counts as set.
 fn sets_news(conf: &str) -> bool {
     conf.lines()
         .filter_map(|l| l.split(['=', '#']).next())
         .any(|key| matches!(key.trim(), "NewsOnUpgrade" | "Include"))
 }
 
-/// Is `asker`, somewhere under `root`, the one waiting, and with the routine
-/// question? See [`super::pty::waits_alone`].
 pub fn may_answer(root: u32, asker: &str) -> bool {
     super::pty::waits_alone(root, asker) && !(asker == "paru" && paru_may_ask_about_news())
 }
@@ -124,8 +111,8 @@ pub fn notify_waiting() {
     notify(&["The update is waiting for your answer"]);
 }
 
-/// A reboot is due since this update. Nothing where a distribution's own hook
-/// (cachyos-reboot-required, eos-reboot-recommended) already says so.
+/// Silent where a distribution's own hook (cachyos-reboot-required, eos-reboot-recommended) already
+/// says so.
 pub fn notify_reboot(
     update: &crate::config::schema::Update,
     note: &str,
@@ -139,7 +126,7 @@ pub fn notify_reboot(
         .then(|| notify(&["--icon=system-reboot", "--urgency=critical", note]))
 }
 
-/// Best effort, and off this thread: the terminal says it too.
+/// Best effort: the terminal says it too.
 fn notify(args: &[&str]) -> std::thread::JoinHandle<()> {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     std::thread::spawn(move || {

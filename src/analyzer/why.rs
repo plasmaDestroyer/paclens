@@ -1,11 +1,4 @@
-//! The `why` query (design §8): why is this package installed,
-//! what happens if it is removed, with a cautious verdict.
-//!
-//! Pure — reads only the scan and the pre-built graph. Decision recorded in
-//! design §13: **zero reverse deps over confirmed data ⇒ `likely safe`
-//! regardless of install reason** ('s canonical example shows an
-//! explicit leaf as likely safe; §7.3's dependency-only wording lost). When
-//! data is incomplete the verdict is `unclear` — never guessed (P2/P3).
+//! With incomplete data the verdict is `Unclear`, never a guess.
 
 use crate::analyzer::DepGraph;
 use crate::fuzzy;
@@ -29,10 +22,7 @@ impl std::fmt::Display for Verdict {
     }
 }
 
-/// The two shapes a `why` answer takes (unified across sources);
-/// an unknown name gets a fuzzy suggestion.
-// ponytail: one report per call, so the size gap costs nothing; box if a
-// Vec<WhyReport> ever appears.
+// One report per call, so the size gap costs nothing.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WhyReport {
@@ -47,43 +37,32 @@ pub enum WhyReport {
 pub struct WhyDetail {
     pub package: String,
     pub source_id: SourceId,
-    /// What this package's source can answer — the renderers read this
-    /// instead of recognising source ids (design §13, 2026-09-07).
     pub caps: crate::model::SourceCapabilities,
-    /// Flatpak runtime (never true for pacman or flatpak apps).
     pub runtime: bool,
     pub reason: InstallReason,
-    /// Direct reverse deps — removing the package breaks these.
     pub required_by: Vec<String>,
-    /// Everything transitively above (capped at `max_depth`).
+    /// Capped at `max_depth`.
     pub transitive_required_by: Vec<String>,
     /// Hops up to the nearest explicitly installed package (0 = itself).
     pub depth_from_explicit: Option<u32>,
-    /// Direct deps that would be orphaned (their only requirer is this).
+    /// Direct deps whose only requirer is this package.
     pub would_remove: Vec<String>,
-    /// Reverse-dep chain as a tree: each root is
-    /// a direct requirer, children are *their* requirers, every edge labeled.
+    /// Each root is a direct requirer, its children are their requirers.
     pub tree: Vec<TreeNode>,
-    /// Source-specific warnings: AUR PKGBUILD review, VCS
-    /// build-snapshot versions. Rendered verbatim by the CLI and the TUI.
     pub caveats: Vec<String>,
-    /// The AUR page's comments, where breakage is reported first (#33). A
-    /// link only: the comments are on a web page with no API.
+    /// Only a link: the AUR has no API for comments.
     pub comments: Option<String>,
     pub downgrades: Vec<super::cached::Downgrade>,
-    /// The commands it installs, for a source with no dependency graph —
-    /// where they are most of what there is to say (#18).
+    /// Filled only for a source with no dependency graph.
     pub commands: Vec<String>,
-    /// Its commands that another source installed too, and which runs (#18).
+    /// Its commands that another source installed too, and which copy runs.
     pub copies: Vec<String>,
     pub verdict: Verdict,
     pub confidence: Confidence,
 }
 
-/// One node of the reverse-dependency tree. `confidence` labels the edge from
-/// the parent (pacman edges Confirmed, flatpak app → runtime edges Inferred).
-/// `truncated` counts children hidden by the branch cap — shown as
-/// "… n more", never silently dropped (P3).
+/// `confidence` labels the edge from the parent.
+/// `truncated` counts siblings hidden by the branch cap.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TreeNode {
     pub name: String,
@@ -92,12 +71,9 @@ pub struct TreeNode {
     pub truncated: usize,
 }
 
-/// Display caps: the tree explains, it does not enumerate — the transitive
-/// list already carries the full set.
 const TREE_DEPTH: u32 = 3;
 const TREE_BRANCH: usize = 5;
 
-/// Build the reverse-dep tree upward from `name`, cycle-safe along each path.
 fn reverse_tree(graph: &DepGraph, name: &str, depth: u32, path: &mut Vec<String>) -> Vec<TreeNode> {
     if depth == 0 {
         return Vec::new();
@@ -134,18 +110,14 @@ fn reverse_tree(graph: &DepGraph, name: &str, depth: u32, path: &mut Vec<String>
     nodes
 }
 
-/// One renderable tree row: the drawing prefix (built from the caller's
-/// glyphs), the package name, and the edge confidence. Siblings hidden by the
-/// branch cap get a row of their own, "… n more", with no confidence.
+/// `confidence` is `None` for a "… n more" row.
 pub struct TreeLine {
     pub prefix: String,
     pub name: String,
     pub confidence: Option<Confidence>,
 }
 
-/// Flatten a reverse-dep tree into drawable rows. `glyphs` = (branch, last,
-/// pipe, blank), so the CLI and the TUI render the exact same structure with
-/// their own character sets (P5).
+/// `glyphs` = (branch, last, pipe, blank).
 pub fn tree_lines(nodes: &[TreeNode], glyphs: (&str, &str, &str, &str)) -> Vec<TreeLine> {
     let mut out = Vec::new();
     flatten(nodes, "", glyphs, &mut out);
@@ -174,13 +146,9 @@ fn flatten(nodes: &[TreeNode], indent: &str, g: (&str, &str, &str, &str), out: &
     }
 }
 
-/// AUR-specific warnings. Advisory wording only — never
-/// blocks anything.
 fn caveats_for(pkg: &crate::model::Package) -> Vec<String> {
     let mut out = Vec::new();
-    // A crate installed from a local path or a git checkout has no published
-    // version to compare against, so "up to date" is not a claim anyone can
-    // make about it — the same shape as an AUR `-git` package.
+    // A crate from a local path or git has no published version to compare against.
     if pkg.source_id == SourceId::cargo() {
         if pkg.foreign {
             out.push(
@@ -193,8 +161,7 @@ fn caveats_for(pkg: &crate::model::Package) -> Vec<String> {
     if pkg.source_id != SourceId::aur() {
         return out;
     }
-    // No generic "review the PKGBUILD" line: the helper shows the diff itself
-    // during the update, and a caveat on every AUR package is furniture.
+    // No "review the PKGBUILD" line: the helper shows the diff itself during the update.
     const VCS: [&str; 5] = ["-git", "-svn", "-hg", "-bzr", "-cvs"];
     if VCS.iter().any(|s| pkg.name.ends_with(s)) {
         out.push(
@@ -226,10 +193,6 @@ pub fn why_package(
     max_depth: u32,
 ) -> WhyReport {
     let name = pkg.name.as_str();
-    // What this source can answer decides the shape of the report: an absent
-    // capability removes a section, it never prints an empty one and never
-    // fabricates it (design §13, 2026-09-07). The AUR is libalpm too, so it
-    // answers exactly what pacman does.
     let mut caps = scan.capabilities(&pkg.source_id);
     let edges = graph.required_by_edges(name);
     let required_by: Vec<String> = edges.iter().map(|(n, _)| n.clone()).collect();
@@ -237,7 +200,7 @@ pub fn why_package(
         .requires(name)
         .into_iter()
         .filter(|dep| {
-            // Orphanable: pacman dependency-installed, or a flatpak runtime.
+            // Orphanable: installed as a dependency, or a flatpak runtime.
             let dep_orphanable = scan.packages.iter().any(|p| {
                 &p.name == dep && (p.install_reason == InstallReason::Dependency || p.runtime)
             });
@@ -245,11 +208,8 @@ pub fn why_package(
         })
         .collect();
 
-    // Conservative verdicts (P2). pacman with an unknown install reason means
-    // incomplete data → Unclear (flatpaks always scan as Unknown reason — the
-    // graph, not libalpm reasons, decides for them). A verdict resting on
-    // graph edges wears the worst edge label; a runtime leaf is still only
-    // Inferred-safe because the grouping data itself is inferred.
+    // An unknown reason means incomplete data, except for flatpak, where it is always unknown.
+    // An unused runtime is only Inferred safe because the app → runtime edges are inferred.
     let worst_edge = edges
         .iter()
         .map(|(_, c)| *c)
@@ -328,10 +288,6 @@ mod tests {
         }
     }
 
-    /// firefox(E)→{glibc, onlyffdep}; bash(E, provides sh)→readline(D)→glibc(D);
-    /// scripter(D)→virtual sh; onlyffdep(D) required only by firefox;
-    /// mystery(?) reason unknown; flatpak app → runtime, plus an unused
-    /// runtime leaf.
     fn scan() -> ScanResult {
         let mut app = pkg(
             "org.gnome.Calculator",
@@ -433,8 +389,6 @@ mod tests {
 
     #[test]
     fn a_source_the_scan_does_not_list_gets_a_report_that_claims_nothing() {
-        // The capability lookup's fallback, pinned: a package whose source
-        // has no row claims nothing rather than being read as alpm-shaped.
         let mut scan = scan();
         scan.sources.clear();
         let graph = DepGraph::build(&scan);
@@ -460,8 +414,7 @@ mod tests {
         assert_eq!(p.verdict, Verdict::LikelySafe);
         assert_eq!(p.confidence, Confidence::Confirmed);
         assert_eq!(p.depth_from_explicit, Some(0));
-        // Removing firefox orphans onlyffdep (its only requirer) but NOT
-        // glibc (readline also needs it).
+        // glibc stays: readline also needs it.
         assert_eq!(p.would_remove, vec!["onlyffdep"]);
     }
 
@@ -480,7 +433,6 @@ mod tests {
 
     #[test]
     fn virtual_provider_sees_its_consumer() {
-        // scripter depends on virtual "sh" → bash must list it.
         let p = detail("bash");
         assert_eq!(p.required_by, vec!["scripter"]);
         assert_eq!(p.verdict, Verdict::IsADependency);
@@ -495,13 +447,11 @@ mod tests {
 
     #[test]
     fn orphaned_dependency_is_likely_safe() {
-        // scripter: dependency-installed, nothing requires it.
         let p = detail("scripter");
         assert_eq!(p.reason, InstallReason::Dependency);
         assert_eq!(p.verdict, Verdict::LikelySafe);
     }
 
-    // --- flatpak relationship model ---
     #[test]
     fn flatpak_app_is_a_confirmed_safe_leaf_that_orphans_its_runtime() {
         let p = detail("org.gnome.Calculator");
@@ -510,7 +460,6 @@ mod tests {
         assert!(p.required_by.is_empty());
         assert_eq!(p.verdict, Verdict::LikelySafe);
         assert_eq!(p.confidence, Confidence::Confirmed);
-        // Its runtime's only user is this app → would be left unused.
         assert_eq!(p.would_remove, vec!["org.gnome.Platform"]);
     }
 
@@ -521,7 +470,6 @@ mod tests {
         assert_eq!(p.required_by, vec!["org.gnome.Calculator"]);
         assert_eq!(p.verdict, Verdict::IsADependency);
         assert_eq!(p.confidence, Confidence::Inferred, "worst edge label wins");
-        // The tree wears the same inferred edge label.
         assert_eq!(p.tree.len(), 1);
         assert_eq!(p.tree[0].name, "org.gnome.Calculator");
         assert_eq!(p.tree[0].confidence, Confidence::Inferred);
@@ -529,7 +477,6 @@ mod tests {
 
     #[test]
     fn unused_runtime_is_only_inferred_safe() {
-        // The grouping data is inferred, so "nothing uses it" is too.
         let p = detail("org.kde.Platform");
         assert_eq!(p.verdict, Verdict::LikelySafe);
         assert_eq!(p.confidence, Confidence::Inferred);
@@ -537,8 +484,6 @@ mod tests {
 
     #[test]
     fn flatpak_unknown_reason_never_triggers_unclear() {
-        // Flatpaks always scan with an Unknown install reason; the pacman
-        // Unclear rule must not fire for them.
         assert_ne!(detail("org.gnome.Calculator").verdict, Verdict::Unclear);
         assert_ne!(detail("org.gnome.Platform").verdict, Verdict::Unclear);
     }
@@ -565,7 +510,6 @@ mod tests {
         }
     }
 
-    // --- AUR caveats ---
     #[test]
     fn aur_packages_follow_alpm_rules_without_a_generic_caveat() {
         let mut s = scan();
@@ -576,9 +520,8 @@ mod tests {
         let WhyReport::Found(d) = why(&s, &g, "timr-bin", 20) else {
             panic!("expected found")
         };
-        // The helper shows the PKGBUILD diff itself; no caveat repeats that.
         assert!(d.caveats.is_empty(), "{:?}", d.caveats);
-        assert_eq!(d.verdict, Verdict::LikelySafe); // alpm leaf rules apply
+        assert_eq!(d.verdict, Verdict::LikelySafe);
     }
 
     #[test]
@@ -615,14 +558,11 @@ mod tests {
         assert!(detail("org.gnome.Calculator").caveats.is_empty());
     }
 
-    // --- reverse-dep tree ---
     #[test]
     fn tree_nests_requirers_with_confirmed_edges() {
         let p = detail("glibc");
-        // Direct requirers as roots (sorted): firefox, readline.
         let names: Vec<&str> = p.tree.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, vec!["firefox", "readline"]);
-        // readline is required by bash → nested child.
         let readline = &p.tree[1];
         assert_eq!(readline.children.len(), 1);
         assert_eq!(readline.children[0].name, "bash");
@@ -646,7 +586,6 @@ mod tests {
         let WhyReport::Found(p) = report else {
             panic!("expected found")
         };
-        // b requires a; a requires b would loop — cut as a back-edge.
         assert_eq!(p.tree.len(), 1);
         assert_eq!(p.tree[0].name, "b");
         assert!(p.tree[0].children.is_empty());
@@ -669,14 +608,11 @@ mod tests {
         };
         assert_eq!(p.tree.len(), 5, "branch cap");
         let hidden: usize = p.tree.iter().map(|n| n.truncated).sum();
-        // 10 requirers total (firefox, readline + 8 users) → 5 hidden.
         assert_eq!(hidden, 5);
     }
 
     #[test]
     fn hidden_siblings_get_a_row_of_their_own() {
-        // "… n more" sat at the end of the last shown name and read as that
-        // package's own count. It is the siblings' row, drawn as one.
         let tree = vec![TreeNode {
             name: "a".to_string(),
             confidence: Confidence::Confirmed,

@@ -1,25 +1,13 @@
-//! Privilege escalation model (design §11): check for `sudo`, `doas`,
-//! `pkexec` in that order and use the first one found. If none exists,
-//! privileged steps are skipped with a clear reason — paclens never guesses,
-//! never caches credentials, never runs a privileged daemon (design §11).
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub(crate) const CANDIDATES: [&str; 3] = ["sudo", "doas", "pkexec"];
 
-/// Every tool `general.privilege_command` may name (#36). The last two are
-/// never picked unasked.
+/// What `general.privilege_command` may name. The last two are never picked unasked.
 pub(crate) const KNOWN: [&str; 5] = ["sudo", "doas", "pkexec", "sudo-rs", "run0"];
 
-/// Will something in this plan ask for a password? Then one `sudo -v`
-/// before the first step answers it for the whole run (2026-09-21).
-///
-/// A helper escalates on its own, so an AUR step needs a password without
-/// being privileged. sudo only: `doas` and `pkexec` have no "authenticate
-/// without running anything" that a later command then finds satisfied —
-/// and no timestamp a keepalive could refresh either.
+/// The AUR helper escalates on its own. Only sudo can authenticate without running a command.
 pub fn worth_priming(plan: &crate::model::ActionPlan, tool: Option<&str>) -> bool {
     tool == Some("sudo")
         && plan.steps.iter().any(|st| {
@@ -28,15 +16,11 @@ pub fn worth_priming(plan: &crate::model::ActionPlan, tool: Option<&str>) -> boo
         })
 }
 
-/// The command that authenticates without running anything, so the one prompt
-/// of the run happens where the reader is looking: before the first step,
-/// rather than deep inside a build's output.
 pub fn prime_command() -> Vec<String> {
     vec!["sudo".to_string(), "-v".to_string()]
 }
 
-/// May this step find sudo unlocked? Root ones, the AUR helper, restarts, and
-/// the user's own hooks. Everything else runs third-party code without it.
+/// Everything else runs third-party code and must not find sudo unlocked.
 pub fn needed_by(step: &crate::model::ActionStep) -> bool {
     use crate::model::ActionKind::{PostHook, PreHook, Restart};
     step.privileged
@@ -44,9 +28,7 @@ pub fn needed_by(step: &crate::model::ActionStep) -> bool {
         || matches!(step.kind, PreHook | PostHook | Restart)
 }
 
-/// The step to lock sudo again after: the last one that needs it, when more
-/// updates or installs follow. Those can run third-party build scripts in the same
-/// terminal. A hook can need sudo too, whatever it is.
+/// The step to lock sudo again after: later updates or installs can run third-party build scripts.
 pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option<usize> {
     use crate::model::ActionKind::{Install, Update};
     if !worth_priming(plan, tool) {
@@ -64,31 +46,19 @@ pub fn lock_after(plan: &crate::model::ActionPlan, tool: Option<&str>) -> Option
         .then_some(last)
 }
 
-/// Keeps the sudo timestamp warm while a run executes, and stops the moment
-/// the run does.
-///
-/// The trade: while it runs, anything running as this user in this terminal
-/// can use sudo without a prompt. It buys one thing: a long build no longer
-/// strands the run on a second password prompt (paru escalates on its own and
-/// is never run under sudo; decision 2026-07-12).
+/// While it runs, anything running as this user in this terminal can use sudo without a prompt.
 pub struct Keepalive {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Keepalive {
-    /// Refresh every `interval` until dropped. `refresh` returns whether the
-    /// timestamp could be refreshed without a prompt; the first failure ends
-    /// the loop rather than repeating it — a system with
-    /// `timestamp_timeout=0` prompts every time and cannot be kept warm, and
-    /// looping there would be a subprocess a minute for nothing.
+    /// The first failure ends the loop: with `timestamp_timeout=0` sudo cannot be kept unlocked.
     pub fn start_with(interval: Duration, refresh: impl Fn() -> bool + Send + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
-            // Wake often, act rarely: a sleeping thread that checks the flag
-            // every 200ms stops with the run instead of up to `interval`
-            // after it.
+            // Short ticks, so the loop ends with the run and not up to `interval` later.
             let tick = Duration::from_millis(200);
             let mut waited = Duration::ZERO;
             while !flag.load(Ordering::Relaxed) {
@@ -110,15 +80,12 @@ impl Keepalive {
         }
     }
 
-    /// The real thing: `sudo -n -v` refreshes the timestamp and never prompts,
-    /// so a lost timestamp ends the loop instead of stealing the terminal.
     pub fn start(interval: Duration) -> Self {
         Self::start_with(interval, refresh)
     }
 }
 
-/// `sudo -n -v`: refresh this terminal's timestamp if it is still valid,
-/// never prompt. `false` means the next sudo here would ask.
+/// Never prompts. `false` means the next sudo here would ask.
 pub fn refresh() -> bool {
     std::process::Command::new("sudo")
         .args(["-n", "-v"])
@@ -131,8 +98,6 @@ pub fn refresh() -> bool {
 }
 
 impl Drop for Keepalive {
-    /// Every exit path — success, failure, interrupt — goes through here,
-    /// because the run owns the value.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
@@ -141,8 +106,6 @@ impl Drop for Keepalive {
     }
 }
 
-/// The configured tool if it is there, else the first candidate — the pure
-/// core, with the PATH probe injected for hermetic tests.
 pub fn pick(configured: &str, available: impl Fn(&str) -> bool) -> Option<&'static str> {
     let named = KNOWN.into_iter().find(|t| *t == configured.trim());
     named
@@ -151,7 +114,6 @@ pub fn pick(configured: &str, available: impl Fn(&str) -> bool) -> Option<&'stat
         .find(|tool| available(tool))
 }
 
-/// Probe PATH for the privilege tool to use.
 pub fn detect(config: &crate::config::Config) -> Option<&'static str> {
     let configured = config.general.privilege_command.trim();
     let tool = pick(configured, crate::providers::binary_on_path);
@@ -201,7 +163,6 @@ mod tests {
             Some(1)
         );
         assert_eq!(at(vec![cargo()], Some("sudo")), None, "never unlocked");
-        // It asks, so it stays in the terminal: locked before it starts.
         let install = |id, root| step(id, root, ActionKind::Install);
         assert_eq!(
             at(
@@ -228,7 +189,7 @@ mod tests {
             true
         });
         std::thread::sleep(Duration::from_millis(700));
-        drop(keepalive); // joins the thread
+        drop(keepalive);
         let after_drop = calls.load(Ordering::Relaxed);
         assert!(
             after_drop >= 2,
@@ -247,8 +208,6 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&calls);
-        // timestamp_timeout=0: every refresh needs a password, so `sudo -n -v`
-        // always fails.
         let keepalive = Keepalive::start_with(Duration::from_millis(200), move || {
             seen.fetch_add(1, Ordering::Relaxed);
             false
@@ -277,8 +236,7 @@ mod tests {
 
     #[test]
     fn detect_finds_a_tool_on_a_normal_system() {
-        // Dev machines running this suite have at least one of the three;
-        // the assertion is only that probing PATH does not panic.
+        // Only that probing PATH does not panic.
         let _ = detect(&crate::config::Config::default());
     }
 }

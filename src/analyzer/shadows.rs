@@ -1,44 +1,30 @@
-//! The same command installed more than once (#18): by pacman in `/usr/bin`
-//! and by cargo, brew, go or uv in their own bin directories. `PATH` decides
-//! which copy runs, and nothing else on the machine says which.
-//!
-//! The scanner lists each source's bin directory and asks pacman who owns
-//! the `/usr/bin` copies; [`find`] turns those facts into the doubled
-//! commands, with every copy in the order `PATH` reaches it.
-
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// One command with two or more copies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shadow {
     pub bin: String,
     /// In `PATH` order; copies in a directory `PATH` never reaches come last.
     pub copies: Vec<Copy>,
-    /// The directory whose `bin` a shell runs: the first on `PATH` holding
-    /// an executable of that name, which need not be any of `copies`.
+    /// The first directory on `PATH` with that executable, which may hold none of `copies`.
     pub runs_dir: Option<String>,
 }
 
-/// One installed copy of a command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Copy {
-    /// The source id: `pacman`, `cargo`, `brew`, `gobin`, `uv`.
     pub source: String,
-    /// The package that installed it, where the source says (pacman, uv).
     pub package: Option<String>,
     pub dir: String,
     pub on_path: bool,
 }
 
 impl Shadow {
-    /// The copy a shell runs; `None` when what runs is none of them.
+    /// `None` when what runs is none of the copies.
     pub fn runs(&self) -> Option<&Copy> {
         let dir = self.runs_dir.as_ref()?;
         self.copies.iter().find(|c| &c.dir == dir)
     }
 
-    /// Who runs, in words: a copy, something else on `PATH`, or nothing.
     fn runner(&self) -> String {
         match (self.runs(), &self.runs_dir) {
             (Some(c), _) => c.label(),
@@ -57,24 +43,21 @@ impl Copy {
     }
 }
 
-/// What the scanner gathered for one source's bin directory.
 pub struct BinDir {
     pub source: String,
     pub dir: PathBuf,
-    /// `(command, package)`; the package is `None` when the source does not
-    /// say which one installed it.
+    /// `(command, package)`; `None` when the source does not say which package.
     pub bins: Vec<(String, Option<String>)>,
 }
 
-/// The formula a brew link points into: `../Cellar/<formula>/<ver>/bin/x`.
+/// A brew link: `../Cellar/<formula>/<ver>/bin/x`.
 pub fn cellar_formula(target: &Path) -> Option<String> {
     let mut parts = target.iter().skip_while(|p| *p != "Cellar");
     parts.next()?;
     Some(parts.next()?.to_string_lossy().into_owned())
 }
 
-/// pacman -Qo counts unowned paths in its exit status. Keep positive
-/// matches even if the database failed to answer some of the other paths.
+/// `pacman -Qo` counts unowned paths in its exit status, so a non-zero one can be complete.
 pub fn parse_owners(
     paths: &[String],
     stdout: &str,
@@ -107,12 +90,8 @@ pub fn parse_owners(
     (owners, pending.is_empty() && code == unowned % 256)
 }
 
-/// Every command found in two or more places. `pacman` holds the
-/// `/usr/bin` copies pacman owns, as `(command, package)`; a `/usr/bin`
-/// file pacman does not own is nobody's and not counted. `path` is `PATH`
-/// with each entry resolved, and `exec(dir, bin)` says whether `dir/bin` is
-/// an executable a shell would run — it decides the winner over the whole
-/// `PATH`, not only over the copies found.
+/// `pacman` holds `(command, package)` for `/usr/bin`; a file there nobody owns is not counted.
+/// `path` entries must be resolved. `exec` picks the winner over all of `PATH`.
 pub fn find(
     dirs: &[BinDir],
     pacman: &[(String, String)],
@@ -152,7 +131,6 @@ pub fn find(
     out
 }
 
-/// Ownership comes from the scan. Precedence belongs to the reader.
 pub fn resolve(shadows: &mut [Shadow], path: &[PathBuf], exec: impl Fn(&Path, &str) -> bool) {
     let pos = |d: &Path| path.iter().position(|p| p == d);
     for s in shadows {
@@ -168,14 +146,12 @@ pub fn resolve(shadows: &mut [Shadow], path: &[PathBuf], exec: impl Fn(&Path, &s
     }
 }
 
-/// Commands grouped by the same set of copies, in `PATH` order:
-/// `(labels, commands, runs)`, largest group first. `runs` is the copy a
-/// shell runs, or the path of whatever else it runs, or empty for nothing.
+/// `(labels, commands, runs)`, largest group first. `runs` is empty when nothing runs.
 pub fn groups(shadows: &[Shadow]) -> Vec<(Vec<String>, Vec<String>, String)> {
     let mut out: Vec<(Vec<String>, Vec<String>, String)> = Vec::new();
     for s in shadows {
         let labels: Vec<String> = s.copies.iter().map(Copy::label).collect();
-        // Something outside the copies runs: per command, so never grouped.
+        // Something outside the copies runs: per command, so never grouped by its path.
         let runs = if s.runs().is_none() && s.runs_dir.is_some() {
             "elsewhere on PATH".to_string()
         } else {
@@ -200,8 +176,6 @@ fn list(bins: &[String]) -> String {
     format!("{}{more}", shown.join(", "))
 }
 
-/// One line per group: the commands, then the copy that runs and the ones
-/// it hides.
 pub fn lines(shadows: &[Shadow]) -> Vec<String> {
     groups(shadows)
         .into_iter()
@@ -228,8 +202,6 @@ pub fn lines(shadows: &[Shadow]) -> Vec<String> {
         .collect()
 }
 
-/// For `why`: this package's commands that another source also installed,
-/// one line per set of other copies, saying which copy runs.
 pub fn for_package(shadows: &[Shadow], pkg: &crate::model::Package) -> Vec<String> {
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
     for s in shadows {
@@ -266,7 +238,6 @@ pub fn for_package(shadows: &[Shadow], pkg: &crate::model::Package) -> Vec<Strin
         .collect()
 }
 
-/// One line for `status`; `overlaps` carries the detail.
 pub fn summary(shadows: &[Shadow]) -> Option<String> {
     let groups = groups(shadows).len();
     (groups > 0).then(|| {
@@ -293,7 +264,6 @@ mod tests {
         }
     }
 
-    /// `find`, with an executable `bin` in exactly the copies' directories.
     fn find_t(dirs: &[BinDir], pacman: &[(String, String)], path: &[PathBuf]) -> Vec<Shadow> {
         let has = |d: &Path, b: &str| {
             (d == Path::new("/usr/bin") && pacman.iter().any(|(p, _)| p == b))

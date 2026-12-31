@@ -1,15 +1,9 @@
-//! Python tools installed with `uv tool install` (#14 — the pipx role, filled
-//! by uv on the reference machine). uv installs and upgrades them under the
-//! user's home, so nothing is privileged.
-
 use crate::model::{InstallReason, Package, PendingUpdate, SourceId};
 use crate::providers::{CommandRunner, ProviderError};
 
 pub const UV_BIN: &str = "uv";
 
-/// `uv tool list`: a `name vX.Y [latest: Z]` line per tool, followed by its
-/// `- binary` lines. Returns the tools (binaries as `provides`) and, where
-/// the `[latest: …]` note is present, the update.
+/// A `name vX.Y [latest: Z]` line per tool, followed by its `- binary` lines.
 pub fn parse(stdout: &str) -> (Vec<Package>, Vec<PendingUpdate>) {
     let mut packages: Vec<Package> = Vec::new();
     let mut updates = Vec::new();
@@ -41,7 +35,6 @@ pub fn parse(stdout: &str) -> (Vec<Package>, Vec<PendingUpdate>) {
             name: name.to_string(),
             version: version.to_string(),
             source_id: SourceId::uv(),
-            // Every tool was asked for by name.
             install_reason: InstallReason::Explicit,
             size_bytes: None,
             description: None,
@@ -62,8 +55,6 @@ pub fn parse(stdout: &str) -> (Vec<Package>, Vec<PendingUpdate>) {
     (packages, updates)
 }
 
-/// One call answers both questions: `--outdated` lists every tool and marks
-/// the ones with a newer release.
 pub fn scan(
     runner: &dyn CommandRunner,
 ) -> Result<(Vec<Package>, Vec<PendingUpdate>), ProviderError> {
@@ -76,7 +67,6 @@ pub fn scan(
     )
 }
 
-/// `uv tool upgrade --all`. Asks nothing.
 pub fn update_command() -> Vec<String> {
     vec![
         UV_BIN.to_string(),

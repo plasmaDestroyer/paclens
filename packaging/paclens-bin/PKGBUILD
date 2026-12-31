@@ -11,7 +11,7 @@ license=('MIT')
 # how it was compiled, not what it needs. pacman-contrib is not optional:
 # checkupdates is what makes update counts accurate rather than a reading of a
 # possibly-stale local sync db, and paccache is what makes the reclaimable
-# cache figure honest (design §3).
+# cache figure honest.
 depends=('gcc-libs' 'glibc' 'pacman' 'pacman-contrib')
 # No makedepends at all. Not needing a 292 MiB Rust toolchain to install a
 # 1 MiB program is the entire reason this package exists.

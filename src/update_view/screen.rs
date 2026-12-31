@@ -1,9 +1,5 @@
-//! Settles terminal output into finished lines, the way a terminal shows them.
-
-/// Feeds pty bytes through a vt100 screen and hands back each line once a
-/// `\n` finishes it, as the terminal would show it after every `\r` redraw.
-/// Parser height. Independent of the pty size: pacman moves the cursor only
-/// relatively, so a tall screen just keeps long wrapped lines whole.
+/// Not the pty height: pacman moves the cursor only relatively, so a tall screen keeps wrapped
+/// lines whole.
 const ROWS: u16 = 1000;
 
 pub struct Settler {
@@ -14,21 +10,18 @@ pub struct Settler {
 impl Settler {
     pub fn new(cols: u16) -> Self {
         Self {
-            // ponytail: a line longer than ROWS x cols loses its start;
-            // reading vt100 scrollback is the upgrade path.
+            // A line longer than ROWS x cols loses its start.
             parser: vt100::Parser::new(ROWS, cols, 0),
             cols,
         }
     }
 
-    /// Follow the pty's new width, so cursor-relative redraws land where
-    /// pacman meant them.
+    /// At the old width, pacman's cursor-relative redraws would land on the wrong rows.
     pub fn resize(&mut self, cols: u16) {
         self.parser.screen_mut().set_size(ROWS, cols);
         self.cols = cols;
     }
 
-    /// Lines completed by a `\n` in `bytes`, trailing whitespace trimmed.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<String> {
         self.feed_styled(bytes)
             .into_iter()
@@ -36,8 +29,7 @@ impl Settler {
             .collect()
     }
 
-    /// As [`Settler::feed`], each line with its colours too: `(plain, styled)`.
-    /// The plain text is what gets classified; the styled one is what is shown.
+    /// `(plain, styled)` for each line.
     pub fn feed_styled(&mut self, bytes: &[u8]) -> Vec<(String, String)> {
         let mut lines = Vec::new();
         let mut segments = bytes.split(|&b| b == b'\n').peekable();
@@ -51,8 +43,6 @@ impl Settler {
         lines
     }
 
-    /// [`Self::cursor_line`] with SGR codes for the cells' colours and
-    /// weight, ending in a reset; trailing blanks dropped.
     fn cursor_line_styled(&self) -> String {
         let screen = self.parser.screen();
         let (row, _) = screen.cursor_position();
@@ -61,7 +51,7 @@ impl Settler {
             top -= 1;
         }
         let mut out = String::new();
-        let mut keep = 0; // `out` up to the last visible character
+        let mut keep = 0;
         let mut attrs = Sgr::default();
         for r in top..=row {
             for c in 0..self.cols {
@@ -92,13 +82,11 @@ impl Settler {
         out
     }
 
-    /// The unfinished line under the cursor, trimmed, wrapped rows joined.
     pub fn partial(&self) -> String {
         self.cursor_line()
     }
 
-    /// The last `n` non-empty visible rows, trimmed. Rows below the cursor
-    /// count too: a cursor move up does not erase them.
+    /// Rows below the cursor count too: a cursor move up does not erase them.
     pub fn tail(&self, n: usize) -> Vec<String> {
         let rows: Vec<String> = self.parser.screen().rows(0, self.cols).collect();
         let mut tail: Vec<String> = rows
@@ -113,7 +101,6 @@ impl Settler {
         tail
     }
 
-    /// The cursor row joined with every row that soft-wrapped into it.
     fn cursor_line(&self) -> String {
         let screen = self.parser.screen();
         let (row, _) = screen.cursor_position();
@@ -128,7 +115,6 @@ impl Settler {
     }
 }
 
-/// The look of one cell, as far as the view repeats it.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 struct Sgr {
     fg: vt100::Color,
@@ -153,7 +139,6 @@ impl Sgr {
         }
     }
 
-    /// A full reset, then this look: simple and never wrong.
     fn write(&self, out: &mut String) {
         let mut codes = vec!["0".to_string()];
         for (on, code) in [
@@ -182,8 +167,8 @@ impl Sgr {
     }
 }
 
-/// The whole fixture recording settled at its recorded width (178 cols):
-/// header line skipped, untimed `Script done` footer left out.
+/// 178 is the recorded width. The typescript has a header line, and an untimed footer after the
+/// last chunk.
 #[cfg(test)]
 pub(crate) fn fixture_lines() -> Vec<String> {
     let out: &[u8] = include_bytes!("../../tests/fixtures/pacman-run/2026-10-16.out");

@@ -1,13 +1,12 @@
-//! Terminal-native ink and paper. Only focus, outcomes and warnings carry colour.
+//! Only focus, outcomes and warnings carry colour.
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 
 use crate::config::ColorTheme;
 use crate::glyphs::{ASCII, Glyphs, UNICODE};
 
-// From the upstream Catppuccin, Rosé Pine, Everforest, Gruvbox, Nord,
-// Kanagawa and Flexoki palettes. Adjusted accents for text contrast.
-// Columns: background, selected row, line, text, dim, focus, warning, ok, error.
+// Upstream palettes, accents adjusted for text contrast. Columns:
+// background, selected row, line, text, dim, focus, warning, ok, error.
 #[rustfmt::skip]
 fn palette(name:&str)->Option<[u32;9]>{
     Some(match name {
@@ -40,35 +39,23 @@ pub const ASCII_BORDER: border::Set<'static> = border::Set {
     horizontal_bottom: "-",
 };
 
-/// A resolved set of styles, borders, and glyphs for one render pass.
 #[derive(Debug, Clone)]
 pub struct Theme {
     pub choice: ColorTheme,
     pub border_set: border::Set<'static>,
     pub glyphs: Glyphs,
-    /// Bold title text ("paclens · dashboard").
     pub title: Style,
-    /// Default body text.
     pub primary: Style,
-    /// Secondary / meta text (timestamps, footer hints).
     pub dim: Style,
-    /// The one number that matters: pending updates.
+    /// Pending updates.
     pub accent: Style,
-    /// A source is available.
     pub success: Style,
-    /// A source is unavailable (muted, not alarming).
     pub unavailable: Style,
-    /// A failed step / error (alarming, sparingly used).
     pub error: Style,
-    /// Border lines.
     pub border: Style,
-    /// The selected table row.
     pub selected: Style,
-    /// The table header row.
     pub header: Style,
-    /// The title of an inner pane.
     pub pane_title: Style,
-    /// A key in a hint line.
     pub key: Style,
     /// The border of the pane the keys go to.
     pub focus: Style,
@@ -125,7 +112,6 @@ impl Theme {
         self.choice != ColorTheme::None
     }
 
-    /// The colour palette.
     pub fn dark() -> Self {
         Theme {
             choice: ColorTheme::Terminal,
@@ -141,8 +127,7 @@ impl Theme {
             unavailable: Style::new().add_modifier(Modifier::DIM),
             error: Style::new().fg(Color::Red),
             border: Style::new().add_modifier(Modifier::DIM),
-            // The palette's own dark shade: reverse video glares, and turned
-            // every coloured cell on the row into a block.
+            // Not reverse video: it turns every coloured cell on the row into a block.
             selected: Style::new()
                 .fg(Color::White)
                 .bg(Color::Black)
@@ -179,8 +164,7 @@ impl Theme {
     }
 }
 
-/// Preview changes only the rendered theme. Keep the starting choice until
-/// the config write succeeds, so even a failed save can still be cancelled.
+/// Keeps the starting choice until the write succeeds, so a failed save can still be cancelled.
 pub struct Picker {
     original: ColorTheme,
     pub index: usize,
@@ -208,7 +192,7 @@ impl Picker {
             failed: false,
         }
     }
-    /// Return true to close the picker.
+    /// True: close the picker.
     pub fn handle(
         &mut self,
         key: super::input::ThemeKey,
@@ -246,10 +230,6 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // `resolve` is asserted via the one observable difference between the no-color
-    // path and the colored path: ASCII vs Unicode glyphs/borders. (dark and light
-    // share an adaptive palette by design, so they are deliberately the same.)
 
     #[test]
     fn no_color_flag_forces_the_ascii_path_over_any_theme() {
@@ -289,12 +269,11 @@ mod tests {
     #[test]
     fn colored_theme_assigns_a_distinct_hue_per_meaning() {
         let t = Theme::dark();
-        // Each meaning gets its own suitable color, and no two collide.
-        assert_eq!(t.accent.fg, Some(Color::Yellow)); // pending updates
-        assert_eq!(t.success.fg, Some(Color::Green)); // available
+        assert_eq!(t.accent.fg, Some(Color::Yellow));
+        assert_eq!(t.success.fg, Some(Color::Green));
         assert_eq!(t.focus.fg, Some(Color::Cyan));
         assert_eq!(t.selected.bg, Some(Color::Black));
-        assert_eq!(t.error.fg, Some(Color::Red)); // failed step
+        assert_eq!(t.error.fg, Some(Color::Red));
         assert_ne!(t.accent.fg, t.success.fg);
         assert_ne!(t.accent.fg, t.selected.fg);
         assert_ne!(t.success.fg, t.selected.fg);

@@ -1,18 +1,7 @@
-//! Package source identity (design §7, §4.2).
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Newtype wrapper for source identifiers.
-///
-/// Canonical values: `pacman`, `aur`, `flatpak`. **One id per tool that keeps
-/// packages up to date** (design §13, 2026-09-07) — flatpak installs it and
-/// flatpak updates it, so user and system scope are one source; the scope is a
-/// property of the package, and of the step that updates it.
-///
-/// Ids are flat on purpose. `flatpak-user` and `flatpak-system` used to exist,
-/// and seven production sites asked about them by prefix — which is how a
-/// source's behaviour came to be read out of its name.
+/// One id per tool that updates packages. Flatpak's user and system scope are one source.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SourceId(pub String);
 
@@ -71,21 +60,16 @@ impl std::fmt::Display for SourceId {
     }
 }
 
-/// A package source, as recorded in a scan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub id: SourceId,
     pub kind: SourceKind,
-    /// Was the source's binary found on PATH at scan time?
     pub available: bool,
     pub last_scanned: Option<DateTime<Utc>>,
-    /// False when update counts came from a possibly-stale local index
-    /// (pacman without checkupdates, design §13 2026-07-05; brew and fwupd,
-    /// whose scans never refresh theirs, #17).
+    /// False when update counts came from a possibly stale local index.
     #[serde(default = "default_true")]
     pub accurate_updates: bool,
-    /// A command failed during this source's scan. Counts from that lane are
-    /// incomplete and must not be presented as zero.
+    /// Counts from a failed scan are incomplete and must not be shown as zero.
     #[serde(default)]
     pub scan_error: Option<String>,
 }
@@ -94,15 +78,13 @@ impl Source {
     pub fn unchecked(&self) -> bool {
         self.available && self.last_scanned.is_none()
     }
-    /// No trustworthy update count came back from this source.
     pub fn updates_unknown(&self) -> bool {
         self.scan_error.is_some()
             || self.unchecked()
             || (self.last_scanned.is_some() && !self.available)
     }
 
-    /// The count is real but read against a cached index, so it is a floor:
-    /// shown as `N+`, never as "up to date" (#17).
+    /// Read against a cached index, so the count is a floor: `N+`, never "up to date".
     pub fn counts_floor(&self) -> bool {
         self.available
             && !self.accurate_updates
@@ -118,70 +100,34 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceKind {
     Pacman,
-    /// Foreign (AUR) packages: installed through libalpm like pacman's, but
-    /// updated via paru.
+    /// Foreign packages: installed through libalpm, updated by an AUR helper.
     Aur,
-    /// Both scopes. One tool updates them, so they are one source; which
-    /// scope a package lives in rides on the package (design §13).
     Flatpak,
-    /// Crates installed with `cargo install`, living under `$HOME` — never
-    /// privileged, and known from cargo's own `.crates2.json` rather than
-    /// from whatever happens to be in `~/.cargo/bin` (rustup owns most of
-    /// that).
     Cargo,
-    /// Rust toolchains, installed and updated by rustup (#12).
     Rustup,
-    /// Homebrew formulae (#17).
     Brew,
-    /// Firmware through fwupd/LVFS (#15), report-only.
     Fwupd,
-    /// Global npm packages you installed (#13); pacman's are left out.
+    /// Global npm packages the user installed; pacman's are left out.
     Npm,
-    /// Binaries installed with `go install` (#16).
+    /// Binaries installed with `go install`.
     GoBin,
-    /// Python tools installed with `uv tool install` (#14).
     Uv,
     Pipx,
 }
 
-/// What a screen may ask a source about (design §13, 2026-09-07).
-///
-/// Four questions, because four is what the screens branch on today. They
-/// used to be asked as `is_alpm(source_id)` — a predicate standing in for two
-/// unrelated facts, which would have had to lie about a source like cargo:
-/// real versions and sizes, no install reasons, no dependents.
-///
-/// A capability is added when a screen already asks it, never in advance. A
-/// capability that lies is worse than a predicate that is narrow: claiming an
-/// install reason a source does not record makes `why` print "installed as a
-/// dependency" about a package with no such concept, which is exactly the
-/// confident wrong answer §3 forbids.
+/// Claim only what the source records: a wrong claim makes `why` state something false.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct SourceCapabilities {
-    /// Real dependency edges between installed packages, from the source
-    /// itself. Flatpak's app → runtime edge is inferred by the analyzer, not
-    /// reported by flatpak, so it does not count.
+    /// Edges the source itself reports. Flatpak's app → runtime edge is inferred, so not this.
     pub dependency_graph: bool,
-    /// The source knows why a package is installed. True for a source where
-    /// every install is explicit by construction (cargo) as well as one that
-    /// distinguishes explicit from dependency (pacman) — what it rules out is
-    /// a source that records nothing, where "installed as a dependency" would
-    /// be a fact nobody has.
+    /// Also true where every install is explicit (cargo).
     pub install_reason: bool,
-    /// A package here can become an orphan: installed as a dependency, with
-    /// nothing left requiring it.
     pub orphans: bool,
-    /// The one-line command that removes a single package, when the source
-    /// has one worth printing. `None` where removal is not a one-liner —
-    /// pacman removal goes through the cleanup and migration flows, which
-    /// carry their own rules.
+    /// `None` where removal is not a one-liner: pacman removal has its own flows.
     pub removal_hint: Option<&'static str>,
 }
 
 impl SourceCapabilities {
-    /// What is known about a source that the scan has no row for: nothing.
-    /// Conservative on purpose — a package no source claims stays out of the
-    /// graph and out of the orphan list rather than being assumed alpm-shaped.
     pub const UNKNOWN: SourceCapabilities = SourceCapabilities {
         dependency_graph: false,
         install_reason: false,
@@ -191,11 +137,8 @@ impl SourceCapabilities {
 }
 
 impl SourceKind {
-    /// The one place a source's kind decides what it can answer.
     pub fn capabilities(&self) -> SourceCapabilities {
         match self {
-            // Both are libalpm: real dep data, real install reasons. The AUR
-            // differs in who *updates* it, which is a different question.
             SourceKind::Pacman | SourceKind::Aur => SourceCapabilities {
                 dependency_graph: true,
                 install_reason: true,
@@ -205,28 +148,18 @@ impl SourceKind {
             SourceKind::Flatpak => SourceCapabilities {
                 dependency_graph: false,
                 install_reason: false,
-                // A runtime nothing uses is unused, not orphaned: flatpak
-                // records no reason, so "installed as a dependency" is not a
-                // fact anyone here has.
+                // An unused runtime is not an orphan: flatpak records no install reason.
                 orphans: false,
                 removal_hint: Some("flatpak uninstall"),
             },
-            // No dependency edges between installed crates, and nothing is
-            // ever installed on another crate's behalf — so no orphans
-            // either. It *does* record an install reason, though: every crate
-            // cargo installs was asked for by name, so the answer is always
-            // "explicit". Saying otherwise sends `why` down the branch for
-            // sources that record nothing, which is flatpak's, and a cargo
-            // crate came out described as a self-contained flatpak app.
+            // Every crate was asked for by name, so the reason is always "explicit".
             SourceKind::Cargo => SourceCapabilities {
                 dependency_graph: false,
                 install_reason: true,
                 orphans: false,
                 removal_hint: Some("cargo uninstall"),
             },
-            // Toolchains: asked for by name, depended on by nothing.
-            // brew knows dependencies and "on request", but paclens does not
-            // ask yet — so it claims neither.
+            // brew knows dependencies and "on request", but paclens does not ask yet.
             SourceKind::Brew => SourceCapabilities {
                 dependency_graph: false,
                 install_reason: false,
@@ -245,7 +178,7 @@ impl SourceKind {
                 orphans: false,
                 removal_hint: Some("uv tool uninstall"),
             },
-            // Removal is deleting the file from the bin dir — no tool to name.
+            // Removal is deleting the file; there is no tool to name.
             SourceKind::GoBin => SourceCapabilities {
                 dependency_graph: false,
                 install_reason: true,
@@ -274,8 +207,6 @@ impl SourceKind {
     }
 }
 
-/// Which flatpak installation a package lives in. A property of the package
-/// (and so of the step that updates or removes it), not of the source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlatpakScope {
     User,
@@ -290,7 +221,6 @@ impl FlatpakScope {
         }
     }
 
-    /// The scope flag every `flatpak` subcommand takes.
     pub fn flag(self) -> &'static str {
         match self {
             FlatpakScope::User => "--user",
@@ -298,8 +228,7 @@ impl FlatpakScope {
         }
     }
 
-    /// System-scope changes touch `/var/lib/flatpak`; user-scope ones stay
-    /// under `~`. The planner reads this when it declares a step's privilege.
+    /// System scope touches `/var/lib/flatpak`; user scope stays under `~`.
     pub fn needs_privilege(self) -> bool {
         self == FlatpakScope::System
     }
@@ -346,9 +275,6 @@ mod tests {
 
     #[test]
     fn cargo_has_no_dependency_data_but_does_know_why_a_crate_is_there() {
-        // The first source with no dependency edges at all. It still records
-        // an install reason — everything was asked for by name — and claiming
-        // otherwise made `why` describe a crate as a flatpak app.
         let caps = SourceKind::Cargo.capabilities();
         assert!(!caps.dependency_graph);
         assert!(caps.install_reason);
@@ -363,8 +289,6 @@ mod tests {
 
     #[test]
     fn one_id_per_tool_that_updates() {
-        // Scope is a property of a package, never an identity: there is no
-        // `flatpak-user` source to ask about by name (design §13).
         let ids = [SourceId::pacman(), SourceId::aur(), SourceId::flatpak()];
         assert!(
             ids.iter().all(|id| !id.as_str().contains('-')),

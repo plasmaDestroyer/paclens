@@ -1,9 +1,5 @@
 use super::*;
 
-/// Runs on the left, the selected one's packages on the right. The
-/// panes follow the cursor rather than a mode: moving down the list changes
-/// what the right pane shows, and ←/→ (or Enter) hands j/k to the other pane
-/// so a 300-package upgrade can be scrolled.
 pub(super) fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let transactions = app.history_transactions();
@@ -15,8 +11,7 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
     let (body, footer) = page(frame, area, theme, "history", facts);
 
     if transactions.is_empty() {
-        // Either the log is unreadable or the tail held nothing — both mean
-        // there is nothing to show, and neither is a claim about the system.
+        // An unreadable log or an empty tail: no claim about the system.
         frame.render_widget(
             Paragraph::new("nothing in the pacman log tail to show")
                 .style(theme.dim)
@@ -45,8 +40,6 @@ pub(super) fn draw_history(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(keys), footer);
 }
 
-/// The transaction list, newest first. A `Table` carries the cursor so the
-/// list scrolls itself — the same thing every other list on screen does.
 pub(super) fn render_transaction_pane(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let focused = app.history_focus() == crate::tui::app::HistoryPane::Transactions;
@@ -60,8 +53,7 @@ pub(super) fn render_transaction_pane(frame: &mut Frame, area: Rect, app: &App) 
         .map(|run| {
             use crate::analyzer::history;
             let summary = theme.glyphs.prose(history::run_summary_compact(run));
-            // The marker leads: a narrow pane truncates the tail, and
-            // "did not complete" is the half of the row that matters.
+            // The marker leads: a narrow pane cuts the tail.
             let incomplete = run.iter().any(|tx| tx.completed.is_none());
             let changes = if incomplete {
                 Span::styled(
@@ -91,9 +83,7 @@ pub(super) fn render_transaction_pane(frame: &mut Frame, area: Rect, app: &App) 
     frame.render_stateful_widget(table, inner, &mut state);
 }
 
-/// The selected transaction's packages, grouped by kind — removals first,
-/// because a removal is what you are hunting when something broke, and it
-/// would otherwise sit below three hundred upgrades.
+/// Removals come first, or they would sit below hundreds of upgrades.
 pub(super) fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App) {
     let theme = &app.theme;
     let Some(run) = app.selected_run() else {
@@ -110,8 +100,7 @@ pub(super) fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App
     frame.render_widget(pane, area);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    // A helper's run is many transactions; the row says so rather than
-    // passing the grouping off as something the log stated (P3).
+    // The grouping is ours, not something the log states.
     if run.len() > 1 {
         let ended = history::run_ended(run)
             .map(|at| at.format("%H:%M").to_string())
@@ -153,8 +142,7 @@ pub(super) fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App
         }
     }
 
-    // Scroll in events, then wrap their versions. The app's cursor counts
-    // logical lines, independent of the current terminal width.
+    // Skip before wrapping: the cursor counts logical lines, whatever the width.
     let height = inner.height as usize;
     let mut shown = wrap_lines(
         lines.into_iter().skip(app.history_scroll()).collect(),
@@ -162,8 +150,7 @@ pub(super) fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App
     );
     let hidden = shown.len().saturating_sub(height);
     shown.truncate(height);
-    // The last visible row becomes the marker rather than sitting on top of
-    // it — a hidden count that hides a package would be its own small lie.
+    // The marker replaces the last row, so its count includes that one.
     if hidden > 0 && !shown.is_empty() {
         let last = shown.len() - 1;
         shown[last] = Line::from(Span::styled(
@@ -173,7 +160,3 @@ pub(super) fn render_transaction_detail(frame: &mut Frame, area: Rect, app: &App
     }
     frame.render_widget(Paragraph::new(shown), inner);
 }
-
-// ---------------------------------------------------------------------------
-// Cleanup screen — one item at a time, never "clean everything"
-// ---------------------------------------------------------------------------

@@ -1,9 +1,3 @@
-//! Scan cache (design §7): the on-disk `ScanResult` and its invalidation rules.
-//!
-//! The cache is a TOML-serialized `ScanResult` at `~/.cache/paclens/scan.toml`.
-//! The dependency graph and overlaps are *not* stored — they are recomputed on
-//! load (design §7). Writes are atomic: write `.tmp`, then `rename`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -17,29 +11,24 @@ use crate::model::{SCHEMA_VERSION, ScanResult};
 
 const CACHE_FILENAME: &str = "scan.toml";
 
-/// The one kind of old scan that is not worth showing.
+/// The one kind of old scan that is never shown.
 pub const OTHER_SCHEMA: &str = "schema version changed";
 
 const PACMAN_DB_DIR: &str = "/var/lib/pacman/local/";
 const MIRROR_FILES: [&str; 2] = ["/etc/pacman.conf", "/etc/pacman.d/mirrorlist"];
 
-/// `~/.cache/paclens`, created (0700) if absent. Home of the scan cache and
-/// the last-run pacman transcript (#81).
 pub fn cache_dir() -> anyhow::Result<PathBuf> {
     let dirs = ProjectDirs::from("", "", "paclens")
         .ok_or_else(|| anyhow!("could not determine the cache directory for this platform"))?;
     private_dir(dirs.cache_dir())
 }
 
-/// A located scan cache. Construct with [`Cache::locate`].
 pub struct Cache {
     path: PathBuf,
 }
 
 impl Cache {
-    /// Resolve `~/.cache/paclens/scan.toml`, create the directory (0700) if
-    /// absent. Readers never touch pending writes. A config of its own asks
-    /// for other sources, so it keeps a scan of its own.
+    /// Another config asks for other sources, so it keeps a scan of its own.
     pub fn locate(config: &Config) -> anyhow::Result<Self> {
         Ok(Self {
             path: cache_dir()?.join(filename(config.file.as_deref())),
@@ -50,8 +39,6 @@ impl Cache {
         &self.path
     }
 
-    /// Read the cached scan. `Ok(None)` if it is absent or corrupt (a corrupt
-    /// cache is logged and treated as a miss, not a hard error).
     pub fn read(&self) -> anyhow::Result<Option<ScanResult>> {
         if !self.path.exists() {
             return Ok(None);
@@ -60,8 +47,8 @@ impl Cache {
             .with_context(|| format!("failed to read cache: {}", self.path.display()))?;
         match toml::from_str::<ScanResult>(&text) {
             Ok(mut scan) => {
-                // A cache written before #17 says brew's and fwupd's counts
-                // were accurate; `status --check` reads it without a rescan.
+                // Older caches call brew's and fwupd's counts accurate, and `status --check` reads
+                // them without a rescan.
                 for s in &mut scan.sources {
                     if crate::providers::simple::for_kind(&s.kind)
                         .is_some_and(|r| r.refresh.is_some())
@@ -78,8 +65,6 @@ impl Cache {
         }
     }
 
-    /// Atomically write the scan: serialize, write `.tmp`, then `rename`
-    /// (design §10).
     pub fn write(&self, scan: &ScanResult) -> anyhow::Result<()> {
         let text = toml::to_string(scan).context("failed to serialize scan cache")?;
         use std::io::Write;
@@ -118,9 +103,6 @@ fn filename(other_config: Option<&str>) -> String {
     format!("scan-{:016x}.toml", hash.finish())
 }
 
-/// Why a cached scan is stale, or `None` if it is still usable. Gathers the
-/// filesystem inputs and defers to [`staleness_with`] for the (pure) rules.
-/// The `--refresh` flag is handled by the caller, before this is reached.
 pub fn staleness(
     scan: &ScanResult,
     cache_path: &Path,
@@ -131,7 +113,7 @@ pub fn staleness(
     if scan.schema_version != SCHEMA_VERSION {
         return Some(OTHER_SCHEMA);
     }
-    // A reboot is what the scan may have asked for.
+    // A reboot may be what the scan asked for.
     if super::boot_time().is_some_and(|boot| boot > scan.scanned_at) {
         return Some("the machine was restarted");
     }
@@ -140,8 +122,7 @@ pub fn staleness(
         config.general.cache_ttl,
         Utc::now(),
         pacman_db_mtime(),
-        // ponytail: the two files reflector / rate-mirrors write; a mirror
-        // list Included from elsewhere waits for the TTL.
+        // What reflector and rate-mirrors write; a list Included from elsewhere waits for the TTL.
         MIRROR_FILES
             .iter()
             .filter_map(|p| mtime(Path::new(p)))
@@ -151,8 +132,6 @@ pub fn staleness(
     )
 }
 
-/// Pure invalidation logic, checked in the order from design §7. Times are
-/// passed in so this is deterministic and unit-testable.
 fn staleness_with(
     scan: &ScanResult,
     ttl_secs: u64,
@@ -170,13 +149,13 @@ fn staleness_with(
     {
         return Some("pacman database changed");
     }
-    // The mirror check names a server; a new list makes that stale (#6).
+    // The mirror check names a server from this list.
     if let Some(t) = mirrors_mtime
         && DateTime::<Utc>::from(t) > scan.scanned_at
     {
         return Some("mirror list changed");
     }
-    // `ttl_secs == 0` means "always re-scan" (config docs).
+    // 0 means always scan again.
     let age = now.signed_duration_since(scan.scanned_at).num_seconds();
     if ttl_secs == 0 || age < 0 || age as u64 > ttl_secs {
         return Some("cache TTL expired");
@@ -199,7 +178,6 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 }
 
 #[cfg(unix)]
-/// Create `dir` (0700) if it is missing, and return it.
 fn private_dir(dir: &Path) -> anyhow::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new()
@@ -341,7 +319,7 @@ mod tests {
     fn newer_pacman_db_is_stale() {
         let scanned = Utc::now() - chrono::Duration::minutes(5);
         let scan = sample_scan(scanned, SCHEMA_VERSION);
-        let db_touched = SystemTime::from(Utc::now()); // after scanned_at
+        let db_touched = SystemTime::from(Utc::now());
         assert_eq!(
             staleness_with(&scan, 3600, Utc::now(), Some(db_touched), None, None, None),
             Some("pacman database changed")
@@ -384,7 +362,6 @@ mod tests {
         );
     }
 
-    /// A unique scratch cache under the temp dir, plus a cleanup guard.
     fn scratch_cache(tag: &str) -> Cache {
         let dir = std::env::temp_dir().join(format!(
             "paclens-cache-{}-{}-{:?}",
@@ -406,7 +383,6 @@ mod tests {
         cache.write(&scan).expect("write");
         let read = cache.read().expect("read").expect("present");
         assert_eq!(read, scan);
-        // The atomic temp file must not linger after a successful write.
         assert_eq!(
             fs::read_dir(cache.path.parent().unwrap()).unwrap().count(),
             1
@@ -429,8 +405,6 @@ mod tests {
         let _ = fs::remove_dir_all(cache.path.parent().unwrap());
     }
 
-    /// A cache written before #17 claims brew's count was accurate; reading
-    /// it must not carry that claim forward.
     #[test]
     fn an_old_cache_cannot_call_brew_accurate() {
         let cache = scratch_cache("old-brew");

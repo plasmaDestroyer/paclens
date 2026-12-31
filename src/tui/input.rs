@@ -1,6 +1,4 @@
-//! Keyboard input → semantic action, one pure mapping per screen. Pure so they
-//! are unit-testable without a terminal; the event loop applies the returned
-//! [`Action`] to the `App` (the loop is the only mutator).
+//! Key presses to actions, one pure map per screen.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -29,118 +27,80 @@ pub fn map_theme_key(key: KeyEvent) -> Action {
     })
 }
 
-/// A semantic action produced by a key press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     OpenThemes,
     Theme(ThemeKey),
     Quit,
-    /// Move the active screen's cursor forward.
     Next,
-    /// Move the active screen's cursor back.
     Prev,
     Refresh,
-    /// Package list → return to the dashboard (unwinds why/filter first).
     Back,
-    /// Dashboard → toggle the selected source in/out of the update plan.
     Toggle,
-    /// Show the exact plan, start it, or return to a hidden run.
+    /// Show the plan, start it, or return to a hidden run.
     Execute,
-    /// Update screen / dashboard → open the newest update log inline.
     OpenLog,
     OpenPrompt,
     CopyPrompt,
     ScrollPrompt(i16),
     ClosePrompt,
-    /// Dashboard → focus the sources pane (←/h).
     FocusLeft,
-    /// Dashboard → focus the pending-updates pane (→/l).
     FocusRight,
-    /// Log viewer → close it.
     CloseLog,
-    /// Execution console → pass this key through to the running command.
+    /// Passed through to the running command.
     ExecKey(KeyEvent),
     PasswordKey(KeyEvent),
     AnswerKey(KeyEvent),
     ToggleTerminal,
     ScrollPlan(i16),
-    /// Execution console, finished → back to the dashboard.
     ExecDismiss,
-    /// Dashboard → open the selected source's package list.
     OpenPackages,
-    /// Dashboard → open the overlap screen.
     OpenOverlaps,
-    /// Dashboard → open the cleanup screen.
     OpenCleanup,
     NextFinding,
     OpenStorage,
-    /// Dashboard → open the pacman history screen (#8).
     OpenHistory,
-    /// Package list → jump a page of rows.
     NextPage,
     PrevPage,
-    /// Package list → focus the fuzzy-filter input.
     StartFilter,
-    /// Dashboard → search every source; on that screen, a new search.
+    /// On the search screen itself, a new search.
     OpenSearch,
-    /// Search → mark the package under the cursor to install.
     Mark,
-    /// Search → show the commands that install, then run them.
     Install,
-    /// Package list → next sort mode (updates → reason → name → size).
     CycleSort,
-    /// Package list → expand why. Other detail panes toggle.
     ToggleWhy,
     ToggleHold,
-    /// Package list → show the rebuild command, then run it (#35).
     Rebuild,
-    /// Remove the package whose why report is open (#48).
     Remove,
-    /// Cleanup → clean pacman's cache, or the AUR helper's (#42).
     CleanPacman,
     CleanAur,
     ScrollWhy(i16),
-    /// Dashboard → the services that can be restarted, and the keys there.
     OpenRestart,
     Pick(Pick),
     /// Mouse wheel at a column and row: scroll what is under it, down for 1.
     Wheel(i16, u16, u16),
-    /// The console's own output, back (negative) or towards the newest line.
+    /// Negative is back.
     ScrollExec(i16),
-    /// Package list → move the divider: `]` right (a wider table, `+`), `[`
-    /// left (a wider pane, `-`). The sign is the pane's, so it reads inverted
-    /// here — the keys point at where the divider goes.
+    /// Signed for the pane: `]` moves the divider right, so the pane shrinks.
     ResizePane(i16),
-    /// Flip the migration report's direction (overlap screen).
     FlipDirection,
-    /// Run the open migration report's copy plan (overlap screen).
     RunMigration,
-    /// Remove the source side after a verified migration.
     RemoveSource,
-    /// Filter input → append a character.
     FilterChar(char),
     FilterBackspace,
-    /// Filter input → keep the query, refocus the list.
     FilterAccept,
-    /// Filter input → drop the query.
     FilterCancel,
-    /// `?` on any screen → open or close the full key reference.
     ToggleHelp,
-    /// Dashboard → the auto settings.
     OpenAuto,
-    /// A key in the auto settings.
     Auto(AutoKey),
-    /// The full auto warning → turn it on, or leave it off.
+    /// True turns it on.
     AutoWarning(bool),
-    /// Running console → hide it; the run carries on behind the dashboard.
+    /// The run carries on behind the dashboard.
     HideExec,
     Ignore,
 }
 
-/// Keys that mean the same on every ordinary screen, checked before the
-/// screen's own map: `?` opens the key reference, `L` the update log.
-/// Not in the filter input, where both are characters to type, nor in the
-/// console, where every key belongs to the running command.
+/// Not for the filter input, where both are typed, nor the console.
 pub fn map_global_key(key: KeyEvent) -> Option<Action> {
     match key.code {
         KeyCode::Char('?') => Some(Action::ToggleHelp),
@@ -154,17 +114,7 @@ fn is_quit(key: &KeyEvent) -> bool {
         || (key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')))
 }
 
-/// Dashboard key map: nav, toggle, run, inspect, refresh, quit. The dashboard
-/// owns the update flow: Space toggles the selected source and **`u` runs the
-/// plan** — the one key on the dashboard that changes the machine is its own,
-/// and it is not the key you press by reflex.
-///
-/// Enter means what it means on every other screen: look closer at the
-/// selection. Overlaps opens the migration report with it, cleanup the why
-/// pane, history the package pane — the dashboard was the one screen where
-/// Enter ran something instead (user decision 2026-09-08, amending
-/// 2026-08-24). `i` (info) stays as an alias; `d` was avoided because it
-/// reads as "delete" in a package tool.
+/// Only `u` runs anything here; Enter looks closer, as on every screen.
 pub fn map_dashboard_key(key: KeyEvent) -> Action {
     if is_quit(&key) {
         return Action::Quit;
@@ -186,14 +136,13 @@ pub fn map_dashboard_key(key: KeyEvent) -> Action {
         KeyCode::Char('s') => Action::OpenStorage,
         KeyCode::Char('S') => Action::OpenRestart,
         KeyCode::Char('c') | KeyCode::Char('C') => Action::OpenCleanup,
-        // Shift, because plain `h` is the pane focus every screen shares.
+        // Shift, because plain `h` is the pane focus.
         KeyCode::Char('H') => Action::OpenHistory,
         KeyCode::Char('L') => Action::OpenLog,
         _ => Action::Ignore,
     }
 }
 
-/// Overlap screen key map: nav, back, quit. Advisory only — no actions.
 pub fn map_overlaps_key(key: KeyEvent) -> Action {
     if is_quit(&key) {
         return Action::Quit;
@@ -203,11 +152,8 @@ pub fn map_overlaps_key(key: KeyEvent) -> Action {
         KeyCode::Right | KeyCode::Char('l') => Action::FocusRight,
         KeyCode::Down | KeyCode::Char('j') => Action::Next,
         KeyCode::Up | KeyCode::Char('k') => Action::Prev,
-        // Enter/w toggles the migration advisory pane.
         KeyCode::Enter | KeyCode::Char('w') | KeyCode::Char('W') => Action::ToggleWhy,
         KeyCode::Char('d') | KeyCode::Char('D') => Action::FlipDirection,
-        // x reviews the copy, R reviews removal after verification.
-        // The same key confirms the displayed plan.
         KeyCode::Char('x') | KeyCode::Char('X') => Action::RunMigration,
         KeyCode::Char('R') => Action::RemoveSource,
         KeyCode::Char('L') => Action::OpenLog,
@@ -216,9 +162,7 @@ pub fn map_overlaps_key(key: KeyEvent) -> Action {
     }
 }
 
-/// Cleanup screen key map: nav, Enter/w opens the selected orphan's why
-/// panel (the roadmap rule: understand before removing), back, quit. `R`
-/// works only with that panel open; `p` and `a` clean one cache each (#42).
+/// `R` works only with the why panel open.
 pub fn map_cleanup_key(key: KeyEvent) -> Action {
     if is_quit(&key) {
         return Action::Quit;
@@ -238,9 +182,6 @@ pub fn map_cleanup_key(key: KeyEvent) -> Action {
     }
 }
 
-/// History key map: nav, pane focus, back, quit (#8). Enter is an alias for
-/// `l` — the packages of the selected transaction are what Enter means here,
-/// and the issue's wording ("enter expands one") should still do something.
 pub fn map_history_key(key: KeyEvent) -> Action {
     if is_quit(&key) {
         return Action::Quit;
@@ -256,7 +197,6 @@ pub fn map_history_key(key: KeyEvent) -> Action {
     }
 }
 
-/// Search results: up and down a package, left and right a source.
 pub fn map_search_key(key: KeyEvent) -> Action {
     if is_quit(&key) {
         return Action::Quit;
@@ -276,7 +216,6 @@ pub fn map_search_key(key: KeyEvent) -> Action {
     }
 }
 
-/// Package list key map: nav (incl. paging), filter, why pane, back, quit.
 pub fn map_packages_key(key: KeyEvent) -> Action {
     if is_quit(&key) {
         return Action::Quit;
@@ -300,8 +239,6 @@ pub fn map_packages_key(key: KeyEvent) -> Action {
     }
 }
 
-/// Expanded why is a pager. `R` is its one action: the report it needs to
-/// have been shown is this one (#48).
 pub fn map_why_key(key: KeyEvent) -> Action {
     if matches!(key.code, KeyCode::Left | KeyCode::Char('h')) {
         return Action::Back;
@@ -320,7 +257,6 @@ pub fn map_why_key(key: KeyEvent) -> Action {
     }
 }
 
-/// In the list of services to restart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {
     Move(i16),
@@ -348,7 +284,6 @@ pub fn map_restart_key(key: KeyEvent) -> Action {
     })
 }
 
-/// In the auto settings: one letter each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoKey {
     FullAuto,
@@ -392,8 +327,7 @@ pub fn map_auto_key(key: KeyEvent) -> Action {
     Action::AutoWarning(key.code == KeyCode::Char('y'))
 }
 
-/// Filter input key map: printable chars type into the query (`q` included —
-/// only Ctrl-C quits here), Backspace deletes, Enter applies, Esc cancels.
+/// `q` is typed here: only Ctrl-C quits.
 pub fn map_filter_key(key: KeyEvent) -> Action {
     if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
         return Action::Quit;
@@ -407,8 +341,7 @@ pub fn map_filter_key(key: KeyEvent) -> Action {
     }
 }
 
-/// Inline log viewer: scroll like a pager, `q`/`Esc` close (as in `less` —
-/// a viewer's q must not quit the whole app). Ctrl-C still quits.
+/// `q` closes the viewer, not the app.
 pub fn map_log_key(key: KeyEvent) -> Action {
     if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
         return Action::Quit;
@@ -423,7 +356,6 @@ pub fn map_log_key(key: KeyEvent) -> Action {
     }
 }
 
-/// The AI prompt: the log viewer's keys, and `y` copies.
 pub fn map_prompt_key(key: KeyEvent) -> Action {
     match map_log_key(key) {
         Action::Next => Action::ScrollPrompt(1),
@@ -436,8 +368,7 @@ pub fn map_prompt_key(key: KeyEvent) -> Action {
     }
 }
 
-/// Only keys belonging to the visible field go to the tool. F4 is
-/// available even when every printable character belongs to sudo.
+/// F4 works even when every printable key belongs to sudo.
 pub fn map_live(key: KeyEvent, focus: super::dashboard::Focus, done: bool, hold: bool) -> Action {
     use super::dashboard::Focus;
     if key.code == KeyCode::F(4) || (key.code == KeyCode::Esc && focus == Focus::Terminal) {
@@ -476,8 +407,7 @@ pub fn map_live(key: KeyEvent, focus: super::dashboard::Focus, done: bool, hold:
         return map_exec_key(key, done, hold);
     }
     match key.code {
-        // As in the terminal: type, correct, enter. Enter alone takes the
-        // tool's default.
+        // Enter alone takes the tool's default.
         KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Enter if focus == Focus::Proceed => {
             Action::AnswerKey(key)
         }
@@ -489,7 +419,6 @@ pub fn map_live(key: KeyEvent, focus: super::dashboard::Focus, done: bool, hold:
     }
 }
 
-/// Does this key go to the running tool, other than to stop it?
 /// The key that shows a plan first and runs it when pressed again.
 pub fn reviews(action: &Action) -> Option<&'static str> {
     Some(match action {
@@ -504,6 +433,7 @@ pub fn reviews(action: &Action) -> Option<&'static str> {
     })
 }
 
+/// Does this key go to the running tool, other than to stop it?
 pub fn answers(action: &Action) -> bool {
     match action {
         Action::PasswordKey(key) | Action::AnswerKey(key) | Action::ExecKey(key) => {
@@ -513,11 +443,7 @@ pub fn answers(action: &Action) -> bool {
     }
 }
 
-/// Execution console key map. While the command runs, EVERY key passes
-/// through to the pty — Ctrl-C included (it interrupts the child, exactly
-/// like a terminal; quitting the TUI mid-update is not on offer). When
-/// `done`, `S` goes on to the services, F2 dismisses held output, otherwise
-/// any key. Ctrl-C quits again.
+/// While the command runs Ctrl-C goes to it, not to paclens.
 pub fn map_exec_key(key: KeyEvent, done: bool, hold: bool) -> Action {
     // While it runs the plain keys are the tool's: a pager needs them.
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -540,21 +466,16 @@ pub fn map_exec_key(key: KeyEvent, done: bool, hold: bool) -> Action {
         }
         return Action::ExecDismiss;
     }
-    // Esc goes back to the dashboard and lets the run carry on (user
-    // decision 2026-10-08). The tools never see it.
+    // The tools never see Esc.
     if key.code == KeyCode::Esc {
         return Action::HideExec;
     }
     Action::ExecKey(key)
 }
 
-/// Encode a key press as the bytes a terminal would send — the passthrough
-/// half of the console. Returns `None` for keys with no byte encoding.
 pub fn encode_key(key: KeyEvent) -> Option<Vec<u8>> {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
-        // Ctrl-A..Ctrl-Z → 0x01..0x1a (Ctrl-C = 0x03 interrupts the child).
-        // Ctrl-\ ] ^ _ → 0x1c..0x1f; crossterm reads those bytes back as
-        // Ctrl-4..Ctrl-7, so both spellings count (Ctrl-\ = SIGQUIT).
+        // crossterm reads 0x1c..0x1f back as Ctrl-4..Ctrl-7, so both spellings count.
         if let KeyCode::Char(c) = key.code {
             let c = c.to_ascii_lowercase();
             if c.is_ascii_lowercase() {
@@ -611,7 +532,6 @@ mod tests {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let key = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(map_exec_key(key, false, false), Action::HideExec);
-        // A finished console has nothing to hide behind: any key dismisses.
         assert_eq!(map_exec_key(key, true, false), Action::ExecDismiss);
     }
     use super::*;
@@ -716,7 +636,6 @@ mod tests {
             map_dashboard_key(plain(KeyCode::Char('r'))),
             Action::Refresh
         );
-        // The dashboard owns the update flow: space toggles, `u` runs.
         assert_eq!(map_dashboard_key(plain(KeyCode::Char(' '))), Action::Toggle);
         assert_eq!(
             map_dashboard_key(plain(KeyCode::Char('u'))),
@@ -726,8 +645,6 @@ mod tests {
             map_dashboard_key(plain(KeyCode::Char('U'))),
             Action::Execute
         );
-        // Enter never runs anything: it looks closer, like everywhere else
-        // (2026-09-08). Pressing it by reflex must not update the machine.
         assert_eq!(
             map_dashboard_key(plain(KeyCode::Enter)),
             Action::OpenPackages
@@ -782,10 +699,7 @@ mod tests {
             map_packages_key(plain(KeyCode::Char('s'))),
             Action::CycleSort
         );
-        // The package pane stays visible (#56). Enter expands it.
         assert_eq!(map_packages_key(plain(KeyCode::Char('w'))), Action::Ignore);
-        // The brackets move the divider where they point: `]` right, which is
-        // a wider table and so a negative delta for the pane.
         assert_eq!(
             map_packages_key(plain(KeyCode::Char(']'))),
             Action::ResizePane(-2)
@@ -805,7 +719,6 @@ mod tests {
             .map(KeyCode::Char)
             .chain([KeyCode::Enter, KeyCode::Esc])
         {
-            // `R` removes the package; the downgrade command stays text.
             assert!(
                 matches!(
                     map_why_key(plain(code)),
@@ -828,7 +741,7 @@ mod tests {
     fn filter_input_types_instead_of_quitting() {
         assert_eq!(
             map_filter_key(plain(KeyCode::Char('q'))),
-            Action::FilterChar('q') // q must TYPE, not quit
+            Action::FilterChar('q')
         );
         assert_eq!(
             map_filter_key(plain(KeyCode::Char('/'))),
@@ -870,7 +783,7 @@ mod tests {
             Action::RemoveSource
         );
         assert_eq!(map_overlaps_key(plain(KeyCode::Char('L'))), Action::OpenLog);
-        // Lowercase r stays unmapped — removal is a deliberate shift-key.
+        // Removal needs shift.
         assert_eq!(map_overlaps_key(plain(KeyCode::Char('r'))), Action::Ignore);
     }
 
@@ -894,7 +807,6 @@ mod tests {
             map_history_key(plain(KeyCode::Char('h'))),
             Action::FocusLeft
         );
-        // Enter is the issue's "expand": it hands j/k to the package pane.
         for right in [KeyCode::Char('l'), KeyCode::Enter, KeyCode::Right] {
             assert_eq!(map_history_key(plain(right)), Action::FocusRight);
         }
@@ -979,7 +891,6 @@ mod tests {
             assert!(matches!(send(code, Password), Action::PasswordKey(_)));
             assert!(matches!(send(code, Terminal), Action::ExecKey(_)));
         }
-        // Every question takes the terminal's own keys, enter included.
         for code in [KeyCode::Char('n'), KeyCode::Backspace, KeyCode::Enter] {
             assert!(matches!(send(code, Proceed), Action::AnswerKey(_)));
             assert!(matches!(send(code, Ask), Action::ExecKey(_)));
@@ -998,7 +909,7 @@ mod tests {
     fn exec_console_passes_every_key_through_while_running() {
         for code in [
             KeyCode::Char('y'),
-            KeyCode::Char('q'), // may be part of a password — never quits
+            KeyCode::Char('q'), // may be part of a password
             KeyCode::Enter,
         ] {
             assert_eq!(
@@ -1006,14 +917,12 @@ mod tests {
                 Action::ExecKey(plain(code))
             );
         }
-        // Ctrl-C too: it must interrupt the CHILD, not the TUI.
         let ctrl_c = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert_eq!(map_exec_key(ctrl_c, false, false), Action::ExecKey(ctrl_c));
         for hold in [true, false] {
             let s = map_exec_key(plain(KeyCode::Char('S')), true, hold);
             assert_eq!(s, Action::OpenRestart);
         }
-        // Done: any key returns to the dashboard.
         assert_eq!(
             map_exec_key(plain(KeyCode::Char('x')), true, false),
             Action::ExecDismiss

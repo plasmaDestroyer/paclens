@@ -1,9 +1,4 @@
-//! The Arch news feed (#1), fetched with `curl` through the `CommandRunner`
-//! seam — curl ships with pacman's own dependencies, so this adds no HTTP
-//! crate, and fixtures drive the tests like every other provider.
-//!
-//! Offline, or with curl missing, the answer is an empty list: news is
-//! advisory, and a scan never fails over it.
+//! News is advisory: offline or without curl the list is empty, and the scan goes on.
 
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
@@ -12,7 +7,6 @@ use super::CommandRunner;
 
 pub const FEED: &str = "https://archlinux.org/feeds/news/";
 
-/// One news post: what a surface needs to name it and link to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewsItem {
     pub title: String,
@@ -20,7 +14,6 @@ pub struct NewsItem {
     pub published: DateTime<FixedOffset>,
 }
 
-/// Fetch and parse the feed. Any failure is an empty list.
 pub fn fetch(runner: &dyn CommandRunner, timeout_secs: u64) -> Vec<NewsItem> {
     let timeout = timeout_secs.max(1).to_string();
     match runner.run("curl", &["-fsSL", "--max-time", &timeout, FEED]) {
@@ -29,7 +22,6 @@ pub fn fetch(runner: &dyn CommandRunner, timeout_secs: u64) -> Vec<NewsItem> {
     }
 }
 
-/// The text between `<tag>` and `</tag>` in `s`, if any.
 fn between<'a>(s: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let start = s.find(&open)? + open.len();
@@ -45,8 +37,6 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Parse the RSS `<item>`s. An item missing a title, link or readable date
-/// is skipped rather than guessed at.
 pub fn parse(xml: &str) -> Vec<NewsItem> {
     xml.split("<item>")
         .skip(1)

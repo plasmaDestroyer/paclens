@@ -1,10 +1,4 @@
-//! Sources with one shape: a binary on `PATH`, one scan call that returns
-//! packages and updates, and one unprivileged update command that asks
-//! nothing. Each is a row here, and the scanner and planner read the row —
-//! adding such a source is a provider module plus one entry.
-//!
-//! A source that needs more (privilege, a second tool for update detection,
-//! relabelling another source's packages) keeps its own plumbing.
+//! Sources with one scan call and one unprivileged update command that asks nothing.
 
 use crate::config::Config;
 use crate::model::{Package, PendingUpdate, SourceId, SourceKind};
@@ -15,17 +9,13 @@ pub type Scan = fn(&dyn CommandRunner) -> Result<(Vec<Package>, Vec<PendingUpdat
 pub struct SimpleSource {
     pub id: &'static str,
     pub kind: SourceKind,
-    /// The binary whose presence on `PATH` makes the source available.
     pub bin: &'static str,
     pub enabled: fn(&Config) -> bool,
     pub scan: Scan,
-    /// The update command; `None` for a report-only source, which the plan
-    /// skips.
+    /// `None` for a report-only source, which the plan skips.
     pub update: Option<fn() -> Vec<String>>,
-    /// The command that refreshes the index the scan compares against, when
-    /// the scan reads a cached one instead of asking upstream. Its counts are
-    /// then a floor, not an answer: a stale index can only miss newer
-    /// versions (#17). `None` = the scan checks upstream itself.
+    /// Refreshes the cached index the scan reads, so its counts are only a floor.
+    /// `None` when the scan asks upstream.
     pub refresh: Option<&'static str>,
 }
 
@@ -101,7 +91,6 @@ pub const SIMPLE: &[SimpleSource] = &[
     },
 ];
 
-/// The row for a source kind, if it is one of these.
 pub fn for_kind(kind: &SourceKind) -> Option<&'static SimpleSource> {
     SIMPLE.iter().find(|s| &s.kind == kind)
 }
@@ -110,8 +99,6 @@ pub fn for_kind(kind: &SourceKind) -> Option<&'static SimpleSource> {
 mod tests {
     use super::*;
 
-    /// brew runs with `HOMEBREW_NO_AUTO_UPDATE=1` and fwupd reads its cached
-    /// LVFS metadata: neither scan asks upstream. The rest do (#17).
     #[test]
     fn only_cached_index_sources_name_a_refresh() {
         let cached: Vec<_> = SIMPLE

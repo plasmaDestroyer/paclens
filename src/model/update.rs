@@ -1,10 +1,7 @@
-//! Pending update representation (design §7).
-
 use serde::{Deserialize, Serialize};
 
 use super::SourceId;
 
-/// One available update for an installed package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingUpdate {
     pub package_name: String,
@@ -15,10 +12,10 @@ pub struct PendingUpdate {
     pub size: UpdateSize,
 }
 
-/// What an update costs, where its tool says. Unknown is `None`, never zero.
+/// `None` is unknown, never zero.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSize {
-    /// Download for a cold cache: the tool may already hold some of it.
+    /// For a cold cache: the tool may already hold some of it.
     pub download: Option<u64>,
     /// Installed size after the update, less the size before it.
     pub net: Option<i64>,

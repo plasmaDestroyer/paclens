@@ -1,17 +1,9 @@
-//! Rust toolchains managed by rustup (#12). rustup installs them and rustup
-//! updates them, so it is one source. Everything lives under `$HOME`: no step
-//! it produces is privileged.
-//!
-//! `rustup toolchain list` says what is installed; `rustup check` says what
-//! each has and what is available, and is the network half.
-
 use crate::model::{InstallReason, Package, PendingUpdate, SourceId};
 use crate::providers::{CommandRunner, ProviderError};
 
 pub const RUSTUP_BIN: &str = "rustup";
 
-/// The toolchain name without its host triple: `stable-x86_64-unknown-
-/// linux-gnu` → `stable`. A name without one is left as it is.
+/// `stable-x86_64-unknown-linux-gnu` → `stable`.
 fn short(toolchain: &str) -> &str {
     toolchain
         .find("-x86_64-")
@@ -19,8 +11,7 @@ fn short(toolchain: &str) -> &str {
         .map_or(toolchain, |i| &toolchain[..i])
 }
 
-/// Parse `rustup toolchain list`: one toolchain per line, maybe followed by
-/// `(active, default)`.
+/// One toolchain per line, maybe followed by `(active, default)`.
 pub fn parse_toolchains(stdout: &str) -> Vec<String> {
     stdout
         .lines()
@@ -30,8 +21,7 @@ pub fn parse_toolchains(stdout: &str) -> Vec<String> {
         .collect()
 }
 
-/// One `rustup check` line: `(name, current, available)`, available `None`
-/// when up to date. `rustup` itself appears as a line of its own.
+/// `(name, current, available)`; `None` when up to date. `rustup` has a line of its own.
 fn parse_check_line(line: &str) -> Option<(String, String, Option<String>)> {
     let (name, rest) = line.split_once(" - ")?;
     let (state, versions) = rest.split_once(':')?;
@@ -44,15 +34,12 @@ fn parse_check_line(line: &str) -> Option<(String, String, Option<String>)> {
     }
 }
 
-/// The toolchains as packages, with versions from `rustup check` where it
-/// named them, and the updates it found.
 pub fn assemble(toolchains: &[String], check: &str) -> (Vec<Package>, Vec<PendingUpdate>) {
     let lines: Vec<_> = check.lines().filter_map(parse_check_line).collect();
     let package = |name: &str, version: &str| Package {
         name: name.to_string(),
         version: version.to_string(),
         source_id: SourceId::rustup(),
-        // Every toolchain was asked for by name.
         install_reason: InstallReason::Explicit,
         size_bytes: None,
         description: None,
@@ -94,8 +81,7 @@ pub fn assemble(toolchains: &[String], check: &str) -> (Vec<Package>, Vec<Pendin
     (packages, updates)
 }
 
-/// List the toolchains and check them. `rustup check` exits 100 when updates
-/// are available, which is an answer, not a failure.
+/// `rustup check` exits 100 when updates are available.
 pub fn scan(
     runner: &dyn CommandRunner,
 ) -> Result<(Vec<Package>, Vec<PendingUpdate>), ProviderError> {
@@ -110,7 +96,6 @@ pub fn scan(
     }
 }
 
-/// `rustup update`: every toolchain, and rustup itself. Asks nothing.
 pub fn update_command() -> Vec<String> {
     vec![RUSTUP_BIN.to_string(), "update".to_string()]
 }

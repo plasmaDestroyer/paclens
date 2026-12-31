@@ -1,20 +1,7 @@
-//! `.pacnew` / `.pacsave` files left behind by upgrades (design §3, #2).
-//!
-//! A `.pacnew` either exists or it does not, so every finding here is
-//! `Confirmed` by construction — no inference, no network, nothing to label.
-//! It is also the chore that quietly rots an Arch install: upstream changes a
-//! default, pacman refuses to overwrite the edited file, and the new version
-//! sits next to it for years.
-//!
-//! Pure over what the scanner found. Merging a config is genuinely
-//! destructive, so nothing here executes anything: the review command is
-//! copiable text, which is where the trust ladder puts it (design §5).
+//! Nothing here runs: merging a config is destructive, so the review command is only text.
 
 use serde::{Deserialize, Serialize};
 
-/// Which kind of leftover this is. They mean opposite things: a `.pacnew` is
-/// the new version waiting to be merged into yours, a `.pacsave` is *your*
-/// version left behind when the package was removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PacFileKind {
     /// Upstream's new version; your file was kept.
@@ -39,19 +26,15 @@ impl PacFileKind {
     }
 }
 
-/// One leftover file, as the scanner found it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PacFile {
-    /// Absolute path of the leftover, e.g. `/etc/pacman.conf.pacnew`.
     pub path: String,
     pub kind: PacFileKind,
-    /// Seconds since the epoch, or `None` where it could not be read. Used
-    /// only for ordering, so it stays a number rather than a timestamp type.
+    /// Seconds since the epoch.
     pub modified_secs: Option<u64>,
 }
 
 impl PacFile {
-    /// The config this one sits next to: the path minus the suffix.
     pub fn base(&self) -> &str {
         self.path
             .strip_suffix(self.kind.suffix())
@@ -59,9 +42,7 @@ impl PacFile {
     }
 }
 
-/// Findings in review order: newest first, because the ones an upgrade just
-/// created are the ones still fresh in mind. Ties fall back to the path so the
-/// list never reorders between scans.
+/// Newest first, then by path so the list never reorders between scans.
 pub fn review_order(files: &[PacFile]) -> Vec<&PacFile> {
     let mut out: Vec<&PacFile> = files.iter().collect();
     out.sort_by(|a, b| {
@@ -72,8 +53,7 @@ pub fn review_order(files: &[PacFile]) -> Vec<&PacFile> {
     out
 }
 
-/// The diff program to suggest: the configured one, else `$DIFFPROG`, else
-/// `vimdiff` — which is the order `pacdiff` itself resolves in.
+/// The order `pacdiff` itself uses: configured, `$DIFFPROG`, `vimdiff`.
 pub fn diff_program(configured: &str, env_diffprog: Option<&str>) -> String {
     let configured = configured.trim();
     if !configured.is_empty() {
@@ -85,9 +65,6 @@ pub fn diff_program(configured: &str, env_diffprog: Option<&str>) -> String {
     }
 }
 
-/// The command that walks all of them, which is what a user with ten of these
-/// actually wants. `pacdiff` is part of pacman-contrib, which paclens already
-/// requires.
 pub fn review_all_command(diff_prog: &str) -> String {
     format!("sudo DIFFPROG={diff_prog} pacdiff")
 }
@@ -119,8 +96,6 @@ mod tests {
             .base(),
             "/etc/pacman.d/mirrorlist"
         );
-        // A file whose name does not end in its own suffix is left alone
-        // rather than truncated.
         assert_eq!(
             file("/etc/odd", PacFileKind::Pacnew, None).base(),
             "/etc/odd"
@@ -155,7 +130,6 @@ mod tests {
         assert_eq!(diff_program("meld", Some("delta")), "meld");
         assert_eq!(diff_program("", Some("delta")), "delta");
         assert_eq!(diff_program("", None), "vimdiff");
-        // Blank is not a choice — an empty knob means "unset", not "run ''".
         assert_eq!(diff_program("  ", Some("  ")), "vimdiff");
     }
 

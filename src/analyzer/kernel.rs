@@ -1,34 +1,20 @@
-//! Does the running kernel still match the installed one? (design §3, #3)
-//!
-//! A kernel upgrade replaces `/usr/lib/modules/<release>`, so anything not
-//! already loaded — a USB driver, nvidia, a filesystem module — fails until
-//! the machine reboots. The failure is delayed and reads as hardware trouble,
-//! which is exactly the kind of thing paclens exists to say out loud.
-//!
-//! Pure over `(running release, installed packages)`: the scanner reads
-//! `/proc/sys/kernel/osrelease` and whether the modules directory still
-//! exists, and nothing here touches the system.
+//! After a kernel upgrade, modules not loaded yet cannot load until a reboot.
 
 use chrono::{DateTime, FixedOffset};
 
 use crate::model::Package;
 
-/// What the running kernel is, as the scanner found it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RunningKernel {
     /// `uname -r`, e.g. `7.2.2-1-cachyos`.
     pub release: String,
-    /// Does `/usr/lib/modules/<release>` still exist? When it does not, the
-    /// running kernel's modules are already gone — the upgrade happened and
-    /// anything not yet loaded cannot load.
+    /// Does `/usr/lib/modules/<release>` still exist?
     pub modules_present: bool,
-    /// Upgraded since this boot, and only a reboot swaps the running copy:
-    /// the booted kernel's package and [`only_a_reboot_swaps`].
+    /// Upgraded since this boot, and only a reboot swaps the running copy.
     #[serde(default)]
     pub updated: Vec<String>,
 }
 
-/// Core packages whose old version keeps running until the machine restarts.
 /// Not Mesa, Wayland or Xorg: logging out and in is enough for those.
 fn only_a_reboot_swaps(name: &str, nvidia: bool) -> bool {
     matches!(
@@ -39,8 +25,6 @@ fn only_a_reboot_swaps(name: &str, nvidia: bool) -> bool {
         || nvidia && name.starts_with("nvidia-") && name.ends_with("utils")
 }
 
-/// The packages of [`RunningKernel::updated`], read from the end of
-/// `pacman.log` back to `boot`.
 pub fn updated_since(
     log: &str,
     boot: DateTime<FixedOffset>,
@@ -82,7 +66,7 @@ pub fn updated_since(
     out
 }
 
-/// When this boot began: `btime` (epoch seconds) from `/proc/stat` text.
+/// `btime` is in epoch seconds.
 pub fn boot_time(stat: &str) -> Option<DateTime<FixedOffset>> {
     let secs = stat.lines().find_map(|l| l.strip_prefix("btime "))?;
     let at = DateTime::from_timestamp(secs.trim().parse().ok()?, 0)?;
@@ -90,13 +74,10 @@ pub fn boot_time(stat: &str) -> Option<DateTime<FixedOffset>> {
 }
 
 impl RunningKernel {
-    /// An upgrade took the running kernel's modules away. A service that
-    /// needs one not loaded yet cannot start again before the reboot.
     pub fn modules_gone(&self) -> bool {
         !self.modules_present && self.updated.contains(&booted_package_name(&self.release))
     }
 
-    /// What to say right after an update, when a reboot is due.
     pub fn due(&self) -> Option<String> {
         if self.updated.is_empty() {
             return None;
@@ -110,39 +91,31 @@ impl RunningKernel {
     }
 }
 
-/// The verdict. `Unknown` carries why, because a kernel this cannot identify
-/// is a thing to say rather than a thing to guess (P3): a false "reboot
-/// required" is worse than no answer.
+/// A false "reboot required" is worse than `Unknown`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RebootStatus {
-    /// Running exactly what is installed.
-    UpToDate { release: String },
-    /// The installed kernel moved on. `modules_gone` is the stronger case:
-    /// the running kernel's modules are no longer on disk.
+    UpToDate {
+        release: String,
+    },
     Required {
         running: String,
         installed: String,
         package: String,
         modules_gone: bool,
     },
-    /// The kernel is fine, but these run in their old version until a reboot.
-    Recommended { packages: Vec<String> },
-    /// A running kernel this cannot match against anything installed, and
-    /// why. A finding: something is odd about this machine's kernels.
-    Unknown { reason: String },
-    /// The scan recorded no kernel at all — a cache written before the field
-    /// existed, or a system without `/proc`. Not a finding about the machine,
-    /// so the surfaces stay quiet about it.
+    Recommended {
+        packages: Vec<String>,
+    },
+    Unknown {
+        reason: String,
+    },
+    /// The scan recorded no kernel. Not a finding, so nothing is shown.
     NotRecorded,
 }
 
-/// The flavour suffix of a `uname -r` release: the trailing segments that do
-/// not start with a digit.
-///
-/// `7.2.2-1-cachyos` → `-cachyos`, `6.18.48-1-cachyos-lts` → `-cachyos-lts`,
-/// `6.16.8-zen1-1-zen` → `-zen`, and mainline `6.16.8-arch1-1` → `""`, whose
-/// package is plain `linux`.
+/// `7.2.2-1-cachyos` → `-cachyos`, `6.16.8-zen1-1-zen` → `-zen`,
+/// mainline `6.16.8-arch1-1` → `""`.
 fn flavour(release: &str) -> String {
     let segments: Vec<&str> = release.split('-').collect();
     let mut start = segments.len();
@@ -158,12 +131,8 @@ fn flavour(release: &str) -> String {
     format!("-{}", segments[start..].join("-"))
 }
 
-/// The `uname -r` form of an installed kernel package's version.
-///
-/// pacman writes the mainline kernel as `6.16.8.arch1-1` where `uname`
-/// reports `6.16.8-arch1-1`, so the first dot introducing letters becomes a
-/// dash; the flavour is then the package's own name minus `linux`. An epoch
-/// is not part of a release string.
+/// pacman writes `6.16.8.arch1-1` where `uname` says `6.16.8-arch1-1`.
+/// `uname` never shows an epoch.
 pub fn uname_form(name: &str, version: &str) -> Option<String> {
     let flavour = name.strip_prefix("linux")?;
     let version = version.rsplit_once(':').map_or(version, |(_, v)| v);
@@ -186,20 +155,16 @@ pub fn uname_form(name: &str, version: &str) -> Option<String> {
     Some(format!("{base}{flavour}"))
 }
 
-/// Is this the package that owns the running kernel? Decided by the flavour,
-/// which is what distinguishes `linux-cachyos` from `linux-cachyos-lts` when
-/// both are installed and only one is booted.
 fn booted_package_name(release: &str) -> String {
     format!("linux{}", flavour(release))
 }
 
-/// Compare what is running against what is installed.
 pub fn reboot_status(kernel: Option<&RunningKernel>, packages: &[Package]) -> RebootStatus {
     let status = kernel_status(kernel, packages);
     let Some(kernel) = kernel.filter(|_| !status.is_required()) else {
         return status;
     };
-    // Its own version was just compared, and matches.
+    // The booted kernel's version was just compared, and matches.
     let booted = booted_package_name(&kernel.release);
     let core: Vec<String> = kernel
         .updated
@@ -243,10 +208,6 @@ fn kernel_status(kernel: Option<&RunningKernel>, packages: &[Package]) -> Reboot
 }
 
 impl RebootStatus {
-    /// The one sentence both surfaces print, so the TUI and the CLI can never
-    /// word it differently (P5). `None` when there is nothing to say: a
-    /// machine running what it has installed is the normal case, and a line
-    /// saying so every time is furniture.
     pub fn note(&self) -> Option<String> {
         match self {
             RebootStatus::UpToDate { .. } => None,
@@ -271,10 +232,7 @@ impl RebootStatus {
         }
     }
 
-    /// The dashboard's version. At 80 columns a value has 20,
-    /// which the full sentence does not fit — and a truncated sentence says
-    /// less than a short one. Both live here so the two surfaces cannot drift
-    /// apart in what they claim, only in how much room they have to say it.
+    /// For the dashboard, where a value has 20 columns.
     pub fn label(&self) -> Option<&'static str> {
         match self {
             RebootStatus::UpToDate { .. } => None,
@@ -288,7 +246,6 @@ impl RebootStatus {
         }
     }
 
-    /// Worth the reader's eye: required or recommended.
     pub fn is_due(&self) -> bool {
         self.is_required() || matches!(self, RebootStatus::Recommended { .. })
     }
@@ -340,14 +297,11 @@ mod tests {
         assert_eq!(flavour("6.18.48-1-cachyos-lts"), "-cachyos-lts");
         assert_eq!(flavour("6.12.48-1-lts"), "-lts");
         assert_eq!(flavour("6.16.8-zen1-1-zen"), "-zen");
-        // Mainline carries no flavour: its package is plain `linux`.
         assert_eq!(flavour("6.16.8-arch1-1"), "");
     }
 
     #[test]
     fn uname_form_matches_what_uname_actually_prints() {
-        // Captured from a real machine: linux-cachyos 7.2.2-1 boots as
-        // 7.2.2-1-cachyos.
         assert_eq!(
             uname_form("linux-cachyos", "7.2.2-1").as_deref(),
             Some("7.2.2-1-cachyos")
@@ -356,7 +310,6 @@ mod tests {
             uname_form("linux-cachyos-lts", "6.18.48-1").as_deref(),
             Some("6.18.48-1-cachyos-lts")
         );
-        // Mainline: pacman's dot before the letters is uname's dash.
         assert_eq!(
             uname_form("linux", "6.16.8.arch1-1").as_deref(),
             Some("6.16.8-arch1-1")
@@ -369,7 +322,6 @@ mod tests {
             uname_form("linux-lts", "6.12.48-1").as_deref(),
             Some("6.12.48-1-lts")
         );
-        // An epoch belongs to pacman's ordering, not to a release string.
         assert_eq!(
             uname_form("linux-lts", "1:6.12.48-1").as_deref(),
             Some("6.12.48-1-lts")
@@ -409,8 +361,6 @@ mod tests {
 
     #[test]
     fn the_booted_flavour_decides_which_kernel_is_compared() {
-        // Both installed, the lts one booted: the -lts package is the one
-        // that has to match, and the newer plain kernel is not the question.
         let pkgs = vec![
             kernel_pkg("linux-cachyos", "7.2.2-1"),
             kernel_pkg("linux-cachyos-lts", "6.18.48-1"),
@@ -456,8 +406,8 @@ half a line
 
     #[test]
     fn core_packages_upgraded_since_the_boot_are_named_once() {
-        // systemd came before the boot, lts is not the kernel that runs, Mesa
-        // needs no reboot, and a first install replaces nothing.
+        // systemd came before the boot, lts does not run, Mesa needs no reboot,
+        // and dbus-broker is a first install.
         let zen = "7.3.9-zen1-1-zen";
         assert_eq!(since_nine(zen, false), ["linux-firmware", "glibc"]);
         assert_eq!(
@@ -522,7 +472,6 @@ half a line
         assert!(note.contains("7.2.2-1-cachyos"), "{note}");
         assert!(note.contains("7.2.3-1-cachyos"), "{note}");
         assert!(required.is_required());
-        // The pane's version is short enough to survive its width.
         assert_eq!(required.label(), Some("required"));
         assert!(
             RebootStatus::UpToDate {
@@ -547,7 +496,6 @@ half a line
 
     #[test]
     fn an_unidentifiable_kernel_says_so_rather_than_guessing() {
-        // A custom kernel nothing owns must never read as "reboot required".
         let pkgs = vec![kernel_pkg("linux-cachyos", "7.2.2-1")];
         match reboot_status(Some(&running("7.3.0-custom")), &pkgs) {
             RebootStatus::Unknown { reason } => assert!(
@@ -556,8 +504,6 @@ half a line
             ),
             other => panic!("expected Unknown, got {other:?}"),
         }
-        // A scan that recorded no kernel is not a finding about the machine:
-        // it says nothing rather than "unknown" on every dashboard.
         assert_eq!(reboot_status(None, &pkgs), RebootStatus::NotRecorded);
         assert_eq!(RebootStatus::NotRecorded.label(), None);
         assert_eq!(RebootStatus::NotRecorded.note(), None);

@@ -9,7 +9,7 @@ license=('MIT')
 # pacman-contrib is not optional: checkupdates is what makes update counts
 # accurate rather than a reading of a possibly-stale local sync db, and
 # paccache is what makes the reclaimable cache figure honest. Both are
-# promises paclens makes about its numbers (design §3), so the tool should
+# promises paclens makes about its numbers, so the tool should
 # not ship in a state where it cannot keep them.
 depends=('gcc-libs' 'glibc' 'pacman' 'pacman-contrib')
 makedepends=('cargo' 'git')

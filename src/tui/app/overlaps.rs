@@ -1,7 +1,6 @@
 use super::*;
 
 impl App {
-    // --- overlap screen ---
     pub fn open_overlaps(&mut self) {
         self.overlap_cursor = self
             .overlap_cursor
@@ -19,8 +18,6 @@ impl App {
         self.overlap_cursor
     }
 
-    /// The note for whichever source the dashboard cursor is on — why it is
-    /// degraded, and what fixes it. Any source can have one (#11).
     pub fn selected_source_note(&self) -> Option<String> {
         let source = self.dash_source()?;
         self.scan.source_note_compact(&source.id)
@@ -30,8 +27,7 @@ impl App {
         self.overlaps.get(self.overlap_cursor)
     }
 
-    /// Esc unwinds: armed removal first (keep the source), then the
-    /// migration pane, then back to the dashboard.
+    /// An armed removal goes first, which keeps the source.
     pub fn close_overlaps(&mut self) {
         if self.removal_armed {
             self.disarm_removal();
@@ -47,8 +43,6 @@ impl App {
         self.overlap_migrate && self.selected_overlap().is_some()
     }
 
-    /// The migration advisory for the selected overlap — recomputed
-    /// per draw off the scan (P5), honoring the `d` direction override.
     pub fn migration_report(&self) -> Option<MigrationReport> {
         let candidate = self.selected_overlap()?;
         Some(analyzer::migrate::report(
@@ -59,7 +53,6 @@ impl App {
         ))
     }
 
-    /// `d` on the open report: flip the migration direction.
     pub fn flip_migrate_direction(&mut self) {
         if !self.overlap_migrate {
             return;
@@ -70,8 +63,7 @@ impl App {
         }
     }
 
-    // --- migration execution ---
-    /// What removing the source side would run, or why it stays.
+    /// An error is why the source stays.
     pub fn removal_after(
         &self,
         report: &MigrationReport,
@@ -81,15 +73,13 @@ impl App {
         crate::planner::plan_removal(report, candidate, &self.scan, &self.graph, depth)
     }
 
-    /// Stage the follow-up removal before the copy run starts; it is only
-    /// offered once the run succeeds. An error is why the source stays.
+    /// Staged before the copy, offered only once it succeeds.
     pub fn stage_removal(&mut self, staged: Option<StagedRemoval>) {
         self.staged_removal = staged;
         self.removal_armed = false;
     }
 
-    /// Dismissing a migrate console: stay on the overlap screen; a clean run
-    /// arms `R` (roadmap: user confirms removal only after verifying).
+    /// A clean run arms `R`: the source goes only after the user has verified.
     pub fn finish_migration(&mut self, report: &ExecutionReport) {
         self.screen = Screen::Overlaps;
         if report.steps.is_empty() || report.succeeded() != report.steps.len() {
@@ -117,8 +107,7 @@ impl App {
         );
     }
 
-    /// What `R` runs after a clean copy, from the scan at hand. An error is
-    /// why the source stays.
+    /// An error is why the source stays.
     pub fn removal_now(&self) -> Result<ActionPlan, String> {
         let staged = self
             .armed_removal()
@@ -133,7 +122,6 @@ impl App {
         self.removal_after(&staged.report, &staged.candidate)
     }
 
-    /// Why the source can go, for the review of [`Self::removal_now`].
     pub fn removal_why(&self) -> Option<WhyReport> {
         let staged = self.armed_removal()?;
         let pkg = planner::source_side(&staged.report, &staged.candidate, &self.scan)?;
@@ -141,7 +129,6 @@ impl App {
         Some(analyzer::why_package(&self.scan, &self.graph, pkg, depth))
     }
 
-    /// The removal a successful migration staged.
     fn armed_removal(&self) -> Option<&StagedRemoval> {
         self.staged_removal.as_ref().filter(|_| self.removal_armed)
     }
@@ -150,7 +137,6 @@ impl App {
         self.removal_armed
     }
 
-    /// Keep the source side: disarm and say where the backup lives.
     pub fn disarm_removal(&mut self) {
         if let Some(staged) = self.staged_removal.take() {
             self.removal_armed = false;
@@ -161,7 +147,7 @@ impl App {
         }
     }
 
-    /// Dismissing a removal console: report and disarm; the caller rescans.
+    /// The caller rescans.
     pub fn finish_removal(&mut self, report: &ExecutionReport) {
         self.screen = Screen::Overlaps;
         let backup = self.staged_removal.take().and_then(|s| s.backup);

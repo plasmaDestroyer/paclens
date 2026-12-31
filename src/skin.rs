@@ -1,17 +1,12 @@
-//! Pac-Man, the progress bar every source shares. He stands where the work
-//! really is: he chews as it moves and shuts his mouth while it waits. No
-//! colours here, only what each piece is, so the shell and the dashboard
-//! paint him in their own.
+//! Pac-Man, the progress bar every source shares.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mouth {
     Chew,
-    /// Nothing is arriving.
     Wait,
     Done,
 }
 
-/// What a piece of the bar is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     /// Eaten track and the pellets ahead.
@@ -20,9 +15,7 @@ pub enum Part {
     Full,
 }
 
-/// The bar, `width` columns. `fancy`: colour and Unicode; without, pacman's
-/// own candy bar in brackets. Pellets every third cell, as pacman spaces
-/// them, and a power pellet on the last.
+/// `fancy` is colour and Unicode; without it, pacman's own candy bar.
 pub fn bar(pct: u8, width: usize, mouth: Mouth, fancy: bool) -> Vec<(Part, String)> {
     let pct = usize::from(pct.min(100));
     if !fancy {
@@ -32,8 +25,7 @@ pub fn bar(pct: u8, width: usize, mouth: Mouth, fancy: bool) -> Vec<(Part, Strin
     if mouth == Mouth::Done || pct == 100 {
         return vec![(Part::Full, format!("{}✓", "━".repeat(last)))];
     }
-    // Half cells: open and shut on alternate steps, so he chews only as the
-    // figure moves.
+    // Half cells, so he chews only as the figure moves.
     let halves = pct * width * 2 / 100;
     let at = (halves / 2).min(last);
     let head = match mouth {
@@ -44,7 +36,6 @@ pub fn bar(pct: u8, width: usize, mouth: Mouth, fancy: bool) -> Vec<(Part, Strin
     let ahead: String = (at + 1..width)
         .map(|j| match j {
             _ if j == last => '•',
-            // Never a pellet right at the mouth.
             _ if j > at + 1 && (last - j).is_multiple_of(3) => '·',
             _ => ' ',
         })
@@ -56,8 +47,7 @@ pub fn bar(pct: u8, width: usize, mouth: Mouth, fancy: bool) -> Vec<(Part, Strin
     ]
 }
 
-/// pacman's `ILoveCandy` bar (`callback.c`, `fill_progress`): the mouth
-/// follows the percent.
+/// As pacman's `ILoveCandy` bar: the mouth follows the percent.
 fn candy(pct: usize, width: usize) -> Vec<(Part, String)> {
     let cells = width.saturating_sub(2);
     let eaten = pct * cells / 100;
@@ -76,9 +66,7 @@ fn candy(pct: usize, width: usize) -> Vec<(Part, String)> {
     out
 }
 
-/// What a tool other than pacman is doing, read from what it prints: what it
-/// works on, at which step, how far. Nothing is guessed: no figure on the
-/// screen, no percent here.
+/// Read from what a tool other than pacman prints: no figure there, no percent here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     pub item: Option<String>,
@@ -87,11 +75,10 @@ pub struct Work {
     /// `54.0M / 120M   10.2M/s`, from curl's meter.
     pub detail: Option<String>,
     pub done: Vec<String>,
-    /// How many the tool said it would do.
     pub total: Option<usize>,
 }
 
-/// makepkg's headings, and what they mean here.
+/// makepkg's headings.
 const STEPS: [(&str, &str); 14] = [
     ("Making package: ", "Prepare"),
     ("Checking runtime dep", "Dependencies"),
@@ -110,10 +97,9 @@ const STEPS: [(&str, &str); 14] = [
 ];
 
 impl Work {
-    /// A line the tool finished.
     pub fn line(&mut self, line: &str) {
         let t = line.trim();
-        // Something came after a full bar: that part is over, the work is not.
+        // The full bar belonged to what is over.
         if self.pct == Some(100) && !t.is_empty() {
             (self.pct, self.detail) = (None, None);
         }
@@ -151,7 +137,7 @@ impl Work {
         }
     }
 
-    /// The line it is still writing: where progress bars live.
+    /// The line still being written, where progress bars live.
     pub fn live(&mut self, line: &str) {
         let t = line.trim();
         if let Some((pct, detail)) = curl(t) {
@@ -164,7 +150,6 @@ impl Work {
             }
             self.pct = Some(pct);
         } else if self.pct == Some(100) && !t.is_empty() {
-            // As in `line`: the full bar belongs to what is over.
             (self.pct, self.detail) = (None, None);
         }
     }
@@ -230,7 +215,6 @@ fn installing(t: &str) -> Option<&str> {
     known.contains(&verb).then_some(name)
 }
 
-/// The figure right before the last `%`.
 fn percent(t: &str) -> Option<u8> {
     let before = t[..t.rfind('%')?].trim_end();
     let digits = before
@@ -255,7 +239,7 @@ fn built(t: &str) -> Option<u8> {
     of(inside).or_else(|| inside.ends_with('%').then(|| percent(inside)).flatten())
 }
 
-/// curl's table, heading and rows: the bar already says it.
+/// curl's table is not shown: the bar already says it.
 pub fn is_meter(line: &str) -> bool {
     let t = line.trim();
     t.starts_with("% Total ") || t.starts_with("Dload ") || curl(t).is_some()
@@ -292,7 +276,6 @@ mod tests {
         assert_eq!(text(100, 12, Mouth::Chew, true), "━━━━━━━━━━━✓");
     }
 
-    /// The same for a line that never ends: a linker's, a long test's.
     #[test]
     fn a_full_bar_goes_when_the_live_line_moves_on() {
         let mut w = Work::default();
@@ -371,14 +354,13 @@ mod tests {
         assert_eq!((w.item, w.pct), (None, None));
     }
 
-    /// makepkg 7 with curl 8.24, recorded: every step, and only real figures.
     #[test]
     fn a_recorded_build_reads_the_same() {
         let raw = include_bytes!("../tests/fixtures/makepkg-build.out");
         let mut screen = crate::update_view::screen::Settler::new(120);
         let (mut w, mut steps, mut figures) = (Work::default(), Vec::new(), Vec::new());
         for write in raw.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
-            // As the dashboard sees it: a write ends before the return.
+            // A write ends before the return.
             let (text, end) = write.split_at(write.len() - 1);
             let mut lines = screen.feed(text);
             w.live(&screen.partial());
@@ -438,7 +420,6 @@ mod tests {
 
     #[test]
     fn a_figure_is_only_read_where_progress_is_drawn() {
-        // A sentence with a percent, a path, a date: nothing to show.
         let w = read(&[
             "100% of the tests passed",
             "[1/0] odd",
