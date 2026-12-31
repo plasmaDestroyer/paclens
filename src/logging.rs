@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use anyhow::{Context, anyhow};
 use chrono::Utc;
-use directories::ProjectDirs;
 use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -50,9 +49,9 @@ pub fn init(config: &Config, debug: bool) -> anyhow::Result<()> {
 }
 
 fn log_dir() -> anyhow::Result<PathBuf> {
-    let dirs = ProjectDirs::from("", "", "paclens")
+    let dir = crate::dirs::data()
         .ok_or_else(|| anyhow!("could not determine the data directory for this platform"))?;
-    Ok(dirs.data_dir().join("logs"))
+    Ok(dir.join("paclens/logs"))
 }
 
 /// Runs before the new file is created, so `keep` counts that one too.

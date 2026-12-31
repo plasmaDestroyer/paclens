@@ -6,7 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
-use directories::ProjectDirs;
 
 const DEFAULT_CONFIG: &str = include_str!("../../config.default.toml");
 
@@ -53,9 +52,9 @@ pub fn load(explicit_path: Option<&Path>) -> anyhow::Result<LoadedConfig> {
 }
 
 pub fn default_config_path() -> anyhow::Result<PathBuf> {
-    let dirs = ProjectDirs::from("", "", "paclens")
+    let dir = crate::dirs::config()
         .ok_or_else(|| anyhow!("could not determine the config directory for this platform"))?;
-    Ok(dirs.config_dir().join("config.toml"))
+    Ok(dir.join("paclens/config.toml"))
 }
 
 fn write_default_config(path: &Path) -> anyhow::Result<()> {

@@ -189,7 +189,7 @@ fn scan_inner(
         ),
         _ => {}
     }
-    let home_dir = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+    let home_dir = crate::dirs::home();
     assemble(
         runner,
         config,
