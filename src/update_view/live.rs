@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -172,6 +172,14 @@ impl LogTail {
             file,
             lines: LineBuffer::new(),
         }
+    }
+
+    /// Can what `path` gets now be seen? Not when it is unreadable or was
+    /// rotated away.
+    pub(crate) fn follows(&self, path: &Path) -> bool {
+        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+        let ours = self.file.as_ref().and_then(|f| f.metadata().ok());
+        ours.is_some() && ours.map(id) == std::fs::metadata(path).ok().map(id)
     }
 
     pub(crate) fn read(&mut self) -> Vec<String> {
@@ -681,6 +689,21 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_missing_or_rotated_log_is_not_followed() {
+        let dir = temp_dir("follows");
+        let path = dir.join("pacman.log");
+        assert!(!LogTail::open(&path).follows(&path));
+        fs::write(&path, "a\n").unwrap();
+        let log = LogTail::open(&path);
+        assert!(log.follows(&path));
+        fs::rename(&path, dir.join("pacman.log.1")).unwrap();
+        assert!(!log.follows(&path));
+        fs::write(&path, "b\n").unwrap();
+        assert!(!log.follows(&path));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn mode(path: &Path) -> u32 {

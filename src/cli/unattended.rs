@@ -605,9 +605,12 @@ impl Alone {
             } else if asks
                 && heard.elapsed() >= full_auto::NOBODY_CAME
                 // A yes was given, but it asks again before it writes, like for
-                // a key. Only if it is surely pacman that waits.
+                // a key. Only if it is surely pacman that waits, and its log
+                // would show a transaction.
                 && (!agreed
-                    || pacmans_own(&partial) && pty::waits_alone(run.pid, "pacman"))
+                    || pacmans_own(&partial)
+                        && log.follows(&self.log)
+                        && pty::waits_alone(run.pid, "pacman"))
             {
                 let rows = settler.tail(8);
                 let text = match partial.contains("[Y/n]") || partial.contains("[y/N]") {
@@ -901,7 +904,9 @@ fn pacmans_own(partial: &str) -> bool {
 fn rule(commands: &[&[String]], exists: impl Fn(&Path) -> bool) -> Option<String> {
     let user = std::env::var("USER").unwrap_or_default();
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-    let user = match !user.is_empty() && user.chars().all(plain) {
+    // All capitals is `ALL` or an alias to sudo.
+    let lower = user.chars().any(|c| c.is_ascii_lowercase());
+    let user = match lower && user.chars().all(plain) {
         true => user,
         false => "YOU".into(),
     };
