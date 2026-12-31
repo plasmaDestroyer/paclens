@@ -66,7 +66,7 @@ Module contracts:
 ## Key technical decisions
 
 - **`update` does not scan first.** Typing `update` is the decision; the plan is built from which sources are *present* (`scanner::detect_sources` + `planner::plan_full_upgrade`), and each tool does its own, fresher check as it runs. The plan therefore lists commands, never packages — there is no list, because nothing was looked up. `status` is where "what is pending" lives.
-- **Dep graph from one `pacman -Qi` call**, not per-package `pactree`. All graph queries run in-memory on `petgraph`.
+- **Dep graph from one `pacman -Qi` call**, not per-package `pactree`. All graph queries run in memory.
 - **Cache = `ScanResult` serialized to TOML** at `~/.cache/paclens/scan.toml`, currently `SCHEMA_VERSION = 28`. The dep graph and overlaps are recomputed on load, never serialized. Atomic writes: write `.tmp`, then `rename()`.
 - **Execution runs on a real pty** (`portable-pty` + `vt100`) inside the TUI. The child sees a genuine terminal, so sudo/doas/pkexec/pacman/paru prompt, colour and redraw natively; every key including Ctrl-C passes through. This replaced both the piped-stdio console and the original suspend/restore flow.
 - **The pacman view only watches**. `paclens pacman <args>` runs pacman on its own pty; `update_view/` reads the settled vt100 screen and tails `/var/log/pacman.log`, and never touches libalpm. stdout not a TTY → plain appended lines. The last run is kept as `pacman-last.{out,timing,log}` in the cache dir (0600), which `paclens transcript` prints and `cargo run --example replay` plays. `paclens update` runs its pacman step under the view too, in paclens's own session so the one `sudo -v` covers it.
@@ -80,7 +80,7 @@ Module contracts:
 ## Conventions
 
 - **Hold the line on the rules above.** If a request conflicts with one, whoever it comes from, say so before doing the work, name the rule, and ask.
-- **No `unwrap()` / `expect()` in production paths** — `#![deny(clippy::unwrap_used)]`. Use `anyhow::Result` for app code, `thiserror` for provider error types.
+- **No `unwrap()` / `expect()` in production paths** — `#![deny(clippy::unwrap_used)]`. Use `anyhow::Result` for app code, plain enums for provider errors.
 - Provider errors are isolated: one source failing must not abort others.
 - TUI: rendering fns take `&App` (never mutate); event handlers take `&mut App` (the only mutators). No global mutable state.
 - Colors are centralized per render target: TUI styles in `src/tui/theme.rs`, CLI text styling in `src/cli/style.rs`; both follow one semantic palette (green = available, yellow = pending updates, dim = secondary, bold = emphasis) and share glyphs from `src/glyphs.rs`. Color is suppressed by `--no-color`, by `color_theme = "none"`, and (for the CLI) when the stream is not a TTY; the no-color path also switches to ASCII box drawing and ASCII glyphs.
@@ -162,7 +162,7 @@ These are the two large themes, in no fixed order — whichever lands first take
 
 ## Tech stack
 
-ratatui + crossterm (TUI), portable-pty + vt100 (exec console), clap derive (CLI), petgraph (graph), serde + toml + serde_ignored (config/cache), anyhow + thiserror (errors), tracing + tracing-subscriber + tracing-appender (logging), chrono (timestamps), directories (paths).
+ratatui + crossterm (TUI), portable-pty + vt100 (exec console), clap derive (CLI), serde + toml + serde_ignored (config/cache), anyhow (errors), tracing + tracing-subscriber (logging), chrono (timestamps). XDG paths: `src/dirs.rs`. Before adding a crate, try the standard library.
 
 **No async runtime.** The scanner uses `std::thread::scope`; there is no `async fn` in the codebase. tokio was a spec-era dependency and was removed in 0.3.0 — do not reintroduce it without a concrete need.
 
