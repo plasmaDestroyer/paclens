@@ -16,9 +16,10 @@ pub fn init(config: &Config, debug: bool) -> anyhow::Result<()> {
 
     let filename = format!("paclens-{}.log", Utc::now().format("%Y-%m-%d-%H%M%S"));
     prune_old_logs(&log_dir, config.general.log_keep_count as usize);
-    let appender = tracing_appender::rolling::RollingFileAppender::builder()
-        .filename_prefix(filename)
-        .build(&log_dir)
+    let file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(log_dir.join(filename))
         .with_context(|| format!("cannot open log file in {}", log_dir.display()))?;
 
     let level = if debug {
@@ -30,7 +31,7 @@ pub fn init(config: &Config, debug: bool) -> anyhow::Result<()> {
     let file_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_target(false)
-        .with_writer(appender)
+        .with_writer(std::sync::Arc::new(file))
         .with_filter(level.to_level_filter());
 
     let registry = tracing_subscriber::registry().with(file_layer);
