@@ -1,7 +1,6 @@
 use super::*;
 
 impl App {
-    // --- cleanup screen ---
     pub fn open_storage(&mut self) {
         self.storage = self
             .scan
@@ -77,7 +76,6 @@ impl App {
         }
     }
 
-    // --- cleanup screen ---
     pub fn findings(&self) -> Vec<String> {
         let mut items = Vec::new();
         match self.reboot_status() {
@@ -157,8 +155,7 @@ impl App {
         self.screen = Screen::Cleanup;
     }
 
-    /// The AUR packages that needed `orphan` to be built, if that is all it
-    /// was for.
+    /// The AUR packages that needed `orphan` to be built, if that is all it was for.
     pub fn built(&self, orphan: &str) -> Option<&[String]> {
         self.build_only.get(orphan).map(Vec::as_slice)
     }
@@ -179,8 +176,6 @@ impl App {
         self.orphans.get(self.cleanup_cursor).map(|s| s.as_str())
     }
 
-    /// The why report for the selected orphan (Enter opens it — the roadmap
-    /// rule: read the why before any removal suggestion).
     pub fn cleanup_why_report(&self) -> Option<WhyReport> {
         let name = self.selected_orphan()?;
         Some(analyzer::why(
@@ -191,7 +186,6 @@ impl App {
         ))
     }
 
-    /// Esc unwinds: why pane first, then back to the dashboard.
     pub fn back_cleanup(&mut self) {
         if self.cleanup_why {
             self.cleanup_why = false;
@@ -199,17 +193,14 @@ impl App {
             self.screen = Screen::Dashboard;
         }
     }
-    // --- history screen (#8) ---
 
-    /// Unused flatpak runtimes for the cache pane: (count, total bytes of
-    /// the sized ones).
+    /// The count, and the bytes of the sized ones.
     pub fn unused_runtime_summary(&self) -> (usize, u64) {
         let unused = self.graph.unused_runtimes(&self.scan);
         let bytes = unused.iter().filter_map(|p| p.size_bytes).sum();
         (unused.len(), bytes)
     }
 
-    /// Installed size of one orphan, if the scan knows it.
     pub fn orphan_size(&self, name: &str) -> Option<u64> {
         self.scan
             .packages
@@ -218,7 +209,6 @@ impl App {
             .and_then(|p| p.size_bytes)
     }
 
-    /// The plan `p` runs on the cleanup screen (#42).
     pub fn clean_pacman_plan(&self) -> Result<ActionPlan, String> {
         (self.screen == Screen::Cleanup)
             .then(|| crate::planner::plan_clean_pacman(&self.scan.cache_sizes))
@@ -226,7 +216,6 @@ impl App {
             .ok_or_else(|| "nothing in pacman's cache to clean".into())
     }
 
-    /// The plan `a` runs on the cleanup screen (#42).
     pub fn clean_aur_plan(&self) -> Result<ActionPlan, String> {
         let cached = self.scan.cache_sizes.aur_cache_bytes.unwrap_or(0) > 0;
         (self.screen == Screen::Cleanup && cached)
@@ -236,8 +225,7 @@ impl App {
             .ok_or_else(|| "no AUR build files to clean".into())
     }
 
-    /// Back from a rebuild, removal or cache clean. Answering "no" to the
-    /// tool also ends here, so this does not call it a failure.
+    /// Answering "no" to the tool also ends here, so it is not called a failure.
     pub fn finish_one(&mut self, report: &ExecutionReport) {
         let (_, what) = self.exec_kind.words();
         self.why_scroll = None;

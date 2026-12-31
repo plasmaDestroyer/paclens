@@ -1,7 +1,6 @@
 use super::*;
 
-/// Rows above the panes. A tall window has room for the big title and air
-/// around it, so a terminal that clips its first row clips nothing.
+/// A tall window gets the big title under an empty row, since some terminals clip the first.
 pub(in crate::tui) fn title_rows(area: Rect, theme: &Theme) -> u16 {
     if theme.colored() && area.width >= 78 && area.height >= 30 {
         4
@@ -13,7 +12,6 @@ pub(in crate::tui) fn title_rows(area: Rect, theme: &Theme) -> u16 {
 pub(super) const WORDMARK: [&str; 2] =
     ["█▀█ ▄▀█ █▀▀ █   █▀▀ █▄ █ █▀", "█▀▀ █▀█ █▄▄ █▄▄ ██▄ █ ▀█ ▄█"];
 
-/// The name, and the one line worth reading beside it.
 pub(in crate::tui) fn draw_title(
     frame: &mut Frame,
     area: Rect,
@@ -40,7 +38,6 @@ pub(in crate::tui) fn draw_title(
     frame.render_widget(Paragraph::new(lines), head);
 }
 
-/// One styled key-hint line: the key bold, its label dim, dim bullets between.
 pub(in crate::tui) fn keys_line(theme: &Theme, pairs: &[(&str, &str)]) -> Line<'static> {
     let mut spans = Vec::new();
     for (i, (key, label)) in pairs.iter().enumerate() {
@@ -53,20 +50,15 @@ pub(in crate::tui) fn keys_line(theme: &Theme, pairs: &[(&str, &str)]) -> Line<'
     Line::from(spans)
 }
 
-/// One key hint: the key as displayed, and what it does.
 pub(super) type KeyHint<'a> = (&'a str, &'a str);
 
-/// Columns between two hints on a row — the spaces `keys_line` draws.
 pub(super) const HINT_SEP: usize = 2;
 
-/// Columns one hint occupies: key + space + label.
 pub(super) fn hint_width((key, label): KeyHint<'_>) -> usize {
     key.chars().count() + 1 + label.chars().count()
 }
 
-/// Wrap hints across rows of `width` columns, preserving their order. A hint
-/// wider than the pane on its own is skipped — there is nothing sensible to
-/// render for it.
+/// A hint wider than the pane is skipped.
 pub(super) fn wrap_hints<'a>(hints: &[KeyHint<'a>], width: usize) -> Vec<Vec<KeyHint<'a>>> {
     let mut rows: Vec<Vec<KeyHint<'a>>> = Vec::new();
     let mut row: Vec<KeyHint<'a>> = Vec::new();
@@ -94,12 +86,7 @@ pub(super) fn wrap_hints<'a>(hints: &[KeyHint<'a>], width: usize) -> Vec<Vec<Key
     rows
 }
 
-/// Fit ranked hints into at most `max_rows` rows, dropping the least useful
-/// first (highest rank goes first).
-///
-/// Hints keep their *display* order — only which ones survive depends on the
-/// rank — so a narrow pane reads the same way a wide one does, with fewer
-/// entries. Nothing is ever clipped: a dropped hint beats half a word.
+/// The highest rank is dropped first; the display order stays.
 pub(super) fn fit_hints<'a>(
     ranked: &[(u8, KeyHint<'a>)],
     width: usize,
@@ -124,12 +111,10 @@ pub(super) fn fit_hints<'a>(
     }
 }
 
-/// A section heading with one column of padding.
 pub(super) fn subpane(theme: &Theme, title: &'static str) -> Block<'static> {
     focus_pane(theme, title, false)
 }
 
-/// Run the selected row through both borders into the pane that is about it.
 pub(in crate::tui) fn link_panes(
     frame: &mut Frame,
     theme: &Theme,
@@ -181,8 +166,7 @@ pub(in crate::tui) fn focus_pane(
         .padding(Padding::horizontal(1))
 }
 
-/// `part` of `whole` as a thin bar of `width` columns, in half steps. Any
-/// part shows, and only the whole fills it (design §3).
+/// Any part shows, and only the whole fills it.
 pub(super) fn ratio_bar(
     style: Style,
     rest: Style,
@@ -209,7 +193,6 @@ pub(super) fn ratio_bar(
     ]
 }
 
-/// How much a pane hides, on its bottom border.
 pub(super) fn more_below(frame: &mut Frame, area: Rect, theme: &Theme, below: usize) {
     if below == 0 {
         return;
@@ -222,7 +205,7 @@ pub(super) fn more_below(frame: &mut Frame, area: Rect, theme: &Theme, below: us
     }
 }
 
-/// The last row of `area`, one column in: key hints line up with the titles.
+/// One column in, so key hints line up with the titles.
 pub(in crate::tui) fn bottom_line(area: Rect) -> Rect {
     Rect {
         x: area.x + 1,
@@ -231,10 +214,6 @@ pub(in crate::tui) fn bottom_line(area: Rect) -> Rect {
         height: 1,
     }
 }
-
-// ---------------------------------------------------------------------------
-// Overlap screen — advisory only, no actions
-// ---------------------------------------------------------------------------
 
 pub(super) fn confidence_span(
     confidence: crate::model::Confidence,
@@ -249,8 +228,7 @@ pub(super) fn confidence_span(
     Span::styled(confidence.to_string(), style)
 }
 
-/// Lay out long prose once. The pager counts and paints these same rows.
-/// Command previews already fit, so they never enter the wrapping path.
+/// The pager counts and paints these same rows.
 pub(in crate::tui) fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
     let mut rows = Vec::new();
@@ -276,8 +254,7 @@ pub(in crate::tui) fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<L
                 }
             }
             let (row, next) = rest.split_at(end);
-            // Large reverse-dependency lists can span hundreds of rows.
-            // Keep one span per style run, not one allocation per character.
+            // One span per style run: reverse-dependency lists can be hundreds of rows.
             let mut line = Line::default();
             for g in row {
                 if let Some(last) = line.spans.last_mut()
@@ -298,11 +275,6 @@ pub(in crate::tui) fn wrap_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<L
     rows
 }
 
-// ---------------------------------------------------------------------------
-// Confirm modal
-// ---------------------------------------------------------------------------
-
-/// Center a `width` × `height` box inside `area`, clamped to fit.
 pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let w = width.min(area.width);
     let h = height.min(area.height);
@@ -314,17 +286,11 @@ pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Shared
-// ---------------------------------------------------------------------------
-
-/// A single document or dialog owns the focus.
 pub(super) fn panel(theme: &Theme, title: impl Into<String>) -> Block<'static> {
     focus_pane(theme, title, true)
 }
 
-/// Every screen has the same three parts: title, body and key line. This is
-/// the body and the key line.
+/// The body and the key line.
 pub(in crate::tui) fn page_areas(area: Rect, theme: &Theme) -> (Rect, Rect) {
     let [_, body, footer] = Layout::vertical([
         Constraint::Length(title_rows(area, theme)),
@@ -335,7 +301,6 @@ pub(in crate::tui) fn page_areas(area: Rect, theme: &Theme) -> (Rect, Rect) {
     (body, bottom_line(footer))
 }
 
-/// Draw the title of a screen: its name, then the facts about it.
 pub(in crate::tui) fn page(
     frame: &mut Frame,
     area: Rect,
@@ -359,8 +324,7 @@ pub(in crate::tui) fn page(
     page_areas(area, theme)
 }
 
-/// A box over the screen it belongs to, which steps back but stays. Returns
-/// the room inside.
+/// Returns the room inside.
 pub(super) fn popup(
     frame: &mut Frame,
     area: Rect,

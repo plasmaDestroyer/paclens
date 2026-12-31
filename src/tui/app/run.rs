@@ -1,8 +1,6 @@
 use super::*;
 
 impl App {
-    // --- console in the background ---
-    /// Is a run going on behind the screens?
     pub fn ignores_failure(&self, id: &SourceId) -> bool {
         self.opts.update.ignores(id)
     }
@@ -24,12 +22,10 @@ impl App {
         self.exec_hidden = false;
     }
 
-    // --- inline execution console ---
     pub fn exec(&self) -> Option<&ExecView> {
         self.exec.as_ref()
     }
 
-    /// Open the console with a vt100 screen matching the pty size.
     pub fn start_exec(&mut self, rows: u16, cols: u16, kind: ExecKind) {
         self.restart_ready = false;
         self.review_pending = false;
@@ -53,7 +49,6 @@ impl App {
         };
     }
 
-    /// See [`ExecView::prime`].
     pub fn prime(&mut self, ready: bool) {
         if let Some(view) = &mut self.exec {
             view.prime(ready);
@@ -83,7 +78,6 @@ impl App {
         }
     }
 
-    /// Feed a chunk of raw pty output into the console's screen.
     pub fn exec_feed(&mut self, bytes: &[u8]) {
         if let Some(view) = &mut self.exec {
             view.feed(bytes);
@@ -96,12 +90,12 @@ impl App {
         }
     }
 
-    /// See [`ExecView::scroll`]: keys for the tool, when it is a pager.
+    /// Keys for the tool, when it is a pager.
     pub fn scroll_exec(&mut self, delta: i16) -> Option<Vec<u8>> {
         self.exec.as_mut()?.scroll(delta)
     }
 
-    /// See [`ExecView::check_prompt`]. Full auto answers updates only.
+    /// Full auto answers updates only.
     pub fn check_prompt(&mut self, now: std::time::Instant) -> Option<&'static str> {
         let auto = self.auto && self.exec_kind == ExecKind::Update;
         self.exec.as_mut()?.check_prompt(now, auto)
@@ -127,19 +121,11 @@ impl App {
         self.exec.as_ref().is_some_and(|v| v.done.is_some())
     }
 
-    /// Close the console; hand back the final report.
     pub fn take_exec_report(&mut self) -> Option<ExecutionReport> {
         self.exec.take().and_then(|v| v.done)
     }
 
-    /// After the console is dismissed: back to the dashboard with a one-line
-    /// summary flash (the result view died with the confirm modal — user
-    /// decision 2026-07-08).
-    /// After the console is dismissed: back to the dashboard, with the run's
-    /// outcome kept in the attention pane until the next run — a flash would
-    /// be gone at the next key press (#21).
-    /// An ignored source's failure is named, marked, and does not turn the
-    /// outcome red (#23).
+    /// An ignored source's failure is named but does not turn the outcome red.
     pub fn finish_update(
         &mut self,
         report: &ExecutionReport,
@@ -173,11 +159,9 @@ impl App {
                 _ => None,
             })
             .collect();
-        // ponytail: retry is the plan narrowed, not a key — `u` stays the
-        // only key that runs anything (design §13, 2026-11-21 #22).
+        // A retry is the plan narrowed: `u` stays the only key that runs anything.
         let executed = report.executed();
-        // A cancelled run changed nothing, so the plan stays as it was: a
-        // cancelled retry must not turn pacman back on.
+        // A cancelled run changed nothing: a cancelled retry must not turn pacman back on.
         if executed > 0
             && !report.steps.iter().any(|s| {
                 s.source_id.as_str() == "pre-hook"
@@ -186,13 +170,10 @@ impl App {
         {
             self.retry.clear();
             for s in &report.steps {
-                // A step held back behind a failed pacman (#85) is retried with
-                // it, or `u` would rerun pacman and quietly leave aur out.
+                // Held back behind a failed pacman: retry both, or `u` would quietly leave aur out.
                 let failed = match &s.status {
                     crate::executor::StepStatus::Failed { .. } => !update.ignores(&s.source_id),
-                    // Skipped for a reason (no privilege tool) is retried too,
-                    // or aur could be retried alone; only a step the run never
-                    // reached stays off.
+                    // Skipped for a reason is retried too, or aur could run alone.
                     crate::executor::StepStatus::Skipped { reason } => reason != "cancelled",
                     _ => false,
                 };
@@ -200,9 +181,8 @@ impl App {
                     self.retry.push(s.source_id.clone());
                 }
             }
-            // A step held back (#85) brings every earlier step that did not
-            // succeed with it. If pacman's status was lost and reads
-            // "cancelled", retry the original pacman step with the helper.
+            // A held step brings back every earlier unfinished one, even when pacman's
+            // status was lost and reads "cancelled".
             if let Some(held) = report.steps.iter().position(|s| {
                 matches!(&s.status, crate::executor::StepStatus::Skipped { reason }
                     if reason == crate::executor::DB_NOT_FINISHED)
@@ -214,7 +194,6 @@ impl App {
                     }
                 }
             }
-            // Only the failed sources stay on; a clean run turns every one on.
             for s in &self.scan.sources {
                 let on = (self.retry.is_empty() || self.retry.contains(&s.id))
                     && !(s.id == SourceId::aur() && self.aur_notice.is_some());
@@ -233,9 +212,7 @@ impl App {
         });
     }
 
-    /// The last update's outcome, and whether anything in it failed. While
-    /// `u` would run exactly the failed sources, it says so (#22); a toggle
-    /// or a source gone from the plan drops the offer.
+    /// Offers the retry only while `u` would run exactly the failed sources.
     pub fn last_run(&self) -> Option<(String, bool)> {
         let (outcome, failed) = self.last_run.as_ref()?;
         let plan: Vec<SourceId> = self
@@ -245,8 +222,7 @@ impl App {
             .filter(|s| s.kind == crate::model::ActionKind::Update)
             .map(|s| s.source_id)
             .collect();
-        // While a run is behind the dashboard, `u` shows it instead.
-        // While a scan runs, `u` waits for it, so it would retry nothing yet.
+        // During a run `u` shows it, and during a scan it waits.
         let offer = self.exec.is_none()
             && self.scan_settled()
             && !self.retry.is_empty()

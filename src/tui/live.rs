@@ -1,5 +1,4 @@
-//! One run and what is known of it, with nothing drawn: what the desktop app
-//! (`paclens-gui`) shows. The engine and the prompts are the dashboard's own.
+//! One run with nothing drawn, for the desktop app (`paclens-gui`).
 
 use std::time::Instant;
 
@@ -16,7 +15,6 @@ use crate::model::{ActionKind, ActionPlan, ScanResult, SourceId};
 use crate::update_view::model::PhaseKind;
 use crate::{SystemCommandRunner, executor, planner, scanner};
 
-/// How long a check before the start may take.
 const CHECK_SECS: u64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +24,7 @@ pub enum Kind {
     Restart,
 }
 
-/// Packages and the versions they will have.
+/// Names and new versions.
 pub type Agreed = Vec<(String, String)>;
 
 pub struct Live {
@@ -35,14 +33,13 @@ pub struct Live {
     before: Option<scanner::Before>,
     update: Update,
     auto: bool,
-    /// What the person said yes to: pacman's own question about exactly this
-    /// needs no second answer. Gone once used.
+    /// What the person said yes to: pacman's question about exactly this needs no second
+    /// answer. Gone once used.
     agreed: Agreed,
     /// The run itself broke, not a step of it.
     pub failed: Option<String>,
 }
 
-/// The dashboard's plan for the sources `on` lets through.
 pub fn update_plan(
     scan: &ScanResult,
     update: &Update,
@@ -66,8 +63,7 @@ pub fn update_plan(
 }
 
 impl Live {
-    /// Start `plan`, or say why it cannot. `size`: rows and columns of the
-    /// output, for a pager that fills them.
+    /// `size`: rows and columns of the output.
     pub fn start(
         kind: Kind,
         plan: ActionPlan,
@@ -140,7 +136,7 @@ impl Live {
         self.session.is_none()
     }
 
-    /// Take what the run sent. True: something may look different now.
+    /// True: something may look different now.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Some(session) = &self.session {
@@ -220,8 +216,7 @@ impl Live {
         self.board().map_or(Focus::Watch, |d| d.focus)
     }
 
-    /// pacman lists what it would do, and it is what was said yes to: not one
-    /// package more, less, or at another version.
+    /// Not one package more, less, or at another version.
     fn asks_only_what_was_agreed(&self) -> bool {
         let Some(d) = self.board() else { return false };
         let mut asked: Agreed = Vec::new();
@@ -233,13 +228,11 @@ impl Live {
         same_set(asked, self.agreed.clone())
     }
 
-    /// The line that waits for an answer.
     pub fn question(&mut self) -> String {
         let line = self.view.live_line();
         line.trim().trim_start_matches(":: ").to_string()
     }
 
-    /// What the terminal shows now, without the empty end.
     pub fn output(&self) -> Vec<String> {
         let screen = self.view.parser.screen();
         let mut rows: Vec<String> = screen.rows(0, screen.size().1).collect();
@@ -249,8 +242,7 @@ impl Live {
         rows
     }
 
-    /// All of it, with what has scrolled away: a question can be about a list
-    /// longer than the terminal.
+    /// With what scrolled away: a question can be about a list longer than the terminal.
     pub fn everything(&mut self) -> Vec<String> {
         let screen = self.view.parser.screen_mut();
         let (height, width) = screen.size();
@@ -270,7 +262,7 @@ impl Live {
         rows
     }
 
-    /// One key of the password, straight to sudo. Only the count stays here.
+    /// Straight to sudo: only the count stays here.
     pub fn password(&mut self, key: &[u8]) {
         let enter = key == b"\r";
         if let Some(d) = &mut self.view.dashboard {
@@ -288,7 +280,6 @@ impl Live {
         }
     }
 
-    /// Answer pacman's own question.
     pub fn proceed(&mut self, yes: bool) {
         self.answered();
         if let Some(session) = &self.session {
@@ -296,7 +287,7 @@ impl Live {
         }
     }
 
-    /// The question is over, so a second yes has nothing left to answer.
+    /// A second yes must have nothing left to answer.
     fn answered(&mut self) {
         self.view.manual_input();
         if let Some(d) = &mut self.view.dashboard {
@@ -304,7 +295,6 @@ impl Live {
         }
     }
 
-    /// Keys for any other question, or a pager.
     pub fn keys(&mut self, bytes: &[u8]) {
         if bytes.ends_with(b"\r") {
             self.answered();
@@ -316,9 +306,8 @@ impl Live {
         }
     }
 
-    /// Whether stopping now leaves the system as it was: not while pacman
-    /// writes packages, its own step or one an AUR helper started. A restart
-    /// goes on without us; stopping only ends the wait.
+    /// Never while pacman writes packages, in its own step or an AUR helper's.
+    /// Stopping a restart only ends the wait.
     pub fn can_stop(&self) -> bool {
         let Some(d) = self.board() else { return false };
         let active = d.foreground.and_then(|i| d.lanes.get(i));

@@ -1,7 +1,6 @@
 use super::*;
 
-/// What the title, two borders, the column headings, the footer, a filter and
-/// the stacked preview leave for packages.
+/// Rows left by the title, two borders, headings, footer, filter and stacked preview.
 pub fn pkg_body_rows(app: &App, area: Rect) -> usize {
     let mut taken = title_rows(area, &app.theme) + 4 + u16::from(filter_shown(app));
     if area.width < SIDE_PANE_MIN_WIDTH {
@@ -10,7 +9,7 @@ pub fn pkg_body_rows(app: &App, area: Rect) -> usize {
     usize::from(area.height.saturating_sub(taken))
 }
 
-/// Rows of the detail pane when it sits under the table.
+/// Rows of the detail pane under the table.
 const STACKED_PANE: u16 = 7;
 
 fn filter_shown(app: &App) -> bool {
@@ -68,10 +67,6 @@ pub(super) fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(body);
 
-    // The pane is permanent: it carries the description in full, which no
-    // column ever could. A landscape terminal puts it beside the table; too
-    // narrow for that and the split turns vertical, because a side pane there
-    // would leave neither half readable.
     let rows = app.pkg_rows();
     let cursor = app.pkg_row_index(&rows);
     let selected = match rows.get(cursor) {
@@ -116,7 +111,6 @@ pub(super) fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
             &[("type", "to filter"), ("enter", "apply"), ("esc", "cancel")],
         )
     } else if let Some(flash) = app.flash() {
-        // The keys come back with the next press, which clears the flash.
         Line::styled(flash.to_string(), theme.accent)
     } else {
         let mut hints = vec![
@@ -137,14 +131,11 @@ pub(super) fn draw_packages(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(line), footer);
 }
 
-/// Version + type + size (+ kind) plus the spacing between every column.
 pub(super) fn fixed_columns_width(version_w: u16, kind_col: bool) -> u16 {
     version_w + 10 + 11 + if kind_col { 7 + 2 } else { 0 } + 2 * 4
 }
 
-/// NAME takes what its longest entry needs, up to `cap`. Group headers
-/// ("pending updates (12)") live in the NAME cell, so they set the floor too —
-/// a header cut in half is worse than a wide column.
+/// Group headers share the NAME cell, so they set the floor too.
 pub(super) fn name_column_width(rows: &[PkgRow<'_>], cap: u16) -> u16 {
     let longest = rows
         .iter()
@@ -173,7 +164,6 @@ fn version_cell(theme: &Theme, old: &str, new: Option<&str>, width: u16) -> Line
     line
 }
 
-/// The version column takes what its longest entry needs, where there is room.
 fn version_column_width(app: &App, rows: &[PkgRow<'_>], available: u16) -> u16 {
     if available < 100 {
         return 12;
@@ -190,23 +180,17 @@ fn version_column_width(app: &App, rows: &[PkgRow<'_>], available: u16) -> u16 {
     longest.max().unwrap_or(0).clamp(12, 30) as u16
 }
 
-/// How the package screen divides a width. Computed once and handed to both
-/// the split and the table, because two sides deciding it separately is what
-/// leaves a dead strip between them.
+/// Shared by the split and the table: two answers would leave a dead strip between them.
 pub(super) struct PkgGeometry {
-    /// NAME absorbs whatever the fixed columns leave, so the table always
-    /// fills its side and nothing sits dead against the divider.
+    /// Absorbs what the fixed columns leave, so the table fills its side.
     pub(super) name_w: u16,
-    /// The pane takes whatever is left of the area.
     pub(super) table_w: u16,
     pub(super) version_w: u16,
-    /// VERSION and SIZE do not fit; the table shows name and reason only.
+    /// Only name and version fit.
     pub(super) narrow: bool,
 }
 
-/// `available` is the whole area the table and pane share. Stacked, the table
-/// takes all of it; side by side, the table takes what its columns need and
-/// the pane the rest, up to the pane's cap.
+/// `available` is the area the table and pane share.
 pub(super) fn pkg_geometry(
     app: &App,
     rows: &[PkgRow<'_>],
@@ -231,8 +215,7 @@ pub(super) fn pkg_geometry(
 
     let name_w = name_column_width(rows, available.saturating_sub(fixed));
     let table_w = if pane {
-        // The pane's share of what the columns leave, then the reader's own
-        // nudge on top of it.
+        // The reader's own nudge comes on top.
         let leftover = available.saturating_sub(fixed + name_w);
         let pane_w = (i32::from(leftover.min(PANE_MAX_WIDTH)) + i32::from(bias))
             .clamp(24, i32::from(available) / 3 * 2) as u16;
@@ -248,10 +231,7 @@ pub(super) fn pkg_geometry(
     }
 }
 
-/// A narrow table carries NAME and VERSION only. TYPE and SIZE (and KIND) go
-/// because at that width they truncate into noise, and because a squeezed
-/// list is still answering "what do I have" — which the pane, always open,
-/// answers at length for the row under the cursor (#57).
+/// At a narrow width TYPE and SIZE would truncate into noise.
 pub(super) fn render_package_table(
     frame: &mut Frame,
     area: Rect,
@@ -267,8 +247,7 @@ pub(super) fn render_package_table(
     frame.render_widget(block, area);
     let area = inner;
     let narrow = geo.narrow;
-    // KIND only says something for Flatpak (app vs runtime); everywhere else
-    // it is a column of em dashes (#55).
+    // KIND only says something for Flatpak.
     let kind_col = !narrow && app.pkg_source_is_flatpak();
     let name_w = geo.name_w;
 
@@ -302,12 +281,9 @@ pub(super) fn render_package_table(
     }
     .style(theme.dim);
 
-    // A pending update reads accented whatever the sort — it is the same
-    // fact about the package either way. Under a filter the accent would
-    // compete with the match highlighting.
+    // Under a filter the accent would compete with the match highlighting.
     let accent_pending = app.pkg_filter().is_empty();
-    // The widths describe the full list. Only format cells for the viewport,
-    // including any group headers that scroll into it.
+    // The widths describe the full list; only the viewport's cells are formatted.
     let height = usize::from(area.height.saturating_sub(1));
     let offset = app
         .pkg_offset()
@@ -319,9 +295,7 @@ pub(super) fn render_package_table(
         .map(|row| {
             let p = match row {
                 PkgRow::Header(..) => {
-                    // Painted over afterwards, full width: a table row cannot
-                    // span columns, and a group header that stops at the NAME
-                    // column reads as another row.
+                    // Painted over afterwards: a table row cannot span columns.
                     let mut cells = vec![Cell::from("")];
                     let width = if narrow { 2 } else { 3 + usize::from(kind_col) };
                     cells.resize_with(width, || Cell::from(""));
@@ -338,9 +312,7 @@ pub(super) fn render_package_table(
             } else {
                 Span::styled(p.name.clone(), theme.primary)
             };
-            // Flatpak records no install reason, so TYPE would be a column
-            // of em dashes; it carries the installation instead — the thing
-            // that used to be a source of its own (design §13).
+            // Flatpak records no install reason, so it shows the installation.
             let reason = match (p.scope, p.install_reason) {
                 (Some(scope), _) => Span::styled(
                     p.installation.as_deref().unwrap_or(scope.label()),
@@ -358,8 +330,6 @@ pub(super) fn render_package_table(
             };
             let version = version_cell(theme, &p.version, app.pkg_update(&p.name), geo.version_w);
             if narrow {
-                // Version over reason: at this width the question is what you
-                // have, not how it got here (#57).
                 return Row::new(vec![Cell::from(name), Cell::from(version)]);
             }
             let size = match p.size_bytes {
@@ -413,7 +383,6 @@ pub(super) fn render_package_table(
         let PkgRow::Header(label, count) = row else {
             continue;
         };
-        // Only the pending group carries the update colour.
         let style = if *label == "pending updates" {
             theme.accent.add_modifier(Modifier::BOLD)
         } else {
@@ -447,8 +416,7 @@ pub(super) fn render_filter_line(frame: &mut Frame, area: Rect, app: &App, shown
         Span::styled(format!("{}{cursor}", app.pkg_filter()), theme.primary),
         Span::styled(format!("   {shown} of {}", app.pkg_total()), theme.dim),
     ];
-    // A row that matched on its description looks like a row that matched on
-    // nothing, so say what the query actually hit (#58).
+    // A match on the description looks like no match, so say what was hit.
     let fields = app.filter_fields();
     if fields.len() > 1
         || fields
@@ -469,9 +437,6 @@ pub(super) fn render_filter_line(frame: &mut Frame, area: Rect, app: &App, shown
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// The why side pane: the analyzer's report for the row under the cursor,
-/// live — same data the CLI prints (P5).
-/// The package screen's side pane: what the row is, then why it is here.
 pub(super) fn render_why_pane(
     frame: &mut Frame,
     area: Rect,
@@ -498,14 +463,12 @@ pub(super) fn render_why_pane(
     );
 }
 
-/// Everything about one package: what it is, then why it is here.
 pub(super) fn package_lines(
     app: &App,
     p: &crate::model::Package,
     width: u16,
 ) -> Vec<Line<'static>> {
     let theme = &app.theme;
-    // The description leads: it is the one thing the table can no longer show.
     let mut lines = Vec::new();
     let report = app.why_for(p);
     lines.push(Line::from(vec![

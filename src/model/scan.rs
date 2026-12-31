@@ -1,48 +1,12 @@
-//! The assembled result of a scan (design §7).
-//!
-//! This is the single source of truth (principle P5): the TUI, `why`, and the
-//! overlap detector all read from a `ScanResult`. The dependency graph and
-//! overlap results are *not* stored here — they are recomputed from this on
-//! load (design §7).
+//! The one source of truth. The graph and overlaps are recomputed from it on load, never stored.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::{Package, PendingUpdate, Source};
 
-/// Bump on any breaking change to `ScanResult`. A cache with a mismatched
-/// version is discarded and re-scanned (design §7).
-/// v2: `Source.accurate_updates` + `Package.runtime` (0.1.0).
-/// v3: `flatpak_profile_sizes` (0.2.0).
-/// v4: flatpak `Package.size_bytes` populated (0.2.0) — data enrichment;
-/// bumped so stale caches rescan instead of showing unknown sizes.
-/// v5: foreign packages split into the `aur` source (0.3.0).
-/// v6: `profile_dir_sizes` — migration advisory probe (0.3.0).
-/// v7: `CacheSizes` reclaimable + paru build cache (0.3.0, cleanup honesty).
-/// v8: `aur_helper` — which helper the scan used, so the planner builds the
-/// update step for the one actually installed rather than assuming paru.
-/// v9: `aur_cache_bytes` replaces `paru_cache_bytes` — the build cache follows
-/// the detected helper instead of always being paru's.
-/// v10: `aur_helper` widens from the resolved helper to the whole
-/// `HelperChoice`, so the dashboard can say *why* — a stale pin needs the name
-/// that was configured, which the resolved value has already thrown away.
-/// v16: `Package::repo_version` — what the configured repos offer, when that
-/// differs from what is installed. Feeds the check for packages no repo can
-/// reach any more (#78).
-/// v15: one flatpak source instead of two, and `Package::scope` carries which
-/// installation a flatpak lives in (design §13, 2026-09-07). A v14 cache holds
-/// `flatpak-user` / `flatpak-system` ids that nothing matches any more, so it
-/// must be discarded rather than read.
-/// v17: source scan failures are retained, so an empty failed check is not a zero.
-/// v20: `mirror` — the first `core` server's marker against the master's (#6).
-/// v21: that marker is the mirror's `lastsync`, not its `lastupdate`; a v20
-/// cache holds the rejected metric and must not be read as the new one.
-/// v22: rescan to recover distinct installed Flatpak refs.
-/// v23: preserve named Flatpak installations.
-/// v24: separate inventory and ownership failures from update failures.
-/// v25: size estimates and filesystem samples for listed pacman upgrades.
-/// v27: core packages upgraded since the boot.
-/// v28: rescan to read each update's size.
+/// Bump on any breaking change to `ScanResult`, and when old caches must be rescanned.
+/// A cache with another version is discarded.
 pub const SCHEMA_VERSION: u32 = 28;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,86 +110,60 @@ pub struct ScanResult {
     pub sources: Vec<Source>,
     pub packages: Vec<Package>,
     pub updates: Vec<PendingUpdate>,
-    /// Regular archive filenames at scan time. None means unreadable or unchecked.
+    /// Regular archive filenames at scan time. `None` means unreadable or unchecked.
     #[serde(default)]
     pub cached_archives: Option<Vec<String>>,
     #[serde(default)]
     pub pacman_estimate: Option<UpgradeEstimate>,
-    /// Scan-time evidence only. Recheck before dispatching a cached plan.
+    /// Scan-time evidence only. Recheck before running a cached plan.
     #[serde(default)]
     pub npm_prefix: Option<Result<String, String>>,
     /// Local AUR names absent from a complete sync inventory. Never user holds.
     #[serde(default)]
     pub aur_only: std::collections::BTreeSet<String>,
     pub cache_sizes: CacheSizes,
-    /// `~/.var/app/<id>` size per Flatpak app that has one — user data the
-    /// overlap tradeoff weighs (design §9 heuristic 2). Apps without a
-    /// profile dir are absent.
+    /// `~/.var/app/<id>` size per Flatpak app; apps without that dir are absent.
     #[serde(default)]
     pub flatpak_profile_sizes: std::collections::HashMap<String, u64>,
-    /// Sizes of profile directories the migration advisory cares about
-    ///, keyed by the `~/`-relative path. Only directories that exist
-    /// are present. Which paths get probed is decided by the pure
-    /// `analyzer::migrate::probe_paths`; the scanner just measures them.
+    /// Keyed by `~/`-relative path; only directories that exist are present.
     #[serde(default)]
     pub profile_dir_sizes: std::collections::HashMap<String, u64>,
-    /// What the AUR helper resolved to, *and how*. Recorded rather than
-    /// re-detected because the planner is pure over a `ScanResult` (P5) — it
-    /// cannot look at `PATH`, and a plan that names a helper the scan did not
-    /// use would be a plan for a different machine.
-    ///
-    /// The whole choice is kept, not just the resolved helper: explaining a
-    /// stale pin needs the name that was *configured*, and resolving throws
-    /// that away.
+    /// The whole choice, not only the helper: explaining a stale pin needs the configured name.
     #[serde(default)]
     pub aur_helper: crate::providers::aur::HelperChoice,
-    /// The kernel this machine is running on, and whether its modules are
-    /// still on disk. Two facts read from `/proc` and the filesystem; whether
-    /// they mean "reboot required" is the analyzer's call (#3).
     #[serde(default)]
     pub kernel: Option<crate::analyzer::kernel::RunningKernel>,
-    /// `.pacnew` / `.pacsave` files found under the config dirs (#2). Paths
-    /// and mtimes only — what they mean, and what to do about them, is the
-    /// analyzer's.
     #[serde(default)]
     pub pacfiles: Vec<crate::analyzer::pacfiles::PacFile>,
     #[serde(default)]
     pub services_checked: bool,
     #[serde(default)]
     pub pacfiles_checked: bool,
-    /// Processes holding files an upgrade replaced (#4). Only the ones this
-    /// user can see: reading another user's `/proc/<pid>/maps` needs
-    /// privilege, and paclens does not take any to look.
+    /// Only processes this user may read.
     #[serde(default)]
     pub stale_processes: Vec<crate::analyzer::services::StaleProcess>,
-    /// What architectures pacman accepts and each repo serves (#78).
     #[serde(default)]
     pub repo_arch: crate::providers::pacman::RepoArch,
-    /// Recent Arch news posts (#1); which ones matter is the analyzer's call.
     #[serde(default)]
     pub news: Vec<crate::providers::news::NewsItem>,
-    /// The first `core` server's `lastsync` against the master's
-    /// `lastupdate` (#6). `None`: the check did not run.
+    /// `None`: the check did not run.
     #[serde(default)]
     pub mirror: Option<crate::providers::mirror::MirrorCheck>,
     /// Missing inventory or ownership evidence, independent of update health.
     #[serde(default)]
     pub overlap_failures: std::collections::HashSet<super::SourceId>,
-    /// What each installed AUR package needed only to be built (#34).
+    /// What each installed AUR package needed only to be built.
     #[serde(default)]
     pub build_deps: std::collections::BTreeMap<String, Vec<String>>,
-    /// How long each source's update check took, in ms, for the next scan's
-    /// estimate (#62).
+    /// How long each source's update check took, in ms.
     #[serde(default)]
     pub check_ms: std::collections::BTreeMap<String, u64>,
-    /// Commands installed more than once, across sources (#18).
     #[serde(default)]
     pub shadows: Vec<crate::analyzer::shadows::Shadow>,
 }
 
 impl ScanResult {
-    /// Keep unresolved lanes in view until their inventory and update checks
-    /// land. Availability alone says nothing about an inventory-only source.
+    /// Sources still being checked stay in view.
     pub fn visible_sources(&self) -> impl Iterator<Item = &Source> {
         self.sources.iter().filter(|s| {
             s.unchecked()
@@ -258,37 +196,22 @@ impl ScanResult {
         Some(line)
     }
 
-    /// Why this source cannot be updated, when the reason is more specific
-    /// than "not found".
-    ///
-    /// Shared by the CLI status table and the TUI dashboard so the two can
-    /// never word it differently (P5). Derived rather than stored: both facts
-    /// it reads are already in the scan.
     pub fn unavailable_reason(&self, id: &super::SourceId) -> Option<&'static str> {
         let source = self.sources.iter().find(|s| &s.id == id)?;
         if source.available {
             return None;
         }
         if id == &super::SourceId::aur() && self.aur_helper.helper().is_none() {
-            // A missing pacman takes the aur source down too, and that is a
-            // different sentence.
+            // A missing pacman takes the aur source down too, and says so differently.
             return Some("no helper");
         }
         if id == &super::SourceId::cargo() && !source.accurate_updates {
-            // Not an alarm: a machine with no `cargo-update` is not broken,
-            // it just has no update path. "inventory" says paclens knows what
-            // is installed and checked nothing else.
+            // Not a fault: without `cargo-update` paclens only knows what is installed.
             return Some("inventory");
         }
         None
     }
 
-    /// The sentence explaining a degraded source, for the pane that has room
-    /// for one. `None` when there is nothing to explain.
-    ///
-    /// Same split as the aur source has always had: the row says *that* a
-    /// source cannot update, in the width a table cell allows, and this says
-    /// *why* and what fixes it.
     pub fn source_note(&self, id: &super::SourceId) -> Option<String> {
         if id == &super::SourceId::npm()
             && let Some(note) = self.npm_note()
@@ -322,9 +245,6 @@ impl ScanResult {
         }
     }
 
-    /// The same sentence, short enough for the dashboard's system pane — one
-    /// row, 44 columns, the width the aur helper's own compact note is
-    /// written to.
     pub fn npm_note(&self) -> Option<String> {
         if !self
             .sources
@@ -363,8 +283,7 @@ impl ScanResult {
             .map(|cmd| format!("{id}: cached index; run {cmd}"))
     }
 
-    /// The command that refreshes `id`'s index, when this scan's count for
-    /// it was read against a cached one (#17).
+    /// The refresh command, when this scan's count came from a cached index.
     fn cached_index(&self, id: &super::SourceId) -> Option<&'static str> {
         if !self.sources.iter().any(|s| &s.id == id && s.counts_floor()) {
             return None;
@@ -375,12 +294,8 @@ impl ScanResult {
             .refresh
     }
 
-    /// Should this source's row carry the warning marker?
-    ///
-    /// Only when the source *works* but is not what the config asked for — a
-    /// stale helper pin. A source missing an optional tool is not a fault to
-    /// flag: it reads as unavailable already, and marking it says something
-    /// went wrong when nothing did (user decision 2026-09-12).
+    /// Only when the source works but is not what the config asked for.
+    /// A missing optional tool is not a fault.
     pub fn source_warning(&self, id: &super::SourceId) -> bool {
         id == &super::SourceId::aur() && self.aur_helper.differs_from_config()
     }
@@ -390,7 +305,6 @@ impl ScanResult {
         Self::report_only(id) || (id == &super::SourceId::npm() && self.npm_note().is_some())
     }
 
-    /// A simple-source row with no update command.
     fn report_only(id: &super::SourceId) -> bool {
         crate::providers::simple::SIMPLE
             .iter()
@@ -403,11 +317,7 @@ impl ScanResult {
             .any(|s| s.id == super::SourceId::cargo() && !s.accurate_updates)
     }
 
-    /// What the source of `id` can answer (design §13, 2026-09-07).
-    ///
-    /// A package whose source the scan has no row for gets
-    /// [`SourceCapabilities::UNKNOWN`] — it claims nothing rather than being
-    /// assumed to be shaped like pacman.
+    /// A source the scan has no row for claims nothing.
     pub fn capabilities(&self, id: &super::SourceId) -> super::SourceCapabilities {
         self.sources
             .iter()
@@ -416,8 +326,7 @@ impl ScanResult {
             .unwrap_or(super::SourceCapabilities::UNKNOWN)
     }
 
-    /// A placeholder for the moment between opening the TUI cold and the first
-    /// background scan landing. Never cached.
+    /// For a cold start, before the first scan lands. Never cached.
     pub fn empty() -> Self {
         ScanResult {
             schema_version: SCHEMA_VERSION,
@@ -449,22 +358,17 @@ impl ScanResult {
     }
 }
 
-/// Cache/disk-usage figures gathered during a scan; `None` = not measured.
+/// `None` = not measured.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheSizes {
     pub pacman_cache_bytes: Option<u64>,
-    /// The `paccache` command the configured keep-counts ask for (#36). Kept
-    /// with the figure measured for it, so the two always match.
+    /// Kept with the figure measured for it, so the two always match.
     #[serde(default)]
     pub paccache: String,
-    /// What [`paccache`](Self::paccache) would actually free (its dry run) — the honest
-    /// number next to the total, which is mostly current-version tarballs
-    /// (design §3, 2026-07-14). `None` = no paccache.
+    /// What [`paccache`](Self::paccache) would free (its dry run). `None` = no paccache.
     #[serde(default)]
     pub pacman_cache_reclaimable_bytes: Option<u64>,
-    /// `~/.cache/<helper>` — AUR build cache (clones + built packages) for
-    /// whichever helper the scan used. `None` when there is no helper, or the
-    /// directory does not exist yet.
+    /// `~/.cache/<helper>`: clones and built packages.
     #[serde(default)]
     pub aur_cache_bytes: Option<u64>,
 }

@@ -1,11 +1,4 @@
-//! pacman provider (design §10).
-//!
-//! `scan_installed` parses full metadata from a single `pacman -Qi` call (the
-//! source of the dependency graph, design §10). `scan_updates` prefers
-//! `checkupdates` (pacman-contrib) — it syncs a temp DB copy, so pending
-//! updates are accurate even when the local sync DB is stale, which is exactly
-//! where `pacman -Qu` silently reports zero. Without pacman-contrib it falls
-//! back to `-Qu` and the scanner marks the source's counts as possibly stale.
+//! `checkupdates` syncs a copy of the database; `pacman -Qu` may miss updates on a stale one.
 
 use std::collections::HashMap;
 
@@ -16,15 +9,12 @@ use super::{CommandRunner, ProviderError};
 pub const PACMAN_BIN: &str = "pacman";
 pub const CHECKUPDATES_BIN: &str = "checkupdates";
 
-/// The argv for a full pacman system update — no `--noconfirm`, which would
-/// answer conflict prompts silently (design §3). The executor adds the
-/// privilege prefix.
+/// No `--noconfirm`: it would answer conflict questions silently.
 pub fn update_command() -> Vec<String> {
     vec![PACMAN_BIN.to_string(), "-Syu".to_string()]
 }
 
-/// Newer versions pacman's own database already knows of. With any, a single
-/// package would be installed ahead of the rest.
+/// With any pending, a single package would be installed ahead of the rest.
 pub fn pending(runner: &dyn CommandRunner) -> anyhow::Result<usize> {
     let out = runner.run("pacman", &["-Qu"])?;
     // 1 with no output: nothing to upgrade. Anything else is no answer.
@@ -41,7 +31,6 @@ pub fn pending(runner: &dyn CommandRunner) -> anyhow::Result<usize> {
 
 pub struct PacmanProvider<'a> {
     runner: &'a dyn CommandRunner,
-    /// checkupdates (pacman-contrib) found on PATH at construction.
     checkupdates: bool,
 }
 
@@ -50,7 +39,6 @@ impl<'a> PacmanProvider<'a> {
         Self::with_checkupdates(runner, super::binary_on_path(CHECKUPDATES_BIN))
     }
 
-    /// The hermetic constructor: checkupdates availability injected.
     pub fn with_checkupdates(runner: &'a dyn CommandRunner, checkupdates: bool) -> Self {
         Self {
             runner,
@@ -58,9 +46,6 @@ impl<'a> PacmanProvider<'a> {
         }
     }
 
-    /// True when update counts come from checkupdates (temp-DB sync) rather
-    /// than the possibly-stale local sync DB. The scanner passes availability
-    /// straight through; only tests read this back.
     #[cfg_attr(not(test), expect(dead_code))]
     pub fn updates_accurate(&self) -> bool {
         self.checkupdates
@@ -72,7 +57,6 @@ impl PacmanProvider<'_> {
         super::binary_on_path(PACMAN_BIN)
     }
 
-    /// `seen` hears how many packages pacman has listed so far.
     pub fn scan_installed(&self, seen: &dyn Fn(usize)) -> Result<Vec<Package>, ProviderError> {
         let out = self
             .runner
@@ -103,8 +87,8 @@ impl PacmanProvider<'_> {
                 program: PACMAN_BIN.to_string(),
                 source,
             })?;
-        // `pacman -Qu` exits 1 without a word when there are no updates: that
-        // is not an error. One with something on stderr is.
+        // `pacman -Qu` exits 1 without a word when there are no updates.
+        // One with something on stderr is an error.
         match out.exit_code {
             0 => Ok(parse_updates(&out.stdout)),
             1 if out.stdout.trim().is_empty() && out.stderr.trim().is_empty() => Ok(Vec::new()),
@@ -118,8 +102,7 @@ impl PacmanProvider<'_> {
 }
 
 impl PacmanProvider<'_> {
-    /// `checkupdates --nocolor`: same `name old -> new` line format as `-Qu`.
-    /// Exit 2 is its documented "no updates" code, not an error.
+    /// Exit 2 is its documented "no updates" code.
     fn scan_updates_checkupdates(&self) -> Result<Vec<PendingUpdate>, ProviderError> {
         let out = self
             .runner
@@ -140,7 +123,6 @@ impl PacmanProvider<'_> {
     }
 }
 
-/// Parse `pacman -Qi`: blank-line-separated records of `Key : Value` pairs.
 pub(super) fn parse_qi(stdout: &str) -> Vec<Package> {
     let mut packages = Vec::new();
     let mut record: Vec<&str> = Vec::new();
@@ -160,10 +142,7 @@ pub(super) fn parse_qi(stdout: &str) -> Vec<Package> {
     packages
 }
 
-/// Parse one record into a `Package`. Returns `None` if it has no `Name`.
-///
-/// Field lines start in column 0 as `Key : Value`; a line beginning with
-/// whitespace is a continuation of the previous field's value (design §10).
+/// A line that starts with whitespace continues the previous field's value.
 fn parse_record(lines: &[&str]) -> Option<Package> {
     let mut fields: HashMap<String, Vec<String>> = HashMap::new();
     let mut current: Option<String> = None;
@@ -197,7 +176,6 @@ fn parse_record(lines: &[&str]) -> Option<Package> {
         installation: None,
         flatpak_ref: None,
         repo_version: None,
-        // pacman has no scopes; the field belongs to flatpak.
         scope: None,
         name,
         version,
@@ -212,9 +190,7 @@ fn parse_record(lines: &[&str]) -> Option<Package> {
         optional_deps: parse_optional_deps(fields.get("Optional Deps")),
         provides: parse_pkg_list(fields.get("Provides")),
         runtime: false,
-        // Facts, not a verdict: whether this package is in a repo at all is
-        // the scanner's `pacman -Qm` pass, and what the two mean together is
-        // the analyzer's (#77).
+        // Set later by the scanner, from `pacman -Qm`.
         foreign: false,
         signed: first(&fields, "Validated By").is_some_and(|v| v.contains("Signature")),
         packager: first(&fields, "Packager")
@@ -236,15 +212,12 @@ fn parse_reason(raw: &str) -> InstallReason {
     }
 }
 
-/// Strip a version constraint (`glibc>=2.38`, `sh=5.2`, `libfoo.so=1-64`) down
-/// to the bare package name.
+/// `glibc>=2.38`, `sh=5.2` and `libfoo.so=1-64` become the bare name.
 fn strip_constraint(token: &str) -> &str {
     let end = token.find(['<', '>', '=']).unwrap_or(token.len());
     &token[..end]
 }
 
-/// Parse a space-separated package-name field (`Depends On`, `Required By`,
-/// `Provides`), dropping the `None` sentinel and version constraints.
 fn parse_pkg_list(field: Option<&Vec<String>>) -> Vec<String> {
     let Some(lines) = field else {
         return Vec::new();
@@ -257,8 +230,7 @@ fn parse_pkg_list(field: Option<&Vec<String>>) -> Vec<String> {
         .collect()
 }
 
-/// Parse `Optional Deps`: one `name: description [installed]` per line. We keep
-/// only the package name; the `None` sentinel yields an empty list.
+/// One `name: description [installed]` per line.
 fn parse_optional_deps(field: Option<&Vec<String>>) -> Vec<String> {
     let Some(lines) = field else {
         return Vec::new();
@@ -273,7 +245,6 @@ fn parse_optional_deps(field: Option<&Vec<String>>) -> Vec<String> {
         .collect()
 }
 
-/// Parse a human-readable `Installed Size` ("284.72 MiB") into bytes.
 fn parse_size(raw: &str) -> Option<u64> {
     let mut parts = raw.split_whitespace();
     let value: f64 = parts.next()?.parse().ok()?;
@@ -288,7 +259,6 @@ fn parse_size(raw: &str) -> Option<u64> {
     Some((value * multiplier).round() as u64)
 }
 
-/// What one configured repo offers for a package.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoOffer {
     pub repo: String,
@@ -296,11 +266,7 @@ pub struct RepoOffer {
     pub version: String,
 }
 
-/// Parse `pacman -Sl`: `repo name version [installed]`, one per line.
-///
-/// Reads the local sync databases, so it costs no network and no privilege —
-/// 0.16s for 15,662 lines on the author's machine. A line that does not have
-/// at least three fields is skipped rather than guessed at.
+/// `pacman -Sl`: `repo name version [installed]`, one per line.
 pub fn parse_sync_list(stdout: &str) -> Vec<RepoOffer> {
     stdout
         .lines()
@@ -315,7 +281,7 @@ pub fn parse_sync_list(stdout: &str) -> Vec<RepoOffer> {
         .collect()
 }
 
-/// Partial results can show a known offer but cannot prove a name absent.
+/// The flag says whether the list is complete: a partial one cannot prove a name absent.
 pub(crate) fn sync_inventory(
     runner: &dyn CommandRunner,
 ) -> Result<(Vec<RepoOffer>, bool), ProviderError> {
@@ -342,9 +308,6 @@ pub(crate) fn sync_inventory(
     Ok((offers, complete))
 }
 
-/// Which architectures pacman accepts (`pacman-conf Architecture`), and the
-/// architecture each configured repo actually serves (#78). Facts only; the
-/// analyzer decides whether they disagree.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RepoArch {
     pub accepted: Vec<String>,
@@ -352,7 +315,6 @@ pub struct RepoArch {
     pub served: Vec<(String, String)>,
 }
 
-/// Parse `pacman -Si` records down to `(repository, architecture)` pairs.
 pub fn parse_si_arches(stdout: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut repo: Option<String> = None;
@@ -373,9 +335,7 @@ pub fn parse_si_arches(stdout: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Probe what each repo serves: one `pacman -Si` over a few packages per repo
-/// (local sync databases — no network, no privilege) plus `pacman-conf`.
-/// Anything unreadable yields an empty answer, never a guess.
+/// Local sync databases only. Anything unreadable gives an empty answer, never a guess.
 pub fn repo_arch(runner: &dyn CommandRunner, offers: &[RepoOffer]) -> RepoArch {
     let accepted = runner
         .run("pacman-conf", &["Architecture"])
@@ -410,9 +370,8 @@ pub fn repo_arch(runner: &dyn CommandRunner, offers: &[RepoOffer]) -> RepoArch {
     RepoArch { accepted, served }
 }
 
-/// Parse the `name current -> available` line format shared by
-/// `pacman -Qu`, `checkupdates` and `paru -Qua`. An `[ignored]` one stays
-/// where it is, so it is not pending.
+/// `name current -> available`, from `pacman -Qu`, `checkupdates` and `<helper> -Qua`.
+/// An `[ignored]` one is not pending.
 pub(crate) fn parse_updates_as(stdout: &str, source: SourceId) -> Vec<PendingUpdate> {
     stdout
         .lines()
@@ -436,8 +395,8 @@ pub(crate) fn parse_updates_as(stdout: &str, source: SourceId) -> Vec<PendingUpd
         .collect()
 }
 
-/// Fill in each update's size, only for the exact version checkupdates
-/// reported. Returns the totals when every update has one.
+/// Sizes only for the exact version checkupdates reported.
+/// Returns the totals when every update has one.
 pub(crate) fn upgrade_sizes(
     runner: &dyn CommandRunner,
     db: &str,
@@ -542,8 +501,6 @@ mod tests {
 
     #[test]
     fn the_sync_list_parses_repo_name_and_version() {
-        // `pacman -Sl`, in the order pacman.conf lists the repos — which is
-        // the order that decides which one a package comes from.
         let stdout = "\
 cachyos-v3 bash 5.3.15-2 [installed]
 cachyos-v3 binutils 2.47-2 [installed]
@@ -560,8 +517,6 @@ core binutils 2.47-4
                 version: "5.3.15-2".to_string(),
             }
         );
-        // The `[installed]` marker is not a field and must not be mistaken
-        // for one.
         assert!(offers.iter().all(|o| o.version != "[installed]"));
     }
 
@@ -667,7 +622,6 @@ core binutils 2.47-4
         assert_eq!(bash.install_reason, InstallReason::Dependency);
         assert_eq!(bash.provides, vec!["sh".to_string()]);
         assert!(bash.depends_on.contains(&"readline".to_string()));
-        // `libreadline.so=8-64` must lose its version constraint.
         assert!(bash.depends_on.contains(&"libreadline.so".to_string()));
         assert_eq!(bash.optional_deps, vec!["bash-completion".to_string()]);
         assert!(!bash.required_by.is_empty());
@@ -735,7 +689,6 @@ core binutils 2.47-4
         );
     }
 
-    /// The `pacman -Qu` fallback path: checkupdates injected as absent.
     fn qu_provider(runner: &MockRunner) -> PacmanProvider<'_> {
         PacmanProvider::with_checkupdates(runner, false)
     }
@@ -774,7 +727,6 @@ core binutils 2.47-4
         assert_eq!(qu_provider(&runner).scan_updates().unwrap().len(), 0);
     }
 
-    // --- checkupdates path ---
     const CHECKUPDATES_FIXTURE: &str =
         include_str!("../../tests/fixtures/pacman/checkupdates_sample.txt");
 
@@ -809,8 +761,6 @@ core binutils 2.47-4
         let runner = MockRunner::new();
         assert!(!qu_provider(&runner).updates_accurate());
     }
-
-    // --- pure helper tests (small + specific) ---
 
     #[test]
     fn strip_constraint_handles_every_operator() {

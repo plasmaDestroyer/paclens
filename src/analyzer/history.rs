@@ -1,30 +1,13 @@
-//! What a past upgrade actually changed, from `/var/log/pacman.log` (#8).
-//!
-//! "What changed in the last update" is the question asked at the moment
-//! something breaks, and the answer normally lives in a hundred thousand lines
-//! of log. Pure local parsing: no network, no inference, nothing to label —
-//! the log either says a package was upgraded or it does not.
-//!
-//! Pure over a `&str` (the `staleness_with` pattern): the caller reads the
-//! file, this reads the text. The log is append-only and can reach tens of
-//! megabytes, so callers are expected to hand over the tail rather than the
-//! whole thing — [`parse`] deliberately tolerates starting mid-file.
-//!
-//! alpm only. Flatpak keeps no equivalent log, and a surface that showed an
-//! empty Flatpak section would be claiming to have looked.
+//! Reads `pacman.log` text, which may start in the middle of a transaction.
 
 use chrono::{DateTime, FixedOffset};
 
-/// What happened to one package inside a transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
     Installed,
     Upgraded,
     Removed,
     Reinstalled,
-    /// pacman logs a downgrade as `upgraded` with the versions reversed; the
-    /// parser cannot tell them apart without comparing versions, so this is
-    /// only produced when the log says `downgraded` itself.
     Downgraded,
 }
 
@@ -51,33 +34,26 @@ impl EventKind {
     }
 }
 
-/// One package's line in the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageEvent {
     pub at: DateTime<FixedOffset>,
     pub kind: EventKind,
     pub name: String,
-    /// The version before, for an upgrade; `None` for an install.
     pub from: Option<String>,
-    /// The version after — for a removal, the version that went away.
+    /// For a removal, the version that went away.
     pub to: Option<String>,
 }
 
-/// One `transaction started` … `transaction completed` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transaction {
     pub started: DateTime<FixedOffset>,
-    /// `None` when the log ends mid-transaction, or the transaction was
-    /// interrupted — which is exactly the run worth looking at after a
-    /// machine died mid-upgrade, so it is kept rather than dropped.
+    /// `None` for an interrupted transaction.
     pub completed: Option<DateTime<FixedOffset>>,
     pub events: Vec<PackageEvent>,
 }
 
 impl Transaction {
-    /// Counts by kind, for a one-line summary: (installed, upgraded, removed).
-    /// Reinstalls count as installs and downgrades as upgrades — the summary
-    /// answers "how much moved", and the detail is a keystroke away.
+    /// `(installed, upgraded, removed)`: a reinstall counts as an install, a downgrade as an upgrade.
     pub fn counts(&self) -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for e in &self.events {
@@ -91,8 +67,6 @@ impl Transaction {
     }
 }
 
-/// "38 upgraded, 1 installed" — counts as one line, in the order that answers
-/// "how much moved" before "what kind of moving".
 fn summarize_counts((installed, upgraded, removed): (usize, usize, usize)) -> String {
     let mut parts = Vec::new();
     if upgraded > 0 {
@@ -107,32 +81,18 @@ fn summarize_counts((installed, upgraded, removed): (usize, usize, usize)) -> St
     parts.join(", ")
 }
 
-/// How long a run may pause before the next transaction belongs to a new one.
-///
-/// An AUR helper installs each package it builds with its own `pacman -U`, so
-/// one `paru -Sua` writes a transaction per package with a build in between —
-/// which is why an upgrade done as a single action arrives here as five rows.
-/// Fifteen minutes covers an ordinary build. A longer one splits the run, and
-/// since every row says how many transactions it holds, a split is visible
-/// rather than silent.
+/// An AUR helper runs one `pacman -U` per built package, with the build in between.
+/// 15 minutes covers an ordinary build.
 const RUN_GAP_SECS: i64 = 15 * 60;
 
-/// Consecutive transactions, grouped into the runs that produced them.
-///
-/// A run is a **slice** of the parsed list: nothing is copied, nothing is
-/// merged away, and the caller can still reach every transaction inside it.
-/// The grouping is inferred — pacman logs no run boundary, only what alpm did
-/// — so surfaces that show a run say how many transactions it holds.
+/// Newest first. Inferred: pacman logs no run boundary.
 pub type Run<'a> = &'a [Transaction];
 
-/// Split a newest-first transaction list into runs, newest first.
 pub fn runs(transactions: &[Transaction]) -> Vec<Run<'_>> {
     let gap = chrono::TimeDelta::seconds(RUN_GAP_SECS);
     let mut out = Vec::new();
     let mut start = 0;
     for i in 1..transactions.len() {
-        // Newest first, so `newer` sits above `older` in the list; the pause
-        // is measured from where the older one finished.
         let newer = &transactions[i - 1];
         let older = &transactions[i];
         let ended = older.completed.unwrap_or(older.started);
@@ -147,23 +107,18 @@ pub fn runs(transactions: &[Transaction]) -> Vec<Run<'_>> {
     out
 }
 
-/// When a run began — the oldest transaction in it, since a run is newest
-/// first like the list it came from.
 pub fn run_started(run: Run<'_>) -> Option<DateTime<FixedOffset>> {
     run.last().map(|tx| tx.started)
 }
 
-/// When a run finished, or `None` if its newest transaction never completed.
 pub fn run_ended(run: Run<'_>) -> Option<DateTime<FixedOffset>> {
     run.first().and_then(|tx| tx.completed)
 }
 
-/// Every event in a run, newest transaction first.
 pub fn run_events(run: Run<'_>) -> Vec<&PackageEvent> {
     run.iter().flat_map(|tx| tx.events.iter()).collect()
 }
 
-/// The run's counts as one line, over every transaction it holds.
 pub fn run_summary(run: Run<'_>) -> String {
     summarize_counts(run_counts(run))
 }
@@ -175,7 +130,6 @@ fn run_counts(run: Run<'_>) -> (usize, usize, usize) {
     })
 }
 
-/// Counts compact enough for a narrow TUI row: upgrades, installs, removals.
 pub fn run_summary_compact(run: Run<'_>) -> String {
     let (installed, upgraded, removed) = run_counts(run);
     let mut parts = Vec::new();
@@ -195,17 +149,8 @@ pub fn run_summary_compact(run: Run<'_>) -> String {
     }
 }
 
-/// The timestamp and the rest of a log line: `[2026-09-04T17:12:34+0530] …`.
-///
-/// The offset form pacman writes has no colon, which `%z` accepts and RFC 3339
-/// does not — parsing it as the latter would reject every line on a machine
-/// that is not on UTC.
-///
-/// The offset is **kept** rather than normalised to UTC. pacman logs the wall
-/// clock the upgrade happened on, and that is the number the reader
-/// remembers: converting an upgrade logged at 17:12+0530 into 11:42Z renders
-/// a history nobody recognises. Ordering is unaffected — these compare by
-/// instant.
+/// pacman writes `+0530` without a colon, which RFC 3339 parsing rejects.
+/// The offset is kept: the reader remembers the local time, not UTC.
 pub(crate) fn split_line(line: &str) -> Option<(DateTime<FixedOffset>, &str)> {
     let rest = line.strip_prefix('[')?;
     let (stamp, rest) = rest.split_once("] ")?;
@@ -213,8 +158,6 @@ pub(crate) fn split_line(line: &str) -> Option<(DateTime<FixedOffset>, &str)> {
     Some((at, rest))
 }
 
-/// One `[ALPM] upgraded name (a -> b)` line, or `None` for the many lines
-/// that are hooks, scriptlets, and pacman's own chatter.
 pub(crate) fn parse_event(at: DateTime<FixedOffset>, rest: &str) -> Option<PackageEvent> {
     let rest = rest.strip_prefix("[ALPM] ")?;
     let (word, rest) = rest.split_once(' ')?;
@@ -234,12 +177,7 @@ pub(crate) fn parse_event(at: DateTime<FixedOffset>, rest: &str) -> Option<Packa
     })
 }
 
-/// Parse transactions out of a log, newest first.
-///
-/// Events outside any transaction are dropped: pacman writes package lines
-/// only inside one, so a line without a `transaction started` above it means
-/// the text began mid-transaction — which is the normal case when the caller
-/// hands over a tail.
+/// Newest first. Events before the first `transaction started` are dropped.
 pub fn parse(log: &str) -> Vec<Transaction> {
     let mut out: Vec<Transaction> = Vec::new();
     let mut current: Option<Transaction> = None;
@@ -249,8 +187,7 @@ pub fn parse(log: &str) -> Vec<Transaction> {
         };
         match rest {
             "[ALPM] transaction started" => {
-                // A started block with no completed line is kept: an upgrade
-                // that died halfway is the one worth seeing.
+                // An unfinished transaction is kept: a failed upgrade is the one worth seeing.
                 if let Some(open) = current.take() {
                     out.push(open);
                 }
@@ -276,19 +213,12 @@ pub fn parse(log: &str) -> Vec<Transaction> {
     if let Some(open) = current.take() {
         out.push(open);
     }
-    // Empty transactions are pacman's own bookkeeping (a `-Sy` that changed
-    // nothing); they carry no answer to "what changed".
     out.retain(|tx| !tx.events.is_empty());
     out.reverse();
     out
 }
 
-/// The order the detail view groups by: what is rare and alarming first.
-///
-/// A big upgrade is three hundred `upgraded` lines, and the removal you are
-/// hunting after something broke is one of them — putting removals last would
-/// bury the answer at row 301. Upgrades come last because they are the bulk,
-/// and the bulk is what scrolling is for.
+/// Upgrades last: there can be hundreds, and they would bury a removal.
 const GROUP_ORDER: [EventKind; 5] = [
     EventKind::Removed,
     EventKind::Downgraded,
@@ -297,9 +227,6 @@ const GROUP_ORDER: [EventKind; 5] = [
     EventKind::Upgraded,
 ];
 
-/// Events grouped by kind, alphabetical within a group. Empty groups are
-/// dropped, so the caller renders exactly what happened. Takes the events
-/// rather than a transaction, because a run's events span several.
 pub fn grouped<'a>(events: &[&'a PackageEvent]) -> Vec<(EventKind, Vec<&'a PackageEvent>)> {
     GROUP_ORDER
         .iter()
@@ -315,9 +242,7 @@ pub fn grouped<'a>(events: &[&'a PackageEvent]) -> Vec<(EventKind, Vec<&'a Packa
         .collect()
 }
 
-/// Did pacman's last transaction run to its end? A failed or interrupted one
-/// leaves the system between two versions, where nothing should be restarted.
-/// `None` when the log holds none.
+/// A failed one leaves the system between two versions, where nothing should be restarted.
 pub fn last_transaction_finished(log: &str) -> Option<bool> {
     // From the start of the line: a scriptlet can print the same words.
     let last = |line: &str| {
@@ -327,8 +252,6 @@ pub fn last_transaction_finished(log: &str) -> Option<bool> {
     log.lines().rev().find_map(last)
 }
 
-/// Every event for one package, newest first — the answer to "when did this
-/// arrive, and how often has it moved since".
 pub fn package_history<'a>(transactions: &'a [Transaction], name: &str) -> Vec<&'a PackageEvent> {
     transactions
         .iter()
@@ -337,10 +260,7 @@ pub fn package_history<'a>(transactions: &'a [Transaction], name: &str) -> Vec<&
         .collect()
 }
 
-/// A one-line summary of a package's history: when it arrived, how many times
-/// it has moved, and when it last did. `None` when the log knows nothing
-/// about it — which a tail routinely will, and which is not the same as "never
-/// installed".
+/// `None` means the text has no events for it, not that it was never installed.
 pub fn package_summary(transactions: &[Transaction], name: &str) -> Option<String> {
     let events = package_history(transactions, name);
     let (first, last) = (events.last()?, events.first()?);
@@ -366,7 +286,6 @@ pub fn package_summary(transactions: &[Transaction], name: &str) -> Option<Strin
 mod tests {
     use super::*;
 
-    /// Captured from a real machine's `/var/log/pacman.log`.
     const RECENT: &str = include_str!("../../tests/fixtures/pacman-log/recent.log");
     const REMOVAL: &str = include_str!("../../tests/fixtures/pacman-log/removal.log");
 
@@ -432,8 +351,7 @@ mod tests {
         }
     }
 
-    /// One paru run, exactly as this machine logged it: a `-Syu` batch, a
-    /// make dependency, then one `pacman -U` per built AUR package.
+    /// One paru run: a `-Syu` batch, a make dependency, then one `pacman -U` per AUR package.
     const PARU_RUN: &str = "\
 [2026-09-07T19:57:50+0530] [ALPM] transaction started
 [2026-09-07T19:57:51+0530] [ALPM] upgraded vlc (3.0.23-13 -> 3.0.23-14)
@@ -482,7 +400,6 @@ mod tests {
         let txs = parse(&log);
         let runs = runs(&txs);
         assert_eq!(runs.len(), 2, "87 minutes apart is not one run");
-        // Newest first, like the list it came from.
         assert_eq!(run_summary(runs[0]), "1 installed");
         assert_eq!(run_summary(runs[1]), "3 upgraded, 1 installed");
     }
@@ -544,7 +461,6 @@ mod tests {
             .flat_map(|t| t.events.iter())
             .find(|e| e.kind == EventKind::Removed)
             .expect("a removal");
-        // A removal logs the version that went away, and nothing it became.
         assert!(removed.to.is_some());
         assert!(removed.from.is_none());
     }
@@ -588,8 +504,6 @@ mod tests {
 
     #[test]
     fn a_truncated_log_keeps_what_it_can() {
-        // Starting mid-transaction is normal when reading a tail: the events
-        // above the first `started` have no transaction and are dropped.
         let log = "\
 [2026-09-04T11:49:47+0530] [ALPM] upgraded orphaned (1.0-1 -> 1.0-2)
 [2026-09-04T11:49:47+0530] [ALPM] transaction started
@@ -618,15 +532,11 @@ not a log line at all
         assert_eq!(txs.len(), 1);
         let names: Vec<&str> = txs[0].events.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["broken", "fine"]);
-        // "broken" parses as an install-shaped line with one version string:
-        // that is what the log says, and inventing an arrow would be worse.
         assert_eq!(txs[0].events[0].to.as_deref(), Some("no arrow here"));
     }
 
     #[test]
     fn timestamps_keep_the_clock_the_log_wrote() {
-        // Found on real data: normalising to UTC turned an upgrade logged at
-        // 17:12 into 11:42, which is not the machine's own history.
         let log = "\
 [2026-09-04T17:12:32+0530] [ALPM] transaction started
 [2026-09-04T17:12:34+0530] [ALPM] upgraded perf (7.2.2-1 -> 7.2.3-1)
@@ -659,7 +569,6 @@ not a log line at all
         assert!(summary.contains("upgraded 2 times"), "{summary}");
         assert!(summary.contains("last 2026-07-02"), "{summary}");
         assert_eq!(package_history(&txs, "firefox").len(), 3);
-        // A package the log does not mention is unknown, not "never installed".
         assert_eq!(package_summary(&txs, "nothing"), None);
     }
 }

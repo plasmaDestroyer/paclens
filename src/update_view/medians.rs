@@ -1,12 +1,9 @@
-//! Typical hook durations, measured from pacman.log history.
-
 use std::collections::HashMap;
 
 use chrono::{DateTime, FixedOffset};
 
 use super::log_line::{LogEvent, classify_log};
 
-/// Fewer samples than this and a median is noise, so the hook gets none.
 const MIN_RUNS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,16 +12,8 @@ pub struct Median {
     pub runs: usize,
 }
 
-/// Median duration per hook file name, over every run in `log`.
-///
-/// A sample runs from the hook's `running` line to the next timestamped line
-/// that is not `[ALPM-SCRIPTLET]`: scriptlet output belongs to the hook
-/// (`90-mkinitcpio-install` prints at once and runs ~23 s). A hook with no
-/// line after it gives no sample, and neither does the last hook of a run:
-/// its next line is the next run's `[PACMAN] Running`, which can be hours
-/// later. A sample that goes back in time is dropped too. Only
-/// hooks with at least `MIN_RUNS` samples are kept. With an even count the
-/// median is the mean of the two middle samples, rounded down.
+/// Scriptlet output belongs to its hook. A run's last hook is not timed: the next log line is the
+/// next run's, which can be hours later.
 pub fn hook_medians(log: &str) -> HashMap<String, Median> {
     let mut samples: HashMap<String, Vec<u64>> = HashMap::new();
     let mut open: Option<(String, DateTime<FixedOffset>)> = None;

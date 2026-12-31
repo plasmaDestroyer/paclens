@@ -1,14 +1,5 @@
-//! Per-source count derivation from a `ScanResult` (principle P5: one source of
-//! truth). Both `paclens status` and the TUI dashboard render these numbers;
-//! neither re-derives them.
-//!
-//! Predicate-based: the caller supplies a membership test, so the same function
-//! serves a per-family grouping (pacman vs `flatpak*`, used by `status`) and a
-//! per-exact-id grouping (one row per source, used by the dashboard table).
-
 use super::{ScanResult, SourceId};
 
-/// Installed/update counts and availability for a subset of a scan's sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceSummary {
     pub available: bool,
@@ -16,8 +7,6 @@ pub struct SourceSummary {
     pub updates: usize,
 }
 
-/// Count installed packages and pending updates whose source matches `is_member`,
-/// and report whether any matching source was available at scan time.
 pub fn summarize(scan: &ScanResult, is_member: impl Fn(&SourceId) -> bool) -> SourceSummary {
     SourceSummary {
         available: scan.sources.iter().any(|s| is_member(&s.id) && s.available),
@@ -86,7 +75,6 @@ mod tests {
         }
     }
 
-    /// pacman and flatpak: two packages each, one update each.
     fn scan() -> ScanResult {
         ScanResult {
             schema_version: SCHEMA_VERSION,
@@ -132,9 +120,6 @@ mod tests {
 
     #[test]
     fn flatpak_counts_both_installations_as_one_source() {
-        // User and system are one source: one tool updates them, so one row
-        // and one pair of counts (design §13, 2026-09-07). This used to be a
-        // prefix match over two ids.
         let flatpak = summarize(&scan(), |id| id == &SourceId::flatpak());
         assert_eq!(
             flatpak,
@@ -171,8 +156,6 @@ mod tests {
 
     #[test]
     fn a_source_with_no_update_path_reports_no_count_rather_than_zero() {
-        // Nothing checked it, so there is no number — "0 updates" would read
-        // as "none pending" (design §3). What it has installed is still known.
         let mut s = scan();
         for source in s.sources.iter_mut() {
             source.available = false;

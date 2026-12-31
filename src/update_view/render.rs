@@ -1,7 +1,3 @@
-//! The run model drawn as text (#81): the live region, the lines printed
-//! once above it, the receipt or failure block, and the end line. Pure — no
-//! terminal, no clock; the caller passes width, height and `now`.
-
 use std::time::Duration;
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -15,9 +11,8 @@ use super::screen_line::{ScreenEvent, classify_screen, is_prompt};
 #[path = "lands.rs"]
 mod lands;
 
-/// `above` = lines to print permanently over the region; `region` = the
-/// live lines, redrawn each frame; `cursor` = pacman waits for an answer, so
-/// the cursor shows at the end of the region's last line, where it is typed.
+/// `above` is printed for good over the region. `cursor`: pacman waits, so one shows after the last
+/// line.
 #[derive(Debug, Default)]
 pub struct Frame {
     pub above: Vec<String>,
@@ -25,24 +20,20 @@ pub struct Frame {
     pub cursor: bool,
 }
 
-/// How much is already in `above`: `run.lines` and `run.phases` by count,
-/// unknown lines by line position in `run.lines`.
+/// How much is already in `above`, as positions in `run.lines`.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Delivered {
     pub lines: usize,
     pub unknown: usize,
 }
 
-/// How one segment is painted, once it has been fitted to the width.
 #[derive(Clone, Copy, PartialEq)]
 enum Paint {
     Plain,
     Dim,
     Bold,
     Ok,
-    /// Bold yellow: the running mark, the Pac-Man head.
     Warn,
-    /// A repo's part of the download.
     Share,
 }
 
@@ -66,8 +57,7 @@ fn paint(p: Paint, t: &str, s: &Styles) -> String {
     }
 }
 
-/// Fit plain segments into `width` columns, **then** style each one: a
-/// styled string is never cut, so no reset code is ever lost.
+/// Cuts before it styles, so no reset code is ever lost.
 fn line(segs: &[Seg], width: usize, s: &Styles) -> String {
     let mut out = String::new();
     let mut left = width;
@@ -77,7 +67,7 @@ fn line(segs: &[Seg], width: usize, s: &Styles) -> String {
             out += &paint(*p, t, s);
             left -= w;
         } else {
-            // A segment that is already coloured (a bar) is never cut.
+            // Already coloured (a bar): cutting it would lose the reset code.
             if !t.contains('\u{1b}') {
                 out += &paint(*p, &cut(t, left, s), s);
             }
@@ -87,7 +77,7 @@ fn line(segs: &[Seg], width: usize, s: &Styles) -> String {
     out
 }
 
-/// Columns `t` takes on screen, colour escapes left out.
+/// Leaves colour escapes out.
 fn visible_width(t: &str) -> usize {
     if !t.contains('\u{1b}') {
         return t.width();
@@ -109,7 +99,6 @@ fn visible_width(t: &str) -> usize {
         .sum()
 }
 
-/// `t` cut to `w` columns, the last of them an ellipsis.
 fn cut(t: &str, w: usize, s: &Styles) -> String {
     if t.width() <= w {
         return t.to_string();
@@ -131,7 +120,6 @@ fn cut(t: &str, w: usize, s: &Styles) -> String {
     out
 }
 
-/// The Unicode glyph, or its ASCII stand-in on the plain path.
 fn g(s: &Styles, uni: &'static str, ascii: &'static str) -> &'static str {
     if s.plain() { ascii } else { uni }
 }
@@ -157,17 +145,14 @@ fn all_notes(run: &Run) -> impl Iterator<Item = &Note> {
     run.notes.iter().chain(hooks.flat_map(|h| &h.notes))
 }
 
-/// Time since pacman's first phase began: the password prompt before it
-/// is not pacman's time.
+/// From pacman's first phase: the password prompt before it is not pacman's time.
 fn elapsed(run: &Run, now: Duration) -> Duration {
-    // Before the first phase: nothing of pacman's has run yet.
     let Some(t0) = run.phases.iter().filter_map(|p| p.started).min() else {
         return Duration::ZERO;
     };
     run.ended.unwrap_or(now).saturating_sub(t0)
 }
 
-/// A braille spinner turning ten steps a second; `>` without colour.
 fn spinner(now: Duration, s: &Styles) -> &'static str {
     const STEPS: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     if !s.colored() {
@@ -176,7 +161,7 @@ fn spinner(now: Duration, s: &Styles) -> &'static str {
     STEPS[(now.as_millis() / 100 % 10) as usize]
 }
 
-/// `"53.7 MiB"` or `"939 KiB/s"` in bytes.
+/// Reads `53.7 MiB` or `939 KiB/s`.
 fn bytes(t: &str) -> Option<f64> {
     let mut it = t.split_whitespace();
     let n: f64 = it.next()?.parse().ok()?;
@@ -190,8 +175,7 @@ fn bytes(t: &str) -> Option<f64> {
     Some(n * mul)
 }
 
-/// `53.7/155.5 MiB`: bytes so far over the planned size, both in the unit
-/// that suits the total. Without a total, just the bytes.
+/// `53.7/155.5 MiB`, both in the unit that suits the total.
 fn size_pair(got: &str, total: Option<&str>) -> String {
     let Some(g) = bytes(got) else {
         return got.to_string();
@@ -215,7 +199,6 @@ fn size_pair(got: &str, total: Option<&str>) -> String {
     }
 }
 
-/// Every rate in MiB/s, so the column reads down.
 fn rate(t: &str) -> String {
     bytes(t).map_or_else(
         || t.to_string(),
@@ -223,7 +206,7 @@ fn rate(t: &str) -> String {
     )
 }
 
-/// pacman's `363.0 MiB 5.12 MiB/s 00:02:51` split into its three parts.
+/// `363.0 MiB 5.12 MiB/s 00:02:51` in its three parts.
 fn split_detail(d: &str) -> (String, String, String) {
     let t: Vec<&str> = d.split_whitespace().collect();
     let two = |i: usize| t.get(i..i + 2).map(|p| p.join(" ")).unwrap_or_default();
@@ -234,8 +217,7 @@ fn split_detail(d: &str) -> (String, String, String) {
     )
 }
 
-/// pacman's time left, or `--:--` while nothing moves: at zero speed its
-/// `00:00` would read "done now".
+/// At zero speed pacman's `00:00` would read "done now".
 fn known_eta(rate: &str, eta: String) -> String {
     if bytes(rate) == Some(0.0) {
         "--:--".to_string()
@@ -244,7 +226,6 @@ fn known_eta(rate: &str, eta: String) -> String {
     }
 }
 
-/// Dbs pacman drew at 100% (or `is up to date`).
 fn dbs_done(run: &Run) -> usize {
     run.dbs
         .iter()
@@ -252,8 +233,7 @@ fn dbs_done(run: &Run) -> usize {
         .count()
 }
 
-/// `52 queued  fwupd · obsidian · php · …`: the count first, then the names
-/// that fit in `w` columns, `…` when some do not.
+/// `52 queued  fwupd · obsidian · php · …`
 fn queued_row(names: &[&str], n: usize, w: usize, s: &Styles) -> String {
     let sep = format!(" {} ", s.bullet());
     let mut text = format!("{n} queued  ");
@@ -267,7 +247,7 @@ fn queued_row(names: &[&str], n: usize, w: usize, s: &Styles) -> String {
         } else {
             format!("{sep}{q}")
         };
-        // Names past the ones listed still wait: `…` closes the row.
+        // `n` can be more than the names listed.
         let last = i + 1 == names.len() && n == names.len();
         // Room for this name, and for `· …` after it unless it is the last.
         let need = add.width() + if last { 0 } else { tail.width() };
@@ -283,10 +263,7 @@ fn queued_row(names: &[&str], n: usize, w: usize, s: &Styles) -> String {
     text
 }
 
-/// `v` in `w` columns, cut where it agrees with `other` first: the front
-/// both share, back to a component edge (`…8.2110-1` against `2026.8.2115-1`);
-/// if that is not enough, the end. The first changed component stays in
-/// view as long as anything does (`…155.0.8059…` keeps the 155).
+/// Cuts the front shared with `other` first, back to a component edge, so the change stays in view.
 fn cut_version(v: &str, other: Option<&str>, w: usize) -> String {
     if v.width() <= w {
         return v.to_string();
@@ -300,8 +277,7 @@ fn cut_version(v: &str, other: Option<&str>, w: usize) -> String {
             .last()
             .unwrap_or(0)
     });
-    // The first change already in view when only the end is cut: cut
-    // there, once. Else drop as much of the shared front as it takes.
+    // The change is in view when only the end is cut.
     let differs = other.map_or(0, |o| {
         v.chars().zip(o.chars()).take_while(|(a, b)| a == b).count()
     });
@@ -324,7 +300,7 @@ fn cut_version(v: &str, other: Option<&str>, w: usize) -> String {
     cut_plain(&rest, w)
 }
 
-/// `name` cut to `w` columns with an ellipsis, uncoloured (it is padded after).
+/// Without colour, because it is padded after.
 fn cut_plain(name: &str, w: usize) -> String {
     if name.width() <= w {
         return name.to_string();
@@ -340,15 +316,13 @@ fn cut_plain(name: &str, w: usize) -> String {
     out
 }
 
-/// `old → new` with the shared front dimmed and the changed part green:
-/// `1.24.4-1 → 1.25.3-1` shows `1.` dim on both sides, `25.3-1` green.
+/// `1.24.4-1 → 1.25.3-1` shows `1.` dim on both sides and `25.3-1` green.
 fn version_diff(old: &str, new: &str) -> (Vec<Seg>, Vec<Seg>) {
     let same = old
         .chars()
         .zip(new.chars())
         .take_while(|(a, b)| a == b)
         .count();
-    // Back to the start of the component the first change is in.
     let cut = new
         .char_indices()
         .take(same)
@@ -366,21 +340,18 @@ fn version_diff(old: &str, new: &str) -> (Vec<Seg>, Vec<Seg>) {
 
 type Pkg = crate::update_view::model::Pkg;
 
-/// Packages that share a name up to their last `-`, three or more in one
-/// repo, written once: `linux-firmware-{amd,intel,nvidia}`. Every member is
-/// still named; only the shared front is not repeated.
+/// Three or more packages of one repo that share a name up to the last `-`:
+/// `linux-firmware-{amd,intel,nvidia}`.
 struct Family {
     prefix: String,
     members: Vec<String>,
     old: Option<String>,
     new: Option<String>,
-    /// Their download sizes added up, when every member has one.
+    /// The sum, when every member has a size.
     size: Option<String>,
 }
 
-/// `list` split into single packages and families. `any`: fold every family;
-/// otherwise only those whose members share both versions, which loses
-/// nothing.
+/// Unless `any`, folds only families whose members share both versions, which loses nothing.
 fn fold_families(list: &[&Pkg], any: bool) -> (Vec<Pkg>, Vec<Family>) {
     let key = |p: &Pkg| p.name.rfind('-').map(|i| p.name[..=i].to_string());
     let (mut singles, mut families) = (Vec::new(), Vec::<Family>::new());
@@ -425,9 +396,7 @@ fn fold_families(list: &[&Pkg], any: bool) -> (Vec<Pkg>, Vec<Family>) {
     (singles, families)
 }
 
-/// One family as rows of at most `w` columns: the members wrapped at commas
-/// under the `{`, the versions after them on the last row, or on a row of
-/// their own when they do not fit.
+/// Members wrap at commas under the `{`; `tail` gets a row of its own when it does not fit.
 fn family_rows(f: &Family, tail: Vec<Seg>, w: usize) -> Vec<Vec<Seg>> {
     let indent = f.prefix.width() + 1;
     let mut rows: Vec<Vec<Seg>> = Vec::new();
@@ -458,8 +427,6 @@ fn family_rows(f: &Family, tail: Vec<Seg>, w: usize) -> Vec<Vec<Seg>> {
     rows
 }
 
-/// How much of each package the plan shows: the richest form in which every
-/// package fits wins.
 #[derive(Clone, Copy, PartialEq)]
 enum Detail {
     /// name, old → new, download size
@@ -470,19 +437,11 @@ enum Detail {
     New,
     /// name only, whole
     Names,
-    /// name only, the longest few cut: one more column
+    /// name only, the longest few cut
     TightNames,
 }
 
-/// The plan at `[Y/n]`: one summary line, then the packages grouped by the
-/// repo they come from, each group under its own heading and spread over as
-/// many columns as the width allows (20 packages in 2 columns: 10 and 10;
-/// in 3: 7, 7, 6), read down then across. Versions line up across groups.
-/// Families that share their versions are written once
-/// (`linux-firmware-{amd,intel}`). When it does not fit in `max` rows,
-/// detail goes before packages do: sizes, then old versions, then the other
-/// families fold too, then versions, then the longest names are cut; past
-/// that, "+N more".
+/// When the plan does not fit in `max` rows, detail goes before packages do.
 fn compact_plan(run: &Run, w: usize, max: usize, s: &Styles) -> Vec<String> {
     let ladder = [
         (Detail::Full, false),
@@ -503,8 +462,7 @@ fn compact_plan(run: &Run, w: usize, max: usize, s: &Styles) -> Vec<String> {
     out
 }
 
-/// The unit that suits the figure: `1.19 GiB`, `36.9 MiB`, `12 KiB`
-/// (pacman writes `0.01 MiB`).
+/// `0.01 MiB`, as pacman writes it, becomes `10 KiB`.
 fn tidy_size(v: &str) -> String {
     match bytes(v) {
         Some(b) => {
@@ -515,8 +473,7 @@ fn tidy_size(v: &str) -> String {
     }
 }
 
-/// `n` entries over `k` columns, read down: each column's (start, length),
-/// the first `n % k` one longer — 40 in 3 is 14, 13, 13.
+/// (start, length) of each column, read down: 40 in 3 is 14, 13, 13.
 fn split(n: usize, k: usize) -> Vec<(usize, usize)> {
     let k = k.max(1);
     let (q, rem) = (n / k, n % k);
@@ -525,7 +482,7 @@ fn split(n: usize, k: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The plan in one form; `true` when every package made it in.
+/// `true` when every package made it in.
 fn plan_rows(
     run: &Run,
     w: usize,
@@ -535,7 +492,6 @@ fn plan_rows(
     s: &Styles,
 ) -> (Vec<String>, bool) {
     let arrow = s.arrow();
-    // Groups by repo, in name order.
     let mut groups: Vec<(&str, Vec<&Pkg>)> = Vec::new();
     for p in &run.packages {
         let repo = p.repo.as_deref().unwrap_or("packages");
@@ -553,8 +509,7 @@ fn plan_rows(
         })
         .collect();
     let pk: Vec<&Pkg> = groups.iter().flat_map(|g| &g.2).collect();
-    // Sized to nine in ten entries, not the longest: one long version
-    // (luajit's) would cost every column; the few longer ones end in `…`.
+    // Sized to nine in ten entries: one long git version would cost every column.
     let width = |f: &dyn Fn(&Pkg) -> usize, cap: usize| {
         let mut v: Vec<usize> = pk.iter().map(|p| f(p)).collect();
         v.sort_unstable();
@@ -564,11 +519,9 @@ fn plan_rows(
             .min(cap)
     };
     let names = matches!(detail, Detail::Names | Detail::TightNames);
-    // Every name whole unless this is the last resort.
     let longest = pk.iter().map(|p| p.name.width()).max().unwrap_or(0);
     let name_w = match detail {
         Detail::TightNames => width(&|p| p.name.width(), 28),
-        // Names alone: they get the room versions would have had.
         Detail::Names => longest.min(32),
         _ => longest.min(27),
     };
@@ -582,7 +535,6 @@ fn plan_rows(
     } else {
         width(&|p| p.new.as_deref().map_or(0, |v| v.width()), 20)
     };
-    // Sizes are short; the widest one sets the column so they line up.
     let size_w = if detail == Detail::Full {
         pk.iter()
             .map(|p| p.download.as_deref().map_or(0, |v| tidy_size(v).width()))
@@ -602,15 +554,13 @@ fn plan_rows(
         + if size_w > 0 { 2 + size_w } else { 0 };
     let gap = if names { 2 } else { 3 };
     let cols = ((w + gap) / (cell + gap)).max(1);
-    // Width the columns leave over goes to the names, then the versions,
-    // so fewer are cut.
     let mut spare = ((w + gap) / cols).saturating_sub(gap + cell);
     let mut grow = |have: usize, most: usize| {
         let more = most.saturating_sub(have).min(spare);
         spare -= more;
         have + more
     };
-    // ponytail: 16 holds every common version; a 27-column git build (luajit) is cut.
+    // 16 holds every common version; a longer git build is cut.
     let widest = |f: &dyn Fn(&Pkg) -> usize| pk.iter().map(|p| f(p)).max().unwrap_or(0).min(16);
     let name_w = grow(name_w, longest);
     let old_w = if old_w > 0 {
@@ -630,8 +580,7 @@ fn plan_rows(
         0
     };
 
-    // `pad`: in a column, so cut and padded to it; else (a family row)
-    // whole.
+    // `pad`: in a column, so cut and padded to it. A family row stays whole.
     let versions = |old: &Option<String>,
                     new: &Option<String>,
                     pad: bool,
@@ -639,7 +588,6 @@ fn plan_rows(
                     new_w: usize|
      -> Vec<Seg> {
         let mut segs = Vec::new();
-        // Only what both versions share is cut, so the change stays.
         let fit = |v: &str, other: Option<&String>, w: usize| {
             if pad {
                 cut_version(v, other.map(String::as_str), w)
@@ -678,7 +626,7 @@ fn plan_rows(
         }
         segs
     };
-    // `cw`: this column's widths — name, old version, new version.
+    // `cw`: name, old version, new version.
     let entry = |p: &Pkg, cw: [usize; 3]| -> Vec<Seg> {
         let [name_w, old_w, new_w] = cw;
         let name = cut_plain(&p.name, name_w);
@@ -718,11 +666,7 @@ fn plan_rows(
         head.push(seg(Paint::Plain, format!("{} {label}", tidy_size(value))));
     }
     let mut out = vec![line(&head, w, s)];
-    // Versions: each column as wide as its own entries need, across every
-    // group so the columns still line up — when that fits the width. It
-    // does whenever one long name or version, not every column, set the
-    // shared widths; versions past 16 columns are still cut, keeping the
-    // change.
+    // Each column as wide as its own entries need, across every group so the columns still line up.
     let per_col: Option<Vec<[usize; 3]>> = (!names)
         .then(|| {
             let mut cw = vec![[0usize; 3]; cols];
@@ -758,12 +702,12 @@ fn plan_rows(
                 .sum();
             total + gap * cols.saturating_sub(1) <= w
         });
-    // A form with versions is only good if nothing in it is cut (but a
-    // version past 16 columns): else the next, sparer form.
+    // A form with versions is only good if they all fit (up to 16 columns): else the next, sparer
+    // form.
     if !names && per_col.is_none() {
         return (Vec::new(), false);
     }
-    // A repo's download in bytes, when pacman listed sizes.
+    // `None` when pacman listed no sizes.
     let repo_bytes = |repo: &str| -> Option<f64> {
         run.packages
             .iter()
@@ -777,7 +721,7 @@ fn plan_rows(
             .unwrap_or_default();
         (repo.to_string(), format!(" ({n}){size}"))
     };
-    // Every heading's rule starts in one column, so their lengths compare.
+    // Every rule starts in one column, so their lengths compare.
     let rule_at = groups
         .iter()
         .map(|(r, n, _, _)| {
@@ -789,9 +733,6 @@ fn plan_rows(
     let mut shown = 0;
     let mut left: Vec<String> = Vec::new();
     for (gi, (repo, n, list, fams)) in groups.iter().enumerate() {
-        // Column c holds `n / k` entries, one more for the first `n % k`:
-        // 40 in 3 is 14, 13, 13. Names alone: each column as wide as its
-        // own longest name, and as many columns as then fit.
         let (k, widths) = if names {
             let cap = if detail == Detail::TightNames {
                 name_w
@@ -830,19 +771,16 @@ fn plan_rows(
         let parts = split(list.len(), k);
         let rows = parts.first().map_or(0, |p| p.1);
         let fam_rows: Vec<Vec<Seg>> = fams.iter().flat_map(&family).collect();
-        // Room for this group, and — unless it is the last — a line to
-        // say what is left after it.
+        // Leave a line to say what is left, unless this group is the last.
         let more = usize::from(gi + 1 < groups.len());
         if !left.is_empty() || out.len() + 1 + rows + fam_rows.len() + more > max {
             left.push(format!("{repo} {n}"));
             continue;
         }
-        // The repo's share of the download, when pacman listed sizes.
         let by = repo_bytes(repo);
         let (name, rest) = heading(repo, *n);
         let mut head = vec![seg(Paint::Bold, name), seg(Paint::Dim, rest)];
-        // A rule to the edge, its heavy part this repo's share of the
-        // whole download: where the bytes come from, at a glance.
+        // The heavy part of the rule is this repo's share of the whole download.
         let all: Option<f64> = run
             .packages
             .iter()
@@ -898,7 +836,6 @@ fn plan_rows(
     (out, all)
 }
 
-/// The package pacman was installing when it printed line `at`.
 fn package_at(run: &Run, at: usize) -> Option<String> {
     run.lines
         .get(..at)?
@@ -914,8 +851,7 @@ fn package_at(run: &Run, at: usize) -> Option<String> {
         .filter(|n| !n.is_empty())
 }
 
-/// `t` broken at spaces into lines of at most `w` columns, each after the
-/// first indented two; a word longer than a line stands alone.
+/// Lines after the first are indented two; a word longer than a line stands alone.
 pub(crate) fn wrap_words(t: &str, w: usize) -> Vec<String> {
     if t.width() <= w || w < 20 {
         return vec![t.to_string()];
@@ -937,8 +873,7 @@ pub(crate) fn wrap_words(t: &str, w: usize) -> Vec<String> {
     out
 }
 
-/// `Warning:` painted as pacman paints its own `warning:`, when nothing
-/// coloured it yet (systemd's, from a scriptlet).
+/// systemd's `Warning:`, from a scriptlet, comes without colour.
 fn warning_mark(l: &str, s: &Styles) -> String {
     match l.strip_prefix("Warning:") {
         Some(rest) if s.colored() => format!("{}{rest}", s.warn("Warning:")),
@@ -946,8 +881,7 @@ fn warning_mark(l: &str, s: &Styles) -> String {
     }
 }
 
-/// `t` wrapped to `w`, breaking first at sentence ends (`. `) so a
-/// message reads one sentence a line; a sentence too long still wraps.
+/// Breaks first at sentence ends, then at spaces.
 fn sentences(t: &str, w: usize) -> Vec<String> {
     if t.width() <= w {
         return vec![t.to_string()];
@@ -960,8 +894,7 @@ fn sentences(t: &str, w: usize) -> Vec<String> {
         .collect()
 }
 
-/// The command a message asks for, bold where it stands: the text of
-/// `Run '…'`, or a line's `$ …`. A line pacman coloured stays as it is.
+/// The text of `Run '…'`, or a line's `$ …`. A line pacman coloured stays as it is.
 fn command_bold(l: &str, s: &Styles) -> String {
     if !s.colored() || l.contains('\u{1b}') && !l.contains("Run '") {
         return l.to_string();
@@ -978,7 +911,7 @@ fn command_bold(l: &str, s: &Styles) -> String {
     }
 }
 
-/// `t` wrapped to `w` at spaces, every row flush left.
+/// Every row flush left.
 fn wrap_flat(t: &str, w: usize) -> Vec<String> {
     wrap_words(t, w)
         .into_iter()
@@ -986,8 +919,7 @@ fn wrap_flat(t: &str, w: usize) -> Vec<String> {
         .collect()
 }
 
-/// pacman's `warning: NAME: local (A) is newer than REPO (B)` in a quiet
-/// form that asks nothing: `≥ newer than repo  NAME  A › REPO B`.
+/// `warning: NAME: local (A) is newer than REPO (B)` as `≥ newer than repo  NAME  A › REPO B`.
 fn newer_than_repo(l: &str, pad: usize, s: &Styles) -> Option<String> {
     let rest = l.strip_prefix("warning: ")?;
     let (name, rest) = rest.split_once(": local (")?;
@@ -1004,9 +936,7 @@ fn newer_than_repo(l: &str, pad: usize, s: &Styles) -> Option<String> {
     ))
 }
 
-/// Does the package message at line `at` start its block (no earlier line
-/// of the same package's message), and does any line of the block ask the
-/// user for something: a warning, a command to run, "make sure"?
+/// (`at` starts the package's message, some line of the message asks the user for something).
 fn message_block(run: &Run, at: usize, whose: &str, from: usize) -> (bool, bool) {
     let mine: Vec<usize> = run
         .unknown_at
@@ -1023,7 +953,6 @@ fn message_block(run: &Run, at: usize, whose: &str, from: usize) -> (bool, bool)
     (first, asks)
 }
 
-/// A message line that asks the user for something, by its own words.
 fn asks_user(l: &str) -> bool {
     let low = l.to_lowercase();
     low.contains("warning") || low.contains("run '") || low.contains("make sure") || {
@@ -1032,17 +961,12 @@ fn asks_user(l: &str) -> bool {
     }
 }
 
-/// Lines from here on are the transaction's own output: after the plan's
-/// prompt line settled, i.e. after the user answered.
+/// The transaction's own output starts after the plan's prompt line settled.
 fn transaction_from(run: &Run) -> Option<usize> {
     plan(run).and_then(|(_, _, p)| p).map(|p| p + 1)
 }
 
-/// Is line `at` hook output? Inside `:: Running pre-transaction hooks...`
-/// up to `:: Processing package changes...`, or after `:: Running
-/// post-transaction hooks...`. A package's own install text (scriptlet
-/// messages such as "add yourself to the input group") is not: it is a
-/// message for the user and stays in scrollback.
+/// A package's own install text is not hook output: it is for the user and stays in scrollback.
 fn in_hooks(run: &Run, at: usize) -> bool {
     let mut hooks = false;
     for l in run.lines.iter().take(at + 1) {
@@ -1055,15 +979,12 @@ fn in_hooks(run: &Run, at: usize) -> bool {
     hooks
 }
 
-/// The last `n` unrecognised lines of the transaction (hook and scriptlet
-/// chatter), oldest first. The full text stays in the transcript; a failure
-/// shows its own context.
+/// Hook output for the live tail, oldest first.
 fn log_lines(run: &Run, n: usize) -> Vec<&String> {
     let Some(from) = transaction_from(run) else {
         return Vec::new();
     };
-    // Only what the current hook or package printed: output belongs under
-    // what produced it, and a new item starts with an empty tail.
+    // Only what the current hook or package printed.
     let item = run.lines.iter().rposition(|l| {
         matches!(
             classify_screen(l, false),
@@ -1075,8 +996,6 @@ fn log_lines(run: &Run, n: usize) -> Vec<&String> {
         )
     });
     let from = from.max(item.unwrap_or(0));
-    // Unknown lines and the transaction's warnings (a warning shows here
-    // while it is current, then in the receipt).
     let warnings = run
         .warning_at
         .iter()
@@ -1095,8 +1014,8 @@ fn log_lines(run: &Run, n: usize) -> Vec<&String> {
         .map(|(_, l)| l)
         .collect();
     let mut tail: Vec<&String> = mine.iter().rev().take(n).rev().copied().collect();
-    // A hook that builds one thing after another (an initramfs per kernel)
-    // repeats the same steps: keep the latest heading that says which.
+    // A hook that builds one initramfs per kernel repeats its steps: keep the latest heading that
+    // says which.
     let heading = mine
         .iter()
         .rev()
@@ -1111,8 +1030,7 @@ fn log_lines(run: &Run, n: usize) -> Vec<&String> {
     tail
 }
 
-/// The plan as pacman printed it: from `Package (N)` to the last total
-/// (`start..end` in `run.lines`), and where its prompt line settled, if it has.
+/// The plan is `start..end` in `run.lines`; the third is where its prompt line settled, if it has.
 fn plan(run: &Run) -> Option<(usize, usize, Option<usize>)> {
     let start = run
         .lines
@@ -1129,13 +1047,7 @@ fn plan(run: &Run) -> Option<(usize, usize, Option<usize>)> {
     Some((start, end, prompt))
 }
 
-/// One frame of the live view. `sent` says what earlier frames already put
-/// in `above`; the returned `Delivered` covers this frame too, so the same
-/// run drawn again with it gives an empty `above`.
-///
-/// `run.lines` is counted in `Delivered::lines` by `nom` (every settled
-/// line) and by the others for the plan only, which they print once —
-/// at the prompt when it does not fit, otherwise once it is answered.
+/// `sent` is what earlier frames put in `above`; the returned `Delivered` covers this frame too.
 #[allow(clippy::too_many_arguments)]
 pub fn frame(
     run: &Run,
@@ -1150,25 +1062,20 @@ pub fn frame(
     let height = usize::from(height);
     let mut above = Vec::new();
     let mut d = sent;
-    // pacman's own lines as it coloured them, when colour is on.
     let shown: &[String] = if s.colored() && run.styled.len() == run.lines.len() {
         &run.styled
     } else {
         &run.lines
     };
     let plan = plan(run);
-    // Unknown lines before line `stop` go up; with `print` false they are
-    // passed over, because the plan already carried them.
-    // `d.unknown` is a line position, not a count: the model may drop an
-    // unknown line once a hook claims it, and a count would then skip one.
+    // `d.unknown` is a line position, not a count: the model may drop an unknown line once a hook
+    // claims it.
     let unknown = |above: &mut Vec<String>, d: &mut Delivered, stop: usize, print: bool| {
         let stop = stop.min(run.lines.len());
         if print {
-            // Unknown lines and warnings, merged in screen order. The
-            // transaction's unknown lines stay in the live tail instead.
             let quiet_from = transaction_from(run).unwrap_or(usize::MAX);
-            // A warning from the transaction itself is in the live tail and
-            // the receipt; up here it would be a third copy.
+            // The transaction's hook output and warnings are in the live tail and the receipt
+            // instead.
             let warnings = run
                 .warning_at
                 .iter()
@@ -1183,8 +1090,7 @@ pub fn frame(
                 .filter(|(at, _)| (d.unknown..stop).contains(at))
                 .collect();
             new.sort_by_key(|&(at, _)| at);
-            // Package messages hang off one name column: the name once per
-            // message, right-aligned, then a gutter in the message's tier.
+            // Package messages hang off one name column, the name once per message.
             let col = run
                 .packages
                 .iter()
@@ -1193,7 +1099,6 @@ pub fn frame(
                 .unwrap_or(0)
                 .min(24)
                 .min(w / 4);
-            // Names in `newer than repo` lines share one width.
             let newer_w = run
                 .lines
                 .iter()
@@ -1213,11 +1118,9 @@ pub fn frame(
                     above.push(t);
                     continue;
                 }
-                // A package's own message says whose it is.
                 let whose = (at >= quiet_from).then(|| package_at(run, at)).flatten();
                 let Some(whose) = whose else {
-                    // Plain text wraps at spaces under its own start; a line
-                    // pacman coloured goes up as it is.
+                    // A line pacman coloured goes up as it is.
                     let body = if l.contains('\u{1b}') {
                         vec![l.clone()]
                     } else {
@@ -1264,23 +1167,19 @@ pub fn frame(
         }
         d.unknown = d.unknown.max(stop);
     };
-    // Unknown lines inside a plan not yet sent wait: the plan goes up
-    // whole, in place, so sending them now would print them twice.
+    // Unknown lines inside a plan not yet sent wait, or they would print twice.
     let stop = match plan {
         Some((a, _, p)) if p.is_none_or(|p| sent.lines <= p) => a.max(sent.lines),
         _ => usize::MAX,
     };
     unknown(&mut above, &mut d, stop, true);
 
-    // Once answered, the plan is gone: it was there to decide on, and the
-    // region redraws over it. Nothing of it goes to scrollback.
+    // Once answered, the plan is gone: nothing of it goes to scrollback.
     if idle_prompt.is_none()
         && let Some((_, _, Some(p))) = plan
         && d.lines <= p
     {
         d.lines = p + 1;
-        // Lines pacman printed inside the plan that were not plan: they
-        // go up now, since the plan that carried them is gone.
         unknown(&mut above, &mut d, usize::MAX, true);
     }
 
@@ -1308,9 +1207,8 @@ pub fn frame(
     )
 }
 
-/// A warning as the thing to do: `systemctl daemon-reload` and why,
-/// `warp-svc.service changed on disk`, when it names a command to run and a
-/// unit; else `warning` and the warning whole.
+/// `systemctl daemon-reload` and why, when it names a command and a unit; else `warning` and the
+/// whole text.
 fn action(w: &str) -> (String, String) {
     let cmd = w
         .split_once("Run '")
@@ -1327,8 +1225,7 @@ fn action(w: &str) -> (String, String) {
     }
 }
 
-/// A message's first sentence, less its leading marks (`==> INFO:`,
-/// `Warning:`) and closing stop: `Reboot is recommended due to …`.
+/// Drops leading marks (`==> INFO:`, `Warning:`) and the closing stop.
 fn sentence_head(t: &str) -> String {
     let mut t = t.trim();
     for m in ["==> ", "-> ", ":: ", "INFO: ", "Warning: ", "warning: "] {
@@ -1338,8 +1235,6 @@ fn sentence_head(t: &str) -> String {
     first.trim_end_matches('.').to_string()
 }
 
-/// The hook whose output carried note text `t`: its description, else its
-/// file name.
 fn hook_of(run: &Run, t: &str) -> Option<String> {
     run.pre_hooks
         .iter()
@@ -1349,7 +1244,7 @@ fn hook_of(run: &Run, t: &str) -> Option<String> {
         .map(|d| d.trim_end_matches(".hook").to_string())
 }
 
-/// `12s`, `2m04s`, `1h02m`.
+/// `12s`, `2m04s`, `1h02m`
 pub fn duration(d: Duration) -> String {
     let t = d.as_secs();
     match t {
@@ -1359,12 +1254,11 @@ pub fn duration(d: Duration) -> String {
     }
 }
 
-/// The receipt on exit 0; the failure block otherwise.
 pub fn closing(run: &Run, width: u16, transcript: &str, s: &Styles) -> Vec<String> {
     lands::closing(run, usize::from(width), transcript, s)
 }
 
-/// Pac-Man's bar, `cells + 2` columns wide, in the shell's colours.
+/// `cells + 2` columns wide.
 fn track(pct: u8, cells: usize, mouth: Mouth, s: &Styles) -> String {
     skin::bar(pct, cells + 2, mouth, s.colored())
         .iter()
@@ -1391,7 +1285,6 @@ mod tests {
     fn plain() -> Styles {
         Styles::resolve(true, ColorTheme::Dark, false)
     }
-    /// Unicode glyphs, no colour.
     fn uni() -> Styles {
         Styles::resolve(false, ColorTheme::Dark, false)
     }
@@ -1403,7 +1296,6 @@ mod tests {
         Run::new("pacman -Syu", HashMap::new(), HashMap::new())
     }
 
-    /// The fixture's first `n` settled lines, not finished.
     fn partial(n: usize) -> Run {
         let mut r = empty();
         for l in fixture_lines().iter().take(n) {
@@ -1440,13 +1332,11 @@ mod tests {
         let w = "Warning: The unit file of warp-svc.service changed on disk. Run 'systemctl daemon-reload' to reload units.";
         r.apply_line(w, Z);
         let c = closing(&r, 120, "/t", &plain());
-        // The thing to do, with what it is about.
         assert!(
             c.iter().any(|l| l.contains("systemctl daemon-reload")
                 && l.contains("warp-svc.service changed on disk")),
             "{c:?}"
         );
-        // A warning that names no command stays whole.
         let mut r = fixture_run();
         let odd = "Warning: something odd happened and nothing says what to run about it.";
         r.apply_line(odd, Z);
@@ -1509,7 +1399,6 @@ mod tests {
             c.iter()
                 .any(|l| l == "error: failed to commit transaction (conflicting files)")
         );
-        // The mirror error never recovered on a failed run: pinned too.
         assert!(c.iter().any(|l| l.contains("failed retrieving file")));
         assert!(c.iter().any(|l| l.contains("( 3/38) upgrading zstd")));
         assert_eq!(
@@ -1546,7 +1435,6 @@ mod tests {
 
     #[test]
     fn version_cut_keeps_the_change() {
-        // Shared front goes first.
         assert_eq!(
             cut_version("2026.8.2110-1", Some("2026.8.2115-1"), 11),
             "…6.8.2110-1"
@@ -1647,7 +1535,6 @@ mod tests {
                     for l in &f.region {
                         let bare = strip(l);
                         assert!(bare.width() <= 40, "{bare:?}");
-                        // The last escape in a line is a reset (all, or colour).
                         if let Some(i) = l.rfind(ESC) {
                             let tail = &l[i..];
                             assert!(
@@ -1684,7 +1571,6 @@ mod tests {
         for l in ["odd one", "odd two", "odd three"] {
             r.apply_line(l, Z);
         }
-        // Hook chatter: the live tail, never scrollback.
         let (f, _) = frame(&r, d, 120, 40, Z, None, &plain());
         assert!(f.above.is_empty(), "{:?}", f.above);
     }
@@ -1717,11 +1603,9 @@ mod tests {
                 .any(|l| l.contains("zed") && l.contains("1.24.2-1"))
         );
         assert_eq!(f.region.last(), Some(&lines[58]));
-        // Lives in the region only.
         assert!(f.above.iter().all(|l| !l.contains("zed")), "{:?}", f.above);
         let (f, _) = frame(&r, d, 120, 49, Z, Some(&prompt), &plain());
         assert!(f.above.is_empty());
-        // Too short for all groups: the rest is counted, not dropped silently.
         let (f, _) = frame(
             &r,
             Delivered::default(),
@@ -1754,7 +1638,7 @@ mod tests {
             let out = compact_plan(&r, w, 40, &plain());
             out.iter().skip(2).count()
         };
-        // name, old, ` -> ` (plain arrow), new; columns 3 apart.
+        // name, old, ` -> `, new; columns 3 apart.
         let cell = 5 + 1 + 5 + 4 + 5;
         assert_eq!(rows_under_heading(cell), 20);
         assert_eq!(rows_under_heading(2 * cell + 3), 10);
@@ -1774,16 +1658,15 @@ mod tests {
                 ..Default::default()
             });
         }
-        // 43 columns: one full entry (30 wide) per row would need 14 rows;
-        // without sizes two (20 wide) fit side by side.
+        // One full entry (30 wide) per row needs 14 rows; without sizes two (20 wide) fit side by
+        // side.
         let out = compact_plan(&r, 43, 9, &plain());
         let t = out.join("\n");
         assert!(!t.contains("more"), "{t}");
-        // Sizes left the rows; the repo heading keeps the total.
+        // The repo heading keeps the total.
         assert!(!out[2..].join("\n").contains("MiB"), "{t}");
         assert!(out[1].ends_with("12.0 MiB"), "{t}");
         assert!(t.contains("1.0-1 -> 1.1-1"), "{t}");
-        // Roomy: everything, sizes too.
         let t = compact_plan(&r, 40, 40, &plain()).join("\n");
         assert!(t.contains("1.0 MiB"), "{t}");
     }
@@ -1798,8 +1681,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        // One shared width (21) would fit one column in 30; each column at
-        // its own width fits all four on one row, nothing cut.
+        // At one shared width (21) only one column would fit in 30.
         let out = compact_plan(&r, 30, 3, &plain());
         assert_eq!(out.len(), 3, "{out:?}");
         assert_eq!(out[2].trim_end(), "a-very-long-package-x  b  c  d");
@@ -1819,7 +1701,6 @@ mod tests {
             })
             .collect();
         let refs: Vec<&crate::update_view::model::Pkg> = pkgs.iter().collect();
-        // Versions differ: folded only when anything may fold.
         let (singles, fams) = fold_families(&refs, false);
         assert_eq!((singles.len(), fams.len()), (5, 0));
         let (singles, fams) = fold_families(&refs, true);
@@ -1867,8 +1748,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        // 16 rows: too few for 2 columns of 20, so names pack closer
-        // (3 wide + 2 gap) into 3 columns.
+        // Too few rows for 2 columns of 20, so names pack closer (3 wide + 2 gap) into 3.
         let out = compact_plan(&r, 13, 16, &plain());
         assert_eq!(out[2].trim_end(), "p00  p14  p27");
         assert_eq!(out[14].trim_end(), "p12  p26  p39");
@@ -2035,8 +1915,7 @@ mod tests {
 
     #[test]
     fn cached_packages_are_not_counted_as_queued() {
-        // 78 of 79 cached, one file downloading: pacman prints no Total
-        // row, so the plan's total must not turn into `78 queued`.
+        // pacman prints no Total row here, so the plan's 79 must not turn into `78 queued`.
         let mut r = partial(120);
         let d = r
             .phases
@@ -2067,8 +1946,7 @@ mod tests {
             Z,
         );
         let _ = lines;
-        // Outside the hooks a warning is a message for the user: it goes up
-        // at once and stays.
+        // Outside the hooks a warning goes up at once and stays.
         let f = draw(&r, 40, &plain());
         assert!(
             f.above.iter().any(|l| l.contains("daemon-reload")),
@@ -2197,7 +2075,6 @@ mod tests {
         assert!(!asks_user("You can add custom flags in user-flags.conf"));
     }
 
-    /// A package's message at line `at` after the plan is answered.
     fn with_message(lines: &[&str]) -> Run {
         let all = fixture_lines();
         let mut r = partial(58);
@@ -2220,7 +2097,6 @@ mod tests {
         let (f, _) = frame(&r, Delivered::default(), 120, 40, Z, None, &plain());
         let msg: Vec<&String> = f.above.iter().filter(|l| l.contains(" | ")).collect();
         assert_eq!(msg.len(), 2, "{:?}", f.above);
-        // The name once, right-aligned, then the gutter on every line.
         assert!(
             msg[0].trim_start().starts_with("ydotool | Make sure"),
             "{msg:?}"
@@ -2272,14 +2148,12 @@ mod tests {
             queued_row(&n, 4, 80, &s),
             "4 queued  fwupd - obsidian - php - loupe"
         );
-        // More wait than pacman lists yet: the plan's count, and `…`.
         assert_eq!(queued_row(&n[..1], 9, 80, &s), "9 queued  fwupd - …");
         assert_eq!(queued_row(&[], 9, 80, &s), "9 queued");
-        // Room for two names and the `- ...` mark, not three.
+        // Room for two names and the `- …` mark, not three.
         let r = queued_row(&n, 4, 33, &s);
         assert!(r.starts_with("4 queued  fwupd - obsidian"), "{r}");
         assert!(r.ends_with('…') && r.width() <= 33, "{r}");
-        // Not even one name fits: still the count, and the mark.
         assert_eq!(queued_row(&n, 4, 12, &s), "4 queued  …");
     }
 

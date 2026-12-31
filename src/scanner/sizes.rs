@@ -66,10 +66,7 @@ pub(super) fn archive_names(dir: &Path) -> std::io::Result<Vec<String>> {
     Ok(files)
 }
 
-/// Measure the migration advisory's candidate dirs (`~/`-relative paths from
-/// the pure probe). Dirs that don't exist (du fails) are simply absent.
-/// ponytail: du -sb per dir — a probed Steam library takes seconds; fine
-/// because it only runs for apps installed on *both* sides.
+/// Takes `~/`-relative paths. A missing dir is absent from the result.
 pub(super) fn measure_profile_dirs(
     runner: &dyn CommandRunner,
     home: Option<&Path>,
@@ -95,9 +92,6 @@ pub(super) fn measure_profile_dirs(
     sizes
 }
 
-/// Gather disk-usage figures: pacman cache total, what paccache would
-/// actually reclaim (design §3), and the AUR build cache of
-/// whichever helper is in use.
 pub(super) fn gather_cache_sizes(
     runner: &dyn CommandRunner,
     pacman_available: bool,
@@ -107,15 +101,13 @@ pub(super) fn gather_cache_sizes(
 ) -> CacheSizes {
     let pacman_cache_bytes = pacman_available
         .then(|| {
-            // What pacman is downloading right now is root's alone to read.
+            // Only root can read what pacman is downloading right now.
             let skip = "--exclude=download-*";
             runner.run("du", &["-sb", skip, PACMAN_CACHE_DIR])
         })
         .and_then(Result::ok)
         .filter(|out| out.exit_code == 0)
         .and_then(|out| parse_du_bytes(&out.stdout));
-    // The dry runs mirror the suggested command. paccache missing → command
-    // fails → None (the pane shows the total alone).
     let saved = |args: &str| {
         let out = runner.run("paccache", &[args]).ok()?;
         (out.exit_code == 0)
@@ -129,17 +121,14 @@ pub(super) fn gather_cache_sizes(
         .flatten();
     if gone < old {
         paccache.push_str(&format!(" && paccache -ruk{gone}"));
-        // The first prune already takes uninstalled packages down to `old`:
-        // count only what the second one adds.
+        // The first prune already takes uninstalled packages down to `old`: count only what the
+        // second adds.
         pacman_cache_reclaimable_bytes = pacman_cache_reclaimable_bytes.and_then(|all| {
             let more = saved(&format!("-duk{gone}"))?;
             Some(all + more.saturating_sub(saved(&format!("-duk{old}"))?))
         });
     }
-    // All three helpers keep their build cache at `~/.cache/<binary name>`,
-    // so the binary name is the directory name. No helper means nothing to
-    // measure — an absent number rather than paru's, which would be a figure
-    // for a tool the user does not have (design §3).
+    // Each helper keeps its build cache at `~/.cache/<binary name>`.
     let aur_cache_bytes = aur_helper
         .zip(home)
         .map(|(helper, h)| h.join(".cache").join(helper.bin()))
@@ -155,10 +144,8 @@ pub(super) fn gather_cache_sizes(
     }
 }
 
-/// What each installed AUR package needed only to be built, from the
-/// `.SRCINFO` the helper kept when it built it (#34). Empty for pikaur, whose
-/// layout has not been checked, and for a package whose clone was cleaned: a
-/// missing file means no label, never a wrong one.
+/// From the `.SRCINFO` the helper kept. A missing file, or pikaur's unchecked layout, means no
+/// label, never a wrong one.
 pub(super) fn read_build_deps(
     helper: aur::AurHelper,
     home: &Path,
@@ -183,14 +170,13 @@ pub(super) fn read_build_deps(
         .collect()
 }
 
-/// `du -sb <dir>` prints `<bytes>\t<path>`; take the leading byte count.
+/// `du -sb` prints `<bytes>\t<path>`.
 pub(super) fn parse_du_bytes(stdout: &str) -> Option<u64> {
     stdout.split_whitespace().next()?.parse().ok()
 }
 
-/// paccache's dry run ends in either `==> no candidate packages found for
-/// pruning` (nothing to reclaim) or `==> finished dry run: N candidates
-/// (disk space saved: 806.97 MiB)`. Anything else is unparseable → `None`.
+/// The dry run ends in `==> no candidate packages found for pruning` or `==> finished dry run: N
+/// candidates (disk space saved: 806.97 MiB)`.
 pub(super) fn parse_paccache_saved(output: &str) -> Option<u64> {
     if output.contains("no candidate packages found") {
         return Some(0);
@@ -210,9 +196,7 @@ pub(super) fn parse_paccache_saved(output: &str) -> Option<u64> {
     Some((number * factor as f64) as u64)
 }
 
-/// Size of `~/.var/app/<id>` per scanned Flatpak app (design §9 heuristic 2:
-/// user data weighs into the overlap tradeoff). Apps without a profile dir
-/// (du fails or prints nothing) are simply absent. Runtimes have no profile.
+/// By app id. An app without a profile dir is absent.
 pub(super) fn gather_profile_sizes(
     runner: &dyn CommandRunner,
     base: Option<&Path>,

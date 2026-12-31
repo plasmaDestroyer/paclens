@@ -1,8 +1,6 @@
 use super::*;
 
-/// The pty size the console gets for a `width` × `height` terminal — mirrors
-/// `draw_exec`'s layout: borders (2) + footer (1) vertically, borders (2) +
-/// horizontal padding (2) across.
+/// Must match `draw_exec`: borders and footer down, borders and padding across.
 pub fn exec_pty_size(width: u16, height: u16) -> (u16, u16) {
     (
         height.saturating_sub(3).max(2),
@@ -10,9 +8,6 @@ pub fn exec_pty_size(width: u16, height: u16) -> (u16, u16) {
     )
 }
 
-/// The inline execution console: the vt100 screen fed by the pty, rendered
-/// cell-for-cell with its own colors — a terminal inside the panel. Typed
-/// keys pass through to the running command.
 pub(super) fn draw_exec(
     frame: &mut Frame,
     area: Rect,
@@ -147,7 +142,6 @@ pub(super) fn draw_update(
     let pane = focus_pane(t, title, true);
     let mut content = pane.inner(body);
     frame.render_widget(pane, body);
-    // The question keeps its place under whatever it is about.
     let screen = view.parser.screen();
     let asked = question.then(|| question_rows(t, d, screen, content.width));
     if let Some(rows) = &asked {
@@ -267,10 +261,8 @@ pub(super) fn draw_update(
         if let Some(lane) = active.filter(|_| !question) {
             lines = work_lines(t, lane, view.stalled(), content.width.into());
         }
-        // Then the end of their own output.
         let command = active.map_or("", |l| l.command.as_str());
-        // Do not flash sudo's retry prompt as ordinary output while the
-        // dashboard is still ignoring keys. Show it with the input field.
+        // Or sudo's retry prompt would flash as output while keys are still ignored.
         let mut rows = if d.prime && !question && active.is_none() && !view.stalled() {
             Vec::new()
         } else {
@@ -283,8 +275,7 @@ pub(super) fn draw_update(
             }
         }
         let mut room = usize::from(content.height).saturating_sub(lines.len());
-        // The bar and the step are read from these: a glimpse is enough,
-        // F4 has all of it.
+        // The bar and the step are read from these, and F4 has all of it.
         if !lines.is_empty() && active.is_some() {
             if active.is_some_and(|l| l.work.pct.is_some()) {
                 rows.pop();
@@ -337,7 +328,6 @@ pub(super) fn draw_update(
         let row = usize::from(screen.cursor_position().0);
         let line = screen.rows(0, screen.size().1).nth(row).unwrap_or_default();
         let line = line.trim_end().trim_end_matches(':');
-        // What enter does right now.
         let enter = if line.ends_with("[Y/n]") {
             "yes"
         } else if line.ends_with("[y/N]") {
@@ -355,7 +345,6 @@ pub(super) fn draw_update(
     frame.render_widget(keys_line(t, &keys), footer);
 }
 
-/// Where a run shows its work: beside the sources, or alone when small.
 pub(super) fn work_area(area: Rect, app: &App) -> Rect {
     let [sources, phases, work, _] = dash_panes(area, app, true);
     if phases.is_empty() || sources.is_empty() || work.is_empty() {
@@ -365,14 +354,12 @@ pub(super) fn work_area(area: Rect, app: &App) -> Rect {
     work
 }
 
-/// Packages pacman's plan shows at once. The frame takes two rows, the
-/// heading two, the question up to three.
+/// The frame takes two rows, the heading two, the question up to three.
 pub fn plan_rows(area: Rect, app: &App) -> usize {
     usize::from(work_area(area, app).height.saturating_sub(7).max(1))
 }
 
-/// The line being answered, exactly as the tool printed it, with the typed
-/// text and the cursor. A password does not echo: a star per key instead.
+/// A password does not echo: a star per key instead.
 pub(super) fn question_rows(
     t: &Theme,
     d: &crate::tui::dashboard::Dashboard,
@@ -415,7 +402,7 @@ pub(super) fn question_rows(
     rows.split_off(rows.len().saturating_sub(2))
 }
 
-/// A tool's output since its command, as the terminal shows it.
+/// Only what came since the command's own `:: ` line.
 pub(super) fn output_rows(screen: &vt100::Screen, command: &str) -> Vec<Line<'static>> {
     let mut rows = screen_lines(screen, None);
     rows.truncate(usize::from(screen.cursor_position().0) + 1);
@@ -453,7 +440,7 @@ pub(super) fn render_phases(
         frame.render_widget(Span::styled("No pacman step", t.dim), inner);
         return;
     }
-    // pacman is gone: its last hook ended with it.
+    // pacman is gone, and its last hook with it.
     let over = d
         .lanes
         .iter()
@@ -689,7 +676,6 @@ pub(super) fn pacman_lines(
     lines
 }
 
-/// Pac-Man in this theme's colours, `width` columns.
 pub(super) fn pac_bar(t: &Theme, pct: u8, still: bool, width: usize) -> Vec<Span<'static>> {
     use crate::skin::{Mouth, Part, bar};
     let mouth = if still { Mouth::Wait } else { Mouth::Chew };
@@ -715,8 +701,7 @@ pub(super) fn meter(t: &Theme, pct: u8, still: bool, width: usize) -> Line<'stat
     line
 }
 
-/// A tool without a view of its own: what it is on, how far, what is done.
-/// Empty until it says something `Work` can read.
+/// Empty until the tool says something `Work` can read.
 pub(super) fn work_lines(
     t: &Theme,
     lane: &crate::tui::dashboard::Lane,
@@ -764,9 +749,7 @@ pub(super) fn phase_name(kind: crate::update_view::model::PhaseKind) -> &'static
     }
 }
 
-/// Flatten a vt100 screen into styled lines, grouping same-style runs. The
-/// cursor cell renders reversed so prompts (sudo password) show where they
-/// are.
+/// The cursor cell is reversed, so prompts show where they are.
 pub(super) fn screen_lines(
     screen: &vt100::Screen,
     cursor: Option<(u16, u16)>,
@@ -813,8 +796,7 @@ pub(super) fn screen_lines(
     lines
 }
 
-/// vt100 cell attributes → ratatui style (exact passthrough of the child's
-/// own colors; the theme only owns the chrome around the screen).
+/// The child's own colours, not the theme's.
 pub(super) fn vt_style(cell: &vt100::Cell) -> Style {
     fn color(c: vt100::Color) -> Option<ratatui::style::Color> {
         match c {
@@ -845,7 +827,7 @@ pub(super) fn vt_style(cell: &vt100::Cell) -> Style {
     style
 }
 
-/// How a source's steps are doing, the most urgent first.
+/// The most urgent step speaks for the source.
 pub(in crate::tui) fn step_word(
     theme: &Theme,
     d: &crate::tui::dashboard::Dashboard,

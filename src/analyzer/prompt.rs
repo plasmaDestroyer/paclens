@@ -1,10 +1,4 @@
-//! A failed update as a prompt to paste into an AI chat (#84).
-//!
-//! Text only: nothing here runs, and nothing is sent. The user reads the
-//! whole prompt before copying it (design P1), so what is missing is said:
-//! only pacman's output is kept, and no error is ever made up.
-//!
-//! Pure: facts in, text out.
+//! A failed update as a prompt to paste into an AI chat. Nothing is sent.
 
 use std::fmt::Write;
 
@@ -16,12 +10,11 @@ use crate::model::{InstallReason, Package, ScanResult, SourceId};
 
 pub struct Facts<'a> {
     pub session: &'a Session,
-    /// pacman's settled lines, when its last transcript is from this session.
+    /// `None` when the last transcript is not from this session.
     pub output: Option<Vec<String>>,
     /// The end of pacman.log; `None` when it could not be read.
     pub pacman_log: Option<String>,
     pub scan: Option<&'a ScanResult>,
-    /// The running kernel.
     pub kernel: String,
     pub now: DateTime<FixedOffset>,
 }
@@ -36,7 +29,6 @@ const DEPENDENTS: usize = 10;
 /// Packages whose names are plain words in pacman's own messages.
 const WORDS: &[&str] = &["at", "base", "file", "less", "time", "which"];
 
-/// `None` when no step of the session failed.
 pub fn build(facts: &Facts) -> Option<String> {
     let session = facts.session;
     let failed: Vec<&Step> = session
@@ -119,7 +111,7 @@ fn step_line(step: &Step) -> String {
 }
 
 /// Four backticks, so that a program printing three cannot end the block.
-/// What is invisible goes first: it could stand between two halves of a fence.
+/// Invisible characters go first: one could stand between two halves of a fence.
 fn block(out: &mut String, text: &str) {
     let text: String = text.chars().filter(|c| *c == '\n' || visible(*c)).collect();
     let _ = writeln!(out, "````text\n{}\n````", text.replace("````", "''''"));
@@ -135,8 +127,7 @@ fn error_lines(lines: &[String]) -> &[String] {
     at.map_or(&[], |i| &lines[i..])
 }
 
-/// All of a short output; of a long one, what surrounds the last error. A
-/// translated pacman has no `error:`: then it is the end.
+/// A translated pacman has no `error:`; then it is the end of the output.
 fn excerpt(lines: &[String]) -> String {
     let last = lines.len().saturating_sub(1);
     let at = lines.iter().rposition(|l| is_error(l)).unwrap_or(last);
@@ -189,7 +180,6 @@ fn log_section(out: &mut String, facts: &Facts) {
     });
 }
 
-/// What the last scan knew about each installed package the error names.
 fn packages_section(out: &mut String, scan: &ScanResult, error: &[String]) {
     let words: Vec<&str> = error
         .iter()
@@ -246,8 +236,8 @@ fn packages_section(out: &mut String, scan: &ScanResult, error: &[String]) {
     }
 }
 
-/// Neither a control character nor one that draws nothing (zero-width, bidi,
-/// tags, variation selectors): the user must see all that `y` copies.
+/// False for what draws nothing (zero-width, bidi, tags, variation selectors):
+/// the user must see all that `y` copies.
 pub(crate) fn visible(c: char) -> bool {
     let hidden = matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
@@ -258,8 +248,7 @@ pub(crate) fn visible(c: char) -> bool {
     c == '\t' || !(c.is_control() || hidden)
 }
 
-/// What must not leave the machine, and what must not reach a terminal:
-/// password prompts, credentials in URLs, control characters.
+/// Drops password prompts, credentials in URLs and control characters.
 fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {

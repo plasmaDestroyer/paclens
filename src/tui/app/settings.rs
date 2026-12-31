@@ -1,7 +1,6 @@
 use super::*;
 
 impl App {
-    // --- key reference ---
     pub fn is_help_open(&self) -> bool {
         self.help
     }
@@ -10,7 +9,6 @@ impl App {
         self.help = !self.help;
     }
 
-    // --- full auto (#27) ---
     pub fn auto(&self) -> bool {
         self.auto
     }
@@ -19,7 +17,6 @@ impl App {
         self.auto_ask
     }
 
-    /// The auto settings or the warning cover the screen.
     pub fn auto_open(&self) -> bool {
         self.auto_open || self.auto_ask
     }
@@ -28,7 +25,7 @@ impl App {
         self.auto_open = true;
     }
 
-    /// One key in the auto settings. `Save` is the event loop's: it writes.
+    /// `Save` is the event loop's: it writes the file.
     pub fn auto_key(&mut self, key: AutoKey) {
         let update = &mut self.opts.update;
         match key {
@@ -45,7 +42,6 @@ impl App {
         }
     }
 
-    /// The auto settings as they are now, for the config file.
     pub fn auto_settings(&self) -> [crate::config::Setting; 6] {
         let update = &self.opts.update;
         [
@@ -62,8 +58,7 @@ impl App {
         ]
     }
 
-    /// Off at once. On only through the warning, and not under a run that
-    /// started without it.
+    /// On only through the warning, and not under a run started without it.
     pub fn toggle_auto(&mut self) {
         if self.auto {
             self.auto = false;
@@ -79,7 +74,6 @@ impl App {
         self.auto_ask = false;
     }
 
-    // --- inline log viewer ---
     pub fn log_view(&self) -> Option<&LogView> {
         self.log_view.as_ref()
     }

@@ -1,8 +1,4 @@
-//! Homebrew formulae (#17). brew installs and updates them under its own
-//! prefix, as the user, so no step is privileged.
-//!
-//! Every call runs with `HOMEBREW_NO_AUTO_UPDATE=1`: a scan must not pull a
-//! tap refresh as a side effect of looking. `brew upgrade` does its own.
+//! `HOMEBREW_NO_AUTO_UPDATE=1` everywhere: looking must not refresh the taps.
 
 use crate::model::{InstallReason, Package, PendingUpdate, SourceId};
 use crate::providers::{CommandRunner, ProviderError};
@@ -22,8 +18,8 @@ pub fn parse_list(stdout: &str) -> Vec<Package> {
         .collect()
 }
 
-/// `brew outdated --verbose`: `name (installed) < available`, maybe with a
-/// `[pinned at …]` note. A pinned formula is not upgraded, so not pending.
+/// `name (installed) < available`, maybe with a `[pinned at …]` note.
+/// A pinned formula is not upgraded, so not pending.
 pub fn parse_outdated(stdout: &str) -> Vec<PendingUpdate> {
     stdout
         .lines()
@@ -48,8 +44,7 @@ fn package(name: &str, version: &str) -> Package {
         name: name.to_string(),
         version: version.to_string(),
         source_id: SourceId::brew(),
-        // brew records "on request" only through a second query; until a
-        // screen needs it, the reason is not claimed.
+        // brew tells "on request" only through a second query.
         install_reason: InstallReason::Unknown,
         size_bytes: None,
         description: None,
@@ -101,7 +96,6 @@ pub fn scan(
     )
 }
 
-/// `brew upgrade`: every outdated formula. Asks nothing.
 pub fn update_command() -> Vec<String> {
     vec![BREW_BIN.to_string(), "upgrade".to_string()]
 }

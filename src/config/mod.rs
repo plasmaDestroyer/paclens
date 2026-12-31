@@ -1,8 +1,3 @@
-//! Configuration loading.
-//!
-//! Resolves the config path, creates a default file on first run, and parses
-//! TOML into [`Config`]. Parsing is split from IO so it can be unit-tested.
-
 pub mod schema;
 
 pub use schema::{ColorTheme, Config, ExtraMapping, MinConfidence};
@@ -13,27 +8,21 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow};
 use directories::ProjectDirs;
 
-/// The bundled default config, written to disk on first run.
 const DEFAULT_CONFIG: &str = include_str!("../../config.default.toml");
 
-/// A parsed config plus any unknown keys that were ignored during parsing.
 #[derive(Debug)]
 pub struct LoadedConfig {
     pub config: Config,
     pub unknown_keys: Vec<String>,
 }
 
-/// Errors that can occur while parsing config text.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("not valid TOML")]
     Parse(#[from] toml::de::Error),
 }
 
-/// Parse config text into a [`Config`], collecting any unknown (ignored) keys.
-///
-/// Pure: no IO. Unknown keys are tolerated (forward compatibility); invalid
-/// enum values are tolerated at parse time and handled by typed accessors.
+/// Invalid enum values pass here and are handled by the typed accessors.
 pub fn parse_config(text: &str) -> Result<LoadedConfig, ConfigError> {
     let deserializer = toml::Deserializer::parse(text)?;
     let mut unknown_keys = Vec::new();
@@ -45,8 +34,6 @@ pub fn parse_config(text: &str) -> Result<LoadedConfig, ConfigError> {
     })
 }
 
-/// Load config from `explicit_path`, or from the default location (creating a
-/// default file there on first run if absent).
 pub fn load(explicit_path: Option<&Path>) -> anyhow::Result<LoadedConfig> {
     let path = match explicit_path {
         Some(p) => p.to_path_buf(),
@@ -65,7 +52,6 @@ pub fn load(explicit_path: Option<&Path>) -> anyhow::Result<LoadedConfig> {
     parse_config(&text).with_context(|| format!("in config file: {}", path.display()))
 }
 
-/// `~/.config/paclens/config.toml`, resolved via XDG.
 pub fn default_config_path() -> anyhow::Result<PathBuf> {
     let dirs = ProjectDirs::from("", "", "paclens")
         .ok_or_else(|| anyhow!("could not determine the config directory for this platform"))?;
@@ -82,11 +68,10 @@ fn write_default_config(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One setting to keep: section, key, value.
+/// Section, key, value.
 pub type Setting = (&'static str, &'static str, toml::Value);
 
-/// Keep `settings` in the config file, leaving every other line as it is.
-/// How many changed.
+/// Leaves every other line as it is. Returns how many changed.
 pub fn save(path: &Path, settings: &[Setting]) -> anyhow::Result<usize> {
     if !path.exists() {
         write_default_config(path)?;
@@ -103,8 +88,7 @@ pub fn save(path: &Path, settings: &[Setting]) -> anyhow::Result<usize> {
     Ok(changed)
 }
 
-/// `text` with the settings that differ rewritten in place. The result has to
-/// parse to exactly the old file plus those values, or nothing is written.
+/// The result has to parse to exactly the old file plus those values, or nothing is written.
 fn with_settings(text: &str, settings: &[Setting]) -> anyhow::Result<(String, usize)> {
     let defaults: toml::Table = DEFAULT_CONFIG.parse()?;
     let mut want: toml::Table = text.parse()?;
@@ -227,8 +211,6 @@ mod tests {
 
     #[test]
     fn a_source_the_config_predates_defaults_to_on() {
-        // A config written before cargo existed as a source has no key for
-        // it; it must come up enabled, the way a fresh install would.
         let loaded = parse_config("[sources]\npacman  = true\nflatpak = true\n").unwrap();
         assert!(loaded.config.sources.cargo, "cargo defaulted to off");
         assert!(loaded.config.sources.aur, "aur defaulted to off");
@@ -388,8 +370,7 @@ mod tests {
 
     #[test]
     fn aur_helper_defaults_to_autodetect() {
-        // Empty means autodetect. Shipping a name here would pin every user to
-        // it and go stale the moment they install a different helper.
+        // Empty means autodetect.
         assert!(
             parse_config("")
                 .unwrap()

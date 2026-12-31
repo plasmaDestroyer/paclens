@@ -1,6 +1,5 @@
 use super::*;
 
-/// A question one key answers.
 pub(super) const YES_NO: &str = "confirm manually";
 
 pub(super) const PAGER: &str = "review or pager";
@@ -8,8 +7,6 @@ pub(super) const PAGER: &str = "review or pager";
 /// Quiet enough for a line that is plainly a question.
 pub(super) const CLEAR_QUIET: std::time::Duration = std::time::Duration::from_millis(80);
 
-/// The inline execution console: a vt100 screen fed by the pty's raw output
-/// (exact passthrough); `done` set when the session finished.
 pub struct ExecView {
     pub dashboard: Option<Dashboard>,
     pub progress: Option<(usize, usize)>,
@@ -21,12 +18,10 @@ pub struct ExecView {
     pub done: Option<ExecutionReport>,
 }
 
-/// Lines of a run the console keeps to scroll back through.
 pub(super) const SCROLLBACK: usize = 5000;
 
 impl ExecView {
-    /// Scroll the output. A full-screen pager has none to scroll: it gets
-    /// arrow keys, as a terminal would send them.
+    /// A full-screen pager has nothing to scroll: it gets arrow keys instead.
     pub fn scroll(&mut self, delta: i16) -> Option<Vec<u8>> {
         let screen = self.parser.screen_mut();
         if self.done.is_none() && screen.alternate_screen() {
@@ -75,7 +70,6 @@ impl ExecView {
         }
     }
 
-    /// No output for a while: Pac-Man shuts his mouth.
     pub fn stalled(&self) -> bool {
         self.quiet_since.elapsed() >= std::time::Duration::from_secs(2)
     }
@@ -86,7 +80,6 @@ impl ExecView {
         self.parser.screen_mut().set_scrollback(0);
     }
 
-    /// sudo waits for the password now, or no longer.
     pub fn prime(&mut self, ready: bool) {
         let Some(d) = &mut self.dashboard else { return };
         d.prime = ready;
@@ -98,9 +91,7 @@ impl ExecView {
         }
     }
 
-    /// A quiet screen suggests that input is needed: say so. With full auto
-    /// on, a routine question gives back the program to answer instead; the
-    /// session still checks that it is the one waiting (#27).
+    /// Full auto gets back the program to answer; the session still checks that it is waiting.
     pub fn check_prompt(&mut self, now: std::time::Instant, auto: bool) -> Option<&'static str> {
         if let Some(d) = &mut self.dashboard
             && self.done.is_none()
@@ -127,12 +118,10 @@ impl ExecView {
         {
             return None;
         }
-        // The question is on the live screen, wherever the user scrolled to:
-        // full auto must never answer an old line.
+        // The live screen, wherever the user scrolled: never answer an old line.
         let line = self.live_line();
         let line = line.trim_end();
-        // Keys typed before the panel listens are lost, so a clear question
-        // gets it at once. Full auto and a plan still arriving take longer.
+        // Keys typed before the panel listens are lost, so a clear question gets it at once.
         let alternate = self.parser.screen().alternate_screen();
         let field = self
             .dashboard
@@ -185,7 +174,6 @@ impl ExecView {
         None
     }
 
-    /// The line the cursor is on, wherever the user scrolled to.
     pub(in crate::tui) fn live_line(&mut self) -> String {
         let screen = self.parser.screen_mut();
         let back = screen.scrollback();
@@ -221,8 +209,7 @@ impl ExecView {
         self.done = Some(report);
     }
 
-    /// Full auto stopped at a question ten seconds ago and nobody came: true
-    /// once per question, for the desktop notification.
+    /// True once per question.
     pub fn should_notify(&mut self, now: std::time::Instant) -> bool {
         let due = self.waiting.is_some()
             && !self.notified

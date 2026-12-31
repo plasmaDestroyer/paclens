@@ -1,5 +1,4 @@
-//! User pipx environments. A broken interpreter can disappear from list
-//! entirely. The outdated report identifies the missing environment.
+//! `pipx list` can omit an environment with a broken interpreter; the outdated report names it.
 use super::{CommandRunner, ProviderError, checked};
 use crate::model::{InstallReason, Package, PendingUpdate, SourceId};
 use serde::Deserialize;

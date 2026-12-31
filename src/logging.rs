@@ -1,6 +1,3 @@
-//! Logging setup. Writes to a timestamped file under the data directory;
-//! `--debug` raises the level to DEBUG and mirrors output to stderr.
-
 use std::path::PathBuf;
 
 use anyhow::{Context, anyhow};
@@ -12,12 +9,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config::Config;
 
-/// Initialize the global tracing subscriber.
-///
-/// Level comes from `config.general.log_level`, unless `debug` is set, which
-/// forces DEBUG and adds a stderr layer. Old tracing logs beyond
-/// `config.general.log_keep_count` are pruned on startup (design §11); the
-/// per-day update logs are the user's audit trail and are never touched.
+/// `debug` forces DEBUG and adds a stderr layer.
 pub fn init(config: &Config, debug: bool) -> anyhow::Result<()> {
     let log_dir = log_dir()?;
     std::fs::create_dir_all(&log_dir)
@@ -57,16 +49,13 @@ pub fn init(config: &Config, debug: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `~/.local/share/paclens/logs`, resolved via XDG.
 fn log_dir() -> anyhow::Result<PathBuf> {
     let dirs = ProjectDirs::from("", "", "paclens")
         .ok_or_else(|| anyhow!("could not determine the data directory for this platform"))?;
     Ok(dirs.data_dir().join("logs"))
 }
 
-/// Delete tracing logs beyond the newest `keep` (best-effort: rotation must
-/// never block startup). Runs before the new file is created, so `keep`
-/// includes the file about to be written.
+/// Runs before the new file is created, so `keep` counts that one too.
 fn prune_old_logs(dir: &std::path::Path, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -80,12 +69,11 @@ fn prune_old_logs(dir: &std::path::Path, keep: usize) {
     }
 }
 
-/// Which tracing-log filenames to delete, keeping the newest `keep`. The
-/// timestamp in `paclens-YYYY-MM-DD-HHMMSS.log` sorts lexically, so newest =
-/// highest. Pure for testing; update logs (`YYYY-MM-DD.log`) never match.
+/// The timestamp in the name sorts as text. Update logs (`YYYY-MM-DD.log`) are the user's audit
+/// trail and never match.
 fn select_prunable(mut names: Vec<String>, keep: usize) -> Vec<String> {
     names.retain(|n| n.starts_with("paclens-") && n.ends_with(".log"));
-    names.sort_by(|a, b| b.cmp(a)); // newest first
+    names.sort_by(|a, b| b.cmp(a));
     names.split_off(keep.min(names.len()))
 }
 
@@ -114,8 +102,8 @@ mod tests {
     fn update_logs_and_strangers_are_never_pruned() {
         let out = select_prunable(
             names(&[
-                "2026-07-03.log", // update log (audit trail)
-                "notes.txt",      // unrelated
+                "2026-07-03.log",
+                "notes.txt",
                 "paclens-2026-07-01-100000.log",
             ]),
             0,

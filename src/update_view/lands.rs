@@ -1,11 +1,3 @@
-//! The `lands` layout: the pacman view rebuilt from the 2026-11-18 design
-//! study (paclens-research/inspire). One home per stat; the running work
-//! gets the weight; finished phases fold to one line; success leaves the
-//! result and the user's steps, nothing else.
-//!
-//! A child of `render`: it reuses the painter, bars and the parsed run, and
-//! draws only what pacman's screen and log support.
-
 use std::time::Duration;
 
 use unicode_width::UnicodeWidthStr;
@@ -13,27 +5,20 @@ use unicode_width::UnicodeWidthStr;
 use super::super::model::InFlight;
 use super::*;
 
-/// Widest file name column, and the bar's least and most cells: a wide
-/// screen gets longer names and calmer spacing, not a longer track.
 const NAME_MAX: usize = 38;
 const BAR_MIN: usize = 12;
 const BAR_MAX: usize = 36;
-/// Hook output lines shown under the running hook.
 const TAIL: usize = 3;
-/// Finished packages or hooks kept above the running one, room allowing.
 const DONE_MAX: usize = 6;
 
-/// `8 packages`, `1 package`.
 fn n_of(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// What happened to the packages, from pacman's log verbs: `8 upgraded`,
-/// or `5 upgraded · 2 installed`. `None` when no package event was seen.
+/// `8 upgraded`, or `5 upgraded · 2 installed`. `None` when no package event was seen.
 pub(super) fn changed(run: &Run, s: &Styles) -> Option<String> {
     let mut verbs: Vec<(String, usize)> = Vec::new();
     for p in run.packages.iter().filter(|p| p.done) {
-        // The screen says `upgrading`; the receipt says what was done.
         let v = match p.verb.as_deref() {
             Some(v) => v
                 .strip_suffix("ing")
@@ -54,7 +39,7 @@ pub(super) fn changed(run: &Run, s: &Styles) -> Option<String> {
     })
 }
 
-/// A finished phase on one line: `✓ download    267 MiB    16s`.
+/// `✓ download    267 MiB    16s`
 fn done_row(run: &Run, p: &Phase, s: &Styles) -> Vec<Seg> {
     let what = match p.kind {
         PhaseKind::Sync => n_of(p.done.max(run.dbs.len()), "db", "dbs"),
@@ -83,7 +68,6 @@ fn done_row(run: &Run, p: &Phase, s: &Styles) -> Vec<Seg> {
     ]
 }
 
-/// The running phase's head: spinner, name, then its own facts.
 fn head(run: &Run, p: &Phase, now: Duration, s: &Styles) -> Vec<Seg> {
     let b = s.bullet();
     let waiting = p.kind == PhaseKind::Plan && run.asking.is_some();
@@ -113,7 +97,6 @@ fn head(run: &Run, p: &Phase, now: Duration, s: &Styles) -> Vec<Seg> {
     ]
 }
 
-/// Done count for hooks and packages: the log's word when it has one.
 fn hooks_or_pkgs_done(run: &Run, p: &Phase) -> usize {
     match p.kind {
         PhaseKind::Packages => run.packages.iter().filter(|x| x.done).count(),
@@ -143,8 +126,8 @@ fn plan_facts(run: &Run, s: &Styles) -> String {
     out
 }
 
-/// `4/8 files · 69.6/267 MiB · 7.8 MiB/s · 00:25 left`: pacman's Total row,
-/// once it prints one. Before that, only the files seen.
+/// `4/8 files · 69.6/267 MiB · 7.8 MiB/s · 00:25 left`; only the files before pacman's first Total
+/// row.
 fn download_facts(run: &Run, p: &Phase, s: &Styles) -> String {
     let b = s.bullet();
     let Some(d) = p.detail.as_deref().filter(|_| p.pct.is_some()) else {
@@ -168,7 +151,6 @@ fn download_facts(run: &Run, p: &Phase, s: &Styles) -> String {
     )
 }
 
-/// Columns every bar row shares.
 struct Cols {
     name: usize,
     cells: usize,
@@ -182,10 +164,8 @@ fn cols(run: &Run, w: usize) -> Cols {
         .chain(run.dbs.iter().map(|d| d.width()))
         .max()
         .unwrap_or(8);
-    // About 29 name cells at 100 columns, 38 at 160.
     let name = longest.min(NAME_MAX).min(w * 29 / 100);
-    // `  ├─ ` name, two spaces, 17 of size, two spaces, bar + 2, space, 4
-    // of %, and one spare column so no row touches the edge.
+    // `  ├─ ` name, 2 spaces, 17 of size, 2 spaces, bar + 2, space, 4 of %, and a spare column.
     let cells = w
         .saturating_sub(5 + name + 2 + 17 + 2 + 2 + 1 + 4 + 1)
         .clamp(BAR_MIN, BAR_MAX);
@@ -210,7 +190,6 @@ fn bar_row(c: &Cols, label: &str, size: &str, pct: u8, mouth: Mouth, s: &Styles)
     ]
 }
 
-/// Prefix each child row with its branch: `├─` and `└─` for the last.
 fn branch(rows: Vec<Vec<Seg>>, s: &Styles) -> Vec<Vec<Seg>> {
     let (mid, end, _, _) = s.tree_glyphs();
     let n = rows.len();
@@ -225,7 +204,6 @@ fn branch(rows: Vec<Vec<Seg>>, s: &Styles) -> Vec<Vec<Seg>> {
         .collect()
 }
 
-/// Rows hanging under the running phase.
 fn kids(
     run: &Run,
     p: &Phase,
@@ -273,7 +251,6 @@ fn kids(
     }
 }
 
-/// The last check pacman finished, other than the one running.
 fn last_check(run: &Run) -> Option<String> {
     let now = run.live_check.as_ref().map(|c| c.0.as_str());
     run.lines
@@ -294,8 +271,7 @@ fn download_kids(
     now: Duration,
     s: &Styles,
 ) -> Vec<Vec<Seg>> {
-    // Files keep the order they first moved in, never re-sorted by speed:
-    // a row stays put while its file runs.
+    // In the order they started, so a row stays put while its file runs.
     let order = |f: &InFlight| {
         run.started_files
             .iter()
@@ -305,7 +281,7 @@ fn download_kids(
     let mut active: Vec<&InFlight> = run.in_flight.iter().filter(|f| !f.queued).collect();
     active.sort_by_key(|f| order(f));
     let mut rows: Vec<Vec<Seg>> = Vec::new();
-    // Room for the queue and stall rows under the files.
+    // Room for the queue and stall rows.
     let max = room.saturating_sub(2).max(1);
     let hidden = active.len().saturating_sub(max);
     for f in active.iter().take(max) {
@@ -326,8 +302,7 @@ fn download_kids(
             format!("     +{hidden} more downloading"),
         )]);
     }
-    // Every file not done and not moving waits, but only once pacman's
-    // Total row gives the file count: a cached package never waits.
+    // Only once pacman's Total row gives the file count: a cached package never waits.
     let queued: Vec<&str> = run
         .in_flight
         .iter()
@@ -348,8 +323,6 @@ fn download_kids(
             format!("     {}", queued_row(listed, waits, w.saturating_sub(5), s)),
         )]);
     }
-    // All moving files still: say for how long. Bars freeze; only the
-    // phase spinner turns.
     let still = active
         .iter()
         .filter(|f| f.done_at.is_none())
@@ -368,7 +341,7 @@ fn download_kids(
     rows
 }
 
-/// `old → new` for a planned package, when the plan gave both.
+/// `old → new`
 fn versions(run: &Run, name: &str, s: &Styles) -> String {
     run.packages
         .iter()
@@ -381,11 +354,9 @@ fn versions(run: &Run, name: &str, s: &Styles) -> String {
         .unwrap_or_default()
 }
 
-/// The package finished last, then the one pacman is on, with its (i/n)
-/// and its own percent.
 fn package_kids(run: &Run, c: &Cols, room: usize, s: &Styles) -> Vec<Vec<Seg>> {
     let live = run.live_package.as_ref();
-    // The last few finished, oldest first; the running one takes two rows.
+    // The running one takes two rows.
     let keep = room
         .saturating_sub(if live.is_some() { 2 } else { 0 })
         .min(DONE_MAX);
@@ -433,8 +404,6 @@ fn package_kids(run: &Run, c: &Cols, room: usize, s: &Styles) -> Vec<Vec<Seg>> {
     rows
 }
 
-/// The running hook: its file name, time against its usual time, its
-/// description, the last few lines it printed.
 fn hook_kids(
     run: &Run,
     p: &Phase,
@@ -471,7 +440,6 @@ fn hook_kids(
     }
     let time = time.join(&format!(" {} ", s.bullet()));
     let (mid, _, _, _) = s.tree_glyphs();
-    // The last few finished, oldest first, room left by the running one.
     let live_rows = 1 + usize::from(h.file.is_some() && h.desc.is_some()) + TAIL;
     let keep = room.saturating_sub(live_rows).min(DONE_MAX);
     let done: Vec<_> = hooks
@@ -518,10 +486,8 @@ fn hook_kids(
     rows
 }
 
-/// The live region: header, finished phases folded, the running one open,
-/// then what comes next.
 pub(super) fn live(run: &Run, w: usize, height: usize, now: Duration, s: &Styles) -> Vec<String> {
-    // Nothing of pacman's has run yet (the password prompt): nothing to draw.
+    // Only the password prompt so far.
     if run.phases.iter().all(|p| p.started.is_none()) {
         return Vec::new();
     }
@@ -564,8 +530,6 @@ pub(super) fn live(run: &Run, w: usize, height: usize, now: Duration, s: &Styles
     rows.iter().map(|r| line(r, w, s)).collect()
 }
 
-/// The plan while pacman asks: lands' header, then the shared plan grouped
-/// by repo in columns. Then pacman's question, verbatim.
 pub(super) fn plan_rows(
     run: &Run,
     prompt: &str,
@@ -575,7 +539,6 @@ pub(super) fn plan_rows(
     s: &Styles,
 ) -> Vec<String> {
     let mut out = live(run, w, height, now, s);
-    // The `next` row says nothing while pacman waits.
     if out.last().is_some_and(|l| l.contains("next")) {
         out.pop();
     }
@@ -592,8 +555,6 @@ pub(super) fn plan_rows(
     out
 }
 
-/// On exit: the result, then each step the run's own output asked of the
-/// user, its source named, reboot last. A failure keeps pacman's errors.
 pub(super) fn closing(run: &Run, w: usize, transcript: &str, s: &Styles) -> Vec<String> {
     let b = s.bullet();
     let took = duration(elapsed(run, Duration::ZERO));
@@ -622,7 +583,6 @@ pub(super) fn closing(run: &Run, w: usize, transcript: &str, s: &Styles) -> Vec<
                 .filter(|n| matches!(n.kind, NoteKind::Error { .. }))
                 .collect();
             out.extend(errors.iter().map(|n| format!("error: {}", n.text)));
-            // pacman's own last words, for context.
             let tail: Vec<&String> = run
                 .lines
                 .iter()
@@ -672,7 +632,6 @@ pub(super) fn closing(run: &Run, w: usize, transcript: &str, s: &Styles) -> Vec<
             (format!("{cmd}  {why}"), whose)
         });
     }
-    // A package's own `$ command` line is a step, in the package's name.
     let from = transaction_from(run).unwrap_or(usize::MAX);
     for (at, l) in run.unknown_at.iter().zip(&run.unknown) {
         let t = l.trim_start();
@@ -722,12 +681,10 @@ mod tests {
     use crate::update_view::model::fixture_run;
     use crate::update_view::screen::fixture_lines;
 
-    /// Unicode glyphs, no colour.
     fn plain() -> Styles {
         Styles::resolve(false, ColorTheme::Dark, false)
     }
 
-    /// The fixture's first `n` settled lines, not finished.
     fn partial(n: usize) -> Run {
         let mut r = Run::new("pacman -Syu", Default::default(), Default::default());
         for l in fixture_lines().iter().take(n) {

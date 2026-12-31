@@ -1,8 +1,4 @@
-//! Single-character display glyphs shared by the TUI theme (`src/tui/theme.rs`)
-//! and the CLI styler (`src/cli/style.rs`), so the two never drift.
-//!
-//! Unicode by default; ASCII in the no-color path so a `--no-color` terminal (or
-//! one without the glyphs) never renders tofu boxes.
+//! Display glyphs of the TUI and the CLI; ASCII on the no-color path.
 
 pub const TRACK: &str = "─";
 pub const STROKE: &str = "━";
@@ -20,30 +16,16 @@ pub struct Glyphs {
     pub bullet: &'static str,
     pub up: &'static str,
     pub down: &'static str,
-    /// Horizontal navigation, as in the dashboard's pane-focus hint.
     pub left: &'static str,
     pub right: &'static str,
-    /// Leading marker for a selected/active row.
     pub pointer: &'static str,
-    /// Version-transition arrow (`current → new`).
     pub arrow: &'static str,
-    /// Mark inside a `[✓]` / `[ ]` toggle when enabled; also a succeeded step.
     pub check: &'static str,
-    /// A failed step. ASCII falls back to `!` since `x` already means checked.
+    /// ASCII is `!`, since `x` already means checked.
     pub cross: &'static str,
-    /// A source that works but has something to say about it — degraded, not
-    /// broken. ASCII reuses `!`, which also stands in for `cross`; the two
-    /// never share a screen (one is a dashboard row, the other an exec step).
-    ///
-    /// The Unicode form is deliberately East-Asian *Ambiguous* width, like the
-    /// `available`/`unavailable` glyphs it shares a column with. A narrow
-    /// glyph such as `⚠` would misalign against them in any terminal that
-    /// renders Ambiguous as double-width — so matching the siblings beats
-    /// picking the more obvious symbol.
+    /// East-Asian Ambiguous width, like `available` in the same column: `⚠` would misalign.
     pub warning: &'static str,
-    /// Animation frames for the background-scan spinner.
     pub spinner: &'static [&'static str],
-    /// Tree drawing: mid branch, last branch, continuation pipe, blank indent.
     pub tree_branch: &'static str,
     pub tree_last: &'static str,
     pub tree_pipe: &'static str,
@@ -101,8 +83,7 @@ pub const ASCII: Glyphs = Glyphs {
 };
 
 impl Glyphs {
-    /// Punctuation in paclens prose. Never apply to an argv preview, a
-    /// filename, the child terminal or a transcript.
+    /// paclens prose only: never an argv preview, a filename, the child terminal or a transcript.
     pub fn prose(self, text: String) -> String {
         if self == ASCII && !text.is_ascii() {
             text.replace(['·', '—', '−'], "-")
@@ -135,14 +116,11 @@ mod tests {
 
     #[test]
     fn ascii_cross_is_distinct_from_ascii_check() {
-        // `[x]` means an enabled toggle, so a failed step must not also be `x`.
         assert_ne!(ASCII.cross, ASCII.check);
     }
 
     #[test]
     fn ascii_set_is_entirely_ascii() {
-        // The no-color path must never emit a glyph a plain terminal renders
-        // as tofu — arrows included.
         for g in [
             ASCII.rule,
             ASCII.cursor,

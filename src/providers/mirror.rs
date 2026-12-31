@@ -1,36 +1,23 @@
-//! How far behind Arch the mirror pacman asks first for `core` is (#6).
-//!
-//! Two markers, both written by Arch's master on its own clock: `lastsync`,
-//! the time it writes every minute and every mirror copies when it syncs, so
-//! a mirror's copy says when its tree was taken; and the master's
-//! `lastupdate`, the time of its newest change, at [`REFERENCE`] (the master
-//! serves no `lastsync` over HTTPS). Two `curl`s through the `CommandRunner`
-//! seam, like the news feed, and no HTTP crate. What the gap means is the
-//! analyzer's call; this only reads the two numbers.
+//! `lastsync` tells when a mirror copied the tree, `lastupdate` when the master last changed.
 
 use serde::{Deserialize, Serialize};
 
 use super::CommandRunner;
 
-/// The master's own marker, the one tier 1 mirrors sync against.
+/// The master serves no `lastsync` over HTTPS.
 pub const REFERENCE: &str = "https://rsync.archlinux.org/lastupdate";
 
-/// A marker more than this far past the local clock is not a time at all.
+/// A marker further past the local clock than this is not a time at all.
 const FUTURE_SLACK: i64 = 86_400;
 
-/// The two markers, as read. `None` is a read that gave no usable number:
-/// unreachable, an HTTP error, or a body that is not a plausible Unix time.
+/// `None` is a read that gave no usable number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorCheck {
-    /// The first `core` server, as `pacman-conf` expands it.
     pub server: String,
-    /// The mirror's `lastsync`.
     pub mirror: Option<i64>,
-    /// The master's `lastupdate`.
     pub reference: Option<i64>,
 }
 
-/// Read both markers. `None` when there is no `core` server to check.
 pub fn check(runner: &dyn CommandRunner, timeout_secs: u64) -> Option<MirrorCheck> {
     let out = runner
         .run("pacman-conf", &["--repo=core", "Server"])
@@ -42,8 +29,8 @@ pub fn check(runner: &dyn CommandRunner, timeout_secs: u64) -> Option<MirrorChec
     }
     let now = chrono::Utc::now().timestamp();
     let read = |url: &str| fetch(runner, url, timeout_secs).and_then(|b| parse_stamp(&b, now));
-    // The master first: without it there is nothing to compare against, so
-    // offline costs one timeout and no request goes to the mirror.
+    // The master first: without it there is nothing to compare, so no request
+    // goes to the mirror.
     let reference = read(REFERENCE);
     let mirror = reference
         .and(base(&server))
@@ -55,8 +42,7 @@ pub fn check(runner: &dyn CommandRunner, timeout_secs: u64) -> Option<MirrorChec
     })
 }
 
-/// The URL with any `user:password@` taken out: the check lands in the scan
-/// cache, and paclens never stores credentials (design §11).
+/// Drops `user:password@`: the result lands in the scan cache.
 fn without_userinfo(server: &str) -> String {
     let Some((scheme, rest)) = server.split_once("://") else {
         return server.to_string();
@@ -68,8 +54,7 @@ fn without_userinfo(server: &str) -> String {
     }
 }
 
-/// The mirror root a `core` server URL sits under: everything before
-/// `core/os/<arch>`. Any other layout is not guessed at.
+/// Everything before `core/os/<arch>`. Any other layout is not guessed at.
 pub fn base(server: &str) -> Option<&str> {
     let (rest, arch) = server.trim_end_matches('/').rsplit_once('/')?;
     let rest = rest.strip_suffix("/core/os")?;
@@ -79,8 +64,7 @@ pub fn base(server: &str) -> Option<&str> {
     Some(&server[..=rest.len()])
 }
 
-/// The body of one small read. A timeout of 0 means none, as it does for
-/// every other command (`SystemCommandRunner`).
+/// A timeout of 0 means none.
 fn fetch(runner: &dyn CommandRunner, url: &str, timeout_secs: u64) -> Option<String> {
     let timeout = timeout_secs.to_string();
     let mut args = vec!["-fsSL", "--max-filesize", "64"];
@@ -95,9 +79,8 @@ fn fetch(runner: &dyn CommandRunner, url: &str, timeout_secs: u64) -> Option<Str
     Some(out.stdout)
 }
 
-/// One decimal Unix time and nothing else. An error page, a stray field, a
-/// number from before 2001 or one more than a day past `now` is no answer
-/// rather than a huge gap.
+/// One decimal Unix time and nothing else: an error page or an impossible
+/// time must not read as a huge gap.
 pub fn parse_stamp(body: &str, now: i64) -> Option<i64> {
     let s = body.trim();
     if s.is_empty() || s.len() > 12 || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -121,7 +104,6 @@ mod tests {
     fn a_stamp_is_one_decimal_unix_time() {
         assert_eq!(parse_stamp("1793900867\n", NOW), Some(1_793_900_867));
         assert_eq!(parse_stamp("  1793900867  ", NOW), Some(1_793_900_867));
-        // A mirror a little ahead of this clock is still a time.
         assert_eq!(
             parse_stamp(&(NOW + 3600).to_string(), NOW),
             Some(NOW + 3600)
@@ -234,7 +216,6 @@ mod tests {
 
     #[test]
     fn no_master_means_the_mirror_is_not_asked() {
-        // The mirror would answer; it must not be asked.
         let runner = MockRunner::new()
             .with("pacman-conf --repo=core Server", SERVERS, 0)
             .with(
@@ -263,7 +244,6 @@ mod tests {
                 22,
             );
         let c = check(&runner, 10).unwrap();
-        // The master answered, so the mirror was asked and its error page refused.
         assert_eq!((c.reference, c.mirror), (Some(1_793_902_445), None));
     }
 

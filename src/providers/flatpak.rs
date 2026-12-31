@@ -1,9 +1,4 @@
-//! flatpak provider (design §10).
-//!
-//! Scans installed apps across both user and system scope in one call; each
-//! package is tagged with its installation scope from the `installation` column.
-//! Columns are always requested explicitly — flatpak's default column order is
-//! not stable across versions (design §10).
+//! Columns are always named: flatpak's default order changes between versions.
 
 use crate::model::{FlatpakScope, InstallReason, Package, PendingUpdate, SourceId, UpdateSize};
 
@@ -15,10 +10,7 @@ const LIST_COLUMNS: &str =
     "--columns=application,name,version,origin,installation,runtime,size,ref";
 const UPDATE_COLUMNS: &str = "--columns=application,version,download-size,installed-size";
 
-/// The argv for a scoped Flatpak update (design §10, §13.3). `--noninteractive`
-/// suppresses Flatpak's own prompts; paclens gates on its own confirm first.
-/// User scope needs no sudo; system scope does (the executor adds it).
-/// Pure — building the command never runs anything.
+/// `--noninteractive` drops flatpak's own questions; paclens confirms first.
 pub fn update_command(installation: &str) -> Vec<String> {
     vec![
         FLATPAK_BIN.to_string(),
@@ -47,10 +39,8 @@ impl FlatpakProvider<'_> {
         super::binary_on_path(FLATPAK_BIN)
     }
 
-    /// Apps *and* runtimes: `flatpak update` updates both, so both belong in
-    /// the scan (the user's pending updates are often runtimes — GNOME
-    /// Platform, GL drivers, themes). Runtimes can repeat rows (branches /
-    /// arches share an ID). Keep one row per ref, kind and installation.
+    /// Runtimes too, because `flatpak update` updates both. Branches and arches
+    /// share an ID, so keep one row per ref, kind and installation.
     pub fn scan_installed(&self) -> Result<Vec<Package>, ProviderError> {
         let apps = self.list(&["list", "--app", LIST_COLUMNS], false)?;
         let mut runtimes = self.list(&["list", "--runtime", LIST_COLUMNS], true)?;
@@ -70,8 +60,7 @@ impl FlatpakProvider<'_> {
         Ok(packages)
     }
 
-    /// No `--app` filter: runtime updates count too — they are what
-    /// `flatpak update` will actually install.
+    /// No `--app` filter: runtime updates count too.
     pub fn scan_updates(&self) -> Result<Vec<PendingUpdate>, ProviderError> {
         let out = self
             .runner
@@ -126,7 +115,6 @@ impl FlatpakProvider<'_> {
     }
 }
 
-/// Map the `installation` column to a scope.
 fn parse_scope(installation: &str) -> FlatpakScope {
     match installation.trim() {
         "user" => FlatpakScope::User,
@@ -134,9 +122,6 @@ fn parse_scope(installation: &str) -> FlatpakScope {
     }
 }
 
-/// Parse `flatpak list --columns=application,name,version,origin,installation`
-/// output (apps or runtimes). Tab-separated; `name` is the display name,
-/// `application` is the app id.
 fn parse_list(stdout: &str, runtime: bool) -> Vec<Package> {
     stdout
         .lines()
@@ -153,9 +138,7 @@ fn parse_list(stdout: &str, runtime: bool) -> Vec<Package> {
             let version = cols.next().unwrap_or_default().trim();
             let _origin = cols.next().unwrap_or_default().trim();
             let installation = cols.next().unwrap_or_default();
-            // Apps carry their runtime as "org.gnome.Platform/x86_64/50" —
-            // the app's one real dependency (rendered as an Inferred edge,
-            // design §8). Runtime rows leave the column empty.
+            // The runtime column reads "org.gnome.Platform/x86_64/50"; runtime rows leave it empty.
             let runtime_dep = cols
                 .next()
                 .unwrap_or_default()
@@ -186,7 +169,6 @@ fn parse_list(stdout: &str, runtime: bool) -> Vec<Package> {
                 provides: Vec::new(),
                 runtime,
                 scope: Some(parse_scope(installation)),
-                // Flatpak has no repo/AUR split to be wrong about (#77).
                 foreign: false,
                 signed: false,
                 packager: None,
@@ -195,8 +177,7 @@ fn parse_list(stdout: &str, runtime: bool) -> Vec<Package> {
         .collect()
 }
 
-/// Parse flatpak's human size column ("12.7 MB", "658.5 MB", "45 kB") into
-/// bytes. Flatpak formats with g_format_size — decimal (1000-based) units.
+/// Flatpak's sizes are decimal: 1 kB is 1000 bytes.
 fn parse_flatpak_size(text: &str) -> Option<u64> {
     let mut parts = text.split_whitespace();
     let number: f64 = parts.next()?.parse().ok()?;
@@ -212,9 +193,8 @@ fn parse_flatpak_size(text: &str) -> Option<u64> {
     Some((number * factor) as u64)
 }
 
-/// Parse `flatpak remote-ls --updates --columns=application,version,download-size,installed-size`.
-/// The current version, the old size and scope are unknown from this command; the scanner
-/// reconciles them against the installed list.
+/// This command gives no current version, old size or scope: `net` holds
+/// the full new size until the scanner compares it with the installed list.
 fn parse_updates(stdout: &str) -> Vec<PendingUpdate> {
     stdout
         .lines()
@@ -260,7 +240,6 @@ mod tests {
     const UPDATES_FIXTURE: &str =
         include_str!("../../tests/fixtures/flatpak/remote_ls_updates.txt");
 
-    /// Runner with both list calls stubbed (runtimes empty unless overridden).
     fn runner_with_lists(apps: &str, runtimes: &str) -> MockRunner {
         MockRunner::new()
             .with(LIST_KEY, apps, 0)
@@ -325,8 +304,6 @@ mod tests {
 
     #[test]
     fn legacy_rows_without_refs_keep_version_fallback() {
-        // Real fixture: 9 rows, org.freedesktop.Platform.GL.default repeats
-        // with the same version (branch/arch duplicates) → deduped.
         let runner = runner_with_lists("", RUNTIME_FIXTURE);
         let provider = FlatpakProvider::new(&runner);
         let pkgs = provider.scan_installed().unwrap();
@@ -367,7 +344,6 @@ mod tests {
         let provider = FlatpakProvider::new(&runner);
         let pkgs = provider.scan_installed().unwrap();
         assert_eq!(pkgs.len(), 2);
-        // scan_installed name-sorts, so obsidian comes first.
         assert_eq!(pkgs[0].name, "md.obsidian.Obsidian");
         assert_eq!(pkgs[0].source_id, SourceId::flatpak());
         assert_eq!(pkgs[0].scope, Some(FlatpakScope::User));
@@ -404,7 +380,6 @@ mod tests {
         assert_eq!(ups.len(), 1);
         assert_eq!(ups[0].package_name, "org.mozilla.firefox");
         assert_eq!(ups[0].available_version, "129.0");
-        // Scope is unknown from remote-ls; the scanner reconciles it later.
         assert_eq!(ups[0].source_id, SourceId::flatpak());
     }
 
@@ -425,7 +400,7 @@ mod tests {
     fn parse_scope_maps_installation_column() {
         assert_eq!(parse_scope("user"), FlatpakScope::User);
         assert_eq!(parse_scope("system"), FlatpakScope::System);
-        // Anything unexpected defaults to system (conservative).
+        // Anything unexpected counts as system, the careful choice.
         assert_eq!(parse_scope("default"), FlatpakScope::System);
         assert_eq!(parse_scope(" user "), FlatpakScope::User);
     }

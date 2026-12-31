@@ -1,9 +1,4 @@
-//! Firmware through fwupd/LVFS (#15) — report-only, by design.
-//!
-//! A failed firmware flash can brick hardware, many need a reboot into a
-//! special mode, and some cannot be undone. That is not an update to fold
-//! into "update everything", so the plan never carries a firmware step; the
-//! user runs `fwupdmgr update` themselves.
+//! Report-only: a failed firmware flash can brick hardware, so no plan ever has a step for it.
 
 use crate::model::{InstallReason, Package, PendingUpdate, SourceId};
 use crate::providers::{CommandRunner, ProviderError};
@@ -42,7 +37,6 @@ fn parse(stdout: &str) -> Result<Devices, ProviderError> {
     })
 }
 
-/// `get-devices --json`: the devices fwupd can update, with their version.
 fn parse_devices(stdout: &str) -> Result<Vec<Package>, ProviderError> {
     Ok(parse(stdout)?
         .devices
@@ -73,7 +67,7 @@ fn parse_devices(stdout: &str) -> Result<Vec<Package>, ProviderError> {
         .collect())
 }
 
-/// `get-updates --json`: each device lists its releases newest first.
+/// Each device lists its releases newest first.
 fn parse_updates(stdout: &str) -> Result<Vec<PendingUpdate>, ProviderError> {
     Ok(parse(stdout)?
         .devices

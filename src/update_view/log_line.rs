@@ -1,16 +1,13 @@
-//! pacman.log lines of one run, sorted into what the live view reacts to.
-
 use chrono::{DateTime, FixedOffset};
 
 use crate::analyzer::history::{PackageEvent, parse_event, split_line};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogEvent {
-    /// `[PACMAN] Running 'pacman -Syu'` → `pacman -Syu`.
+    /// `[PACMAN] Running 'pacman -Syu'` gives `pacman -Syu`.
     RunStart(String),
-    /// `[ALPM] running 'x.hook'...` → `x.hook`.
+    /// `[ALPM] running 'x.hook'...` gives `x.hook`.
     HookRunning(String),
-    /// `[ALPM-SCRIPTLET] …` → the text after the tag.
     Scriptlet(String),
     TxStarted,
     TxCompleted,
@@ -19,7 +16,6 @@ pub enum LogEvent {
     Other,
 }
 
-/// `None` when the line carries no pacman.log timestamp.
 pub fn classify_log(line: &str) -> Option<(DateTime<FixedOffset>, LogEvent)> {
     let (at, rest) = split_line(line)?;
     let event = match rest {
@@ -49,7 +45,6 @@ pub fn classify_log(line: &str) -> Option<(DateTime<FixedOffset>, LogEvent)> {
     Some((at, event))
 }
 
-/// Splits tailed bytes into whole lines; a partial last line waits for its `\n`.
 #[derive(Debug, Default)]
 pub struct LineBuffer {
     pending: Vec<u8>,
@@ -60,7 +55,6 @@ impl LineBuffer {
         Self::default()
     }
 
-    /// Lines finished by a `\n` in `bytes`, without the `\n`.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
         self.pending.extend_from_slice(bytes);
         let Some(last) = self.pending.iter().rposition(|&b| b == b'\n') else {

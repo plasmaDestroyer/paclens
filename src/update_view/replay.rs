@@ -1,6 +1,3 @@
-//! A `script` recording (typescript + timing) and its pacman.log, read back
-//! for replay (#81).
-
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::time::Duration;
@@ -18,17 +15,14 @@ use super::render::closing;
 use super::screen::Settler;
 use super::screen_line::{may_be_question, question_rows};
 
-/// One timed write of the recorded terminal output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
     pub delay: Duration,
     pub bytes: Vec<u8>,
 }
 
-/// Cut the typescript into the writes its timing file (classic util-linux
-/// format, `<delay secs> <byte count>` per line) describes. The `Script
-/// started` header line is skipped; bytes past the timing total are the
-/// untimed `Script done` footer and are dropped.
+/// Timing is classic util-linux: `<delay secs> <byte count>` per line. The header line and the
+/// untimed footer are not in it.
 pub fn parse_recording(typescript: &[u8], timing: &str) -> anyhow::Result<Vec<Chunk>> {
     let mut rest = typescript
         .iter()
@@ -63,8 +57,7 @@ pub fn parse_recording(typescript: &[u8], timing: &str) -> anyhow::Result<Vec<Ch
     Ok(chunks)
 }
 
-/// When the recording started, from its `Script started on <stamp> [...]`
-/// header.
+/// Reads `Script started on <stamp> [...]`.
 pub fn script_start(typescript: &[u8]) -> Option<DateTime<FixedOffset>> {
     let header = typescript.split(|&b| b == b'\n').next()?;
     let header = std::str::from_utf8(header).ok()?;
@@ -73,8 +66,7 @@ pub fn script_start(typescript: &[u8]) -> Option<DateTime<FixedOffset>> {
     DateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%z").ok()
 }
 
-/// Each timestamped log line with its offset from `start`. Lines without a
-/// pacman.log timestamp are skipped; a line stamped before `start` gets 0.
+/// Offsets from `start`; a line stamped before it gets 0.
 pub fn log_schedule(log: &str, start: DateTime<FixedOffset>) -> Vec<(Duration, String)> {
     log.lines()
         .filter_map(|line| {
@@ -85,7 +77,7 @@ pub fn log_schedule(log: &str, start: DateTime<FixedOffset>) -> Vec<(Duration, S
         .collect()
 }
 
-/// A field of the header, e.g. `COLUMNS="178"` → `178`.
+/// `COLUMNS="178"` gives `178`.
 pub fn header_field(typescript: &[u8], name: &str) -> Option<String> {
     let header = typescript.split(|&b| b == b'\n').next()?;
     let header = std::str::from_utf8(header).ok()?;
@@ -101,29 +93,26 @@ pub fn header_field(typescript: &[u8], name: &str) -> Option<String> {
 pub struct Play<'a> {
     pub typescript: &'a [u8],
     pub chunks: &'a [Chunk],
-    /// pacman.log lines as `log_schedule` gives them.
+    /// As `log_schedule` gives them.
     pub log: &'a [(Duration, String)],
-    /// 1.0 = recorded speed; 0 = no sleeping.
+    /// 1.0 is recorded speed, 0 is no sleeping.
     pub speed: f64,
     pub exit: Option<i32>,
     pub width: u16,
     pub height: u16,
-    /// stdout is a terminal: draw the live region; else append plain lines.
+    /// Draw the live region; else append plain lines.
     pub live: bool,
-    /// Older pacman.log text for hook medians (the live view reads the
-    /// system log); empty for none.
+    /// Older pacman.log text for hook medians.
     pub history: &'a str,
-    /// Shown in the failure block as where the full output is.
     pub transcript: &'a str,
     pub styles: Styles,
 }
 
-/// Same idle rule as the live view: an unfinished line and no output for
-/// this long means pacman waits for an answer.
+/// Must match the live view's idle rule: an unfinished line and no output for this long means a
+/// question.
 const IDLE: Duration = Duration::from_millis(300);
 const TICK: Duration = Duration::from_millis(50);
 
-/// Play a recording through the live view into `out`, as if pacman ran now.
 pub fn play(out: &mut impl Write, p: &Play) -> io::Result<()> {
     let cols = header_field(p.typescript, "COLUMNS")
         .and_then(|c| c.parse().ok())
@@ -148,8 +137,8 @@ pub fn play(out: &mut impl Write, p: &Play) -> io::Result<()> {
     for c in p.chunks {
         let waiting = may_be_question(&settler.partial());
         let mut waited = Duration::ZERO;
-        // At speed 0 nothing watches the ticks: one frame per write, and
-        // none for writes closer than a tick, as the live view would.
+        // At speed 0 nothing watches the ticks: one frame per write, none for writes closer than a
+        // tick.
         let tick = if p.speed > 0.0 { TICK } else { c.delay };
         while waited < c.delay && (p.speed > 0.0 || c.delay >= TICK) {
             let step = tick.min(c.delay - waited);
@@ -159,8 +148,7 @@ pub fn play(out: &mut impl Write, p: &Play) -> io::Result<()> {
             waited += step;
             catch_up(&mut log, &mut run, now + waited);
             run.observe_screen(&settler.tail(40), now + waited);
-            // The view follows the pane, as live does; the recording keeps
-            // the width pacman drew it at.
+            // Only the view follows the pane: the recording keeps the width pacman drew it at.
             if p.live
                 && let Ok((c, r)) = crossterm::terminal::size()
                 && (c, r) != size
@@ -178,14 +166,12 @@ pub fn play(out: &mut impl Write, p: &Play) -> io::Result<()> {
             painter.line(out, &l)?;
         }
     }
-    // A last line the recording never ended with a newline still counts.
     let rest = settler.partial();
     if !rest.is_empty() {
         run.apply_line(&rest, now);
         painter.line(out, &rest)?;
     }
-    // Log lines after the last write (pacman's post-transaction hooks race
-    // its exit) still land before the end.
+    // The log can run past the last write: post-transaction hooks race pacman's exit.
     catch_up(&mut log, &mut run, now.max(end));
     painter.tick(out, &run, now.max(end), None, &p.styles)?;
     run.finish(p.exit, now);
@@ -193,7 +179,6 @@ pub fn play(out: &mut impl Write, p: &Play) -> io::Result<()> {
     painter.close(out, &run, &lines)
 }
 
-/// Apply every log line due by `now`.
 fn catch_up<'a>(
     log: &mut std::iter::Peekable<impl Iterator<Item = &'a (Duration, String)>>,
     run: &mut Run,
@@ -258,7 +243,6 @@ mod tests {
     fn failed_exit_points_at_the_transcript() {
         let s = play_fixture(Some(1), true);
         assert!(s.contains("/tmp/last.out"));
-        // The region stays: the last frame drawn is not moved over.
         let tail = &s[s.rfind("\x1b[?2026h").unwrap_or(0)..];
         assert!(tail.contains("post-hooks"), "{tail:?}");
         let after = &tail[tail.rfind("\x1b[?2026l").unwrap_or(0)..];

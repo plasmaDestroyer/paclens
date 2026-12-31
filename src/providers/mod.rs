@@ -1,8 +1,4 @@
-//! Package source providers (pacman, flatpak) and the command-execution seam.
-//!
-//! `CommandRunner` is the injectable seam used for testing; `Provider` is the
-//! per-source trait. Providers never call sudo and never know about each other
-//! (design §6).
+//! Providers never call sudo and never know about each other.
 
 pub mod aur;
 pub mod brew;
@@ -21,7 +17,6 @@ pub mod search;
 pub mod simple;
 pub mod uv;
 
-/// Captured result of running a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutput {
     pub stdout: String,
@@ -29,18 +24,11 @@ pub struct CommandOutput {
     pub exit_code: i32,
 }
 
-/// The command-execution seam. In production this spawns the real binary
-/// ([`SystemCommandRunner`]); in tests a mock returns fixture output.
-///
-/// An `Err` means the process could not be executed at all (e.g. binary not
-/// found). A command that runs but exits non-zero is `Ok` with `exit_code` set
-/// — providers decide whether that is a failure.
+/// `Err` means the process could not run at all; a non-zero exit is `Ok`.
 pub trait CommandRunner: Send + Sync {
     fn run(&self, program: &str, args: &[&str]) -> std::io::Result<CommandOutput>;
 
-    /// [`run`](Self::run), telling `seen` how many blank-line-ended records
-    /// the command has printed so far. Reporting is optional: a runner that
-    /// has the output all at once has no progress to report.
+    /// `seen` hears how many records ended by a blank line were printed so far.
     fn run_counting(
         &self,
         program: &str,
@@ -51,9 +39,7 @@ pub trait CommandRunner: Send + Sync {
     }
 }
 
-/// Runs commands via [`std::process::Command`], killing anything that runs
-/// past the timeout (config `scan.provider_timeout_secs`; design §2 — a hung
-/// `flatpak remote-ls` on an unreachable remote must never hang paclens).
+/// Kills anything that runs past the timeout: an unreachable remote must not hang paclens.
 pub struct SystemCommandRunner {
     timeout: std::time::Duration,
 }
@@ -100,11 +86,10 @@ impl CommandRunner for SystemCommandRunner {
             .stderr(Stdio::piped())
             .spawn()?;
 
-        // Drain the pipes on threads so a chatty child can't deadlock on a
-        // full pipe while we wait.
+        // Drain the pipes on threads, or a child that fills one blocks for ever.
         let records = std::sync::Arc::new(AtomicUsize::new(0));
-        // Each reader holds a sender until EOF. The last one wakes the
-        // caller immediately, even for commands shorter than a progress tick.
+        // Each reader holds a sender until EOF. The last one wakes the caller at once,
+        // even for commands shorter than a progress tick.
         let (tx, pipes) = std::sync::mpsc::channel::<()>();
         let drain = |reader: Option<Box<dyn Read + Send>>, done| {
             let records = records.clone();
@@ -177,7 +162,6 @@ impl CommandRunner for SystemCommandRunner {
     }
 }
 
-/// A provider-level failure. App code wraps these in `anyhow` with context.
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
     #[error("{reason}")]
@@ -199,7 +183,7 @@ pub enum ProviderError {
     },
 }
 
-/// Preserve inventory if only the second (update) query failed.
+/// Keep the inventory when only the update query failed.
 fn with_updates(
     packages: Vec<crate::model::Package>,
     updates: Result<Vec<crate::model::PendingUpdate>, ProviderError>,
@@ -236,18 +220,13 @@ fn checked(
     Ok(out)
 }
 
-/// Is `name` an executable file on any `PATH` entry?
 pub fn binary_on_path(name: &str) -> bool {
     std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).any(|dir| is_executable(&dir.join(name))))
         .unwrap_or(false)
 }
 
-/// A regular file executable by this caller.
-///
-/// The mode check is not pedantry: detection decides which AUR helper paclens
-/// will hand a plan to, so a non-executable file named `paru` sitting on
-/// `PATH` must not answer that question. `is_file()` alone would say yes.
+/// Executable by this caller: a plain file named `paru` must not be taken for the helper.
 pub(crate) fn is_executable(path: &std::path::Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -260,13 +239,12 @@ pub(crate) fn is_executable(path: &std::path::Path) -> bool {
         }
 }
 
-/// Test-only helpers shared by the provider submodule tests.
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::{CommandOutput, CommandRunner};
     use std::collections::HashMap;
 
-    /// Fixture-backed runner keyed by `"program arg1 arg2"` (design §12).
+    /// Keyed by `"program arg1 arg2"`.
     pub(crate) struct MockRunner {
         responses: HashMap<String, CommandOutput>,
     }
@@ -278,7 +256,6 @@ pub(crate) mod test_support {
             }
         }
 
-        /// Register stdout + exit code for a `"program args..."` invocation.
         pub(crate) fn with(mut self, key: &str, stdout: &str, exit_code: i32) -> Self {
             self.responses.insert(
                 key.to_string(),
@@ -291,7 +268,6 @@ pub(crate) mod test_support {
             self
         }
 
-        /// Nothing on stdout, a reason on stderr.
         pub(crate) fn fails(mut self, key: &str, stderr: &str, exit_code: i32) -> Self {
             self = self.with(key, "", exit_code);
             if let Some(out) = self.responses.get_mut(key) {
@@ -396,8 +372,6 @@ mod tests {
 
     #[test]
     fn a_non_executable_file_is_not_a_binary() {
-        // Detection decides which AUR helper gets handed a plan, so a plain
-        // file named like one must not answer that question.
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!("paclens-exec-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
@@ -417,8 +391,6 @@ mod tests {
 
     #[test]
     fn a_directory_is_not_a_binary() {
-        // Directories carry execute bits meaning "traversable"; `/usr/bin/sh`
-        // being a dir would not make `sh` runnable.
         assert!(!is_executable(std::path::Path::new("/usr/bin")));
     }
 

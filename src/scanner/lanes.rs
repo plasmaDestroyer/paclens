@@ -1,10 +1,5 @@
 use super::*;
 
-/// Cargo's own record of what it installed, if there is one.
-///
-/// `$CARGO_HOME` wins over `~/.cargo` — a user who moved it has moved the
-/// record with it, and reading the default path would report someone else's
-/// crates.
 pub(super) fn read_cargo_record(home_dir: Option<&Path>) -> Option<String> {
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(std::path::PathBuf::from)
@@ -12,19 +7,16 @@ pub(super) fn read_cargo_record(home_dir: Option<&Path>) -> Option<String> {
     std::fs::read_to_string(cargo_home.join(".crates.toml")).ok()
 }
 
-/// Which binaries were found on PATH. Passed in rather than probed, so the
-/// whole pipeline is hermetically testable with a mock runner.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Availability {
     pub(super) pacman: bool,
     pub(super) flatpak: bool,
     pub(super) checkupdates: bool,
     pub(super) cargo: bool,
-    /// One bit per row of `providers::simple::SIMPLE`.
+    /// One bit per row of `SIMPLE`.
     pub(super) simple: u32,
 }
 
-/// One bit per row of the simple-source table that `pick` accepts.
 pub(super) fn simple_mask(pick: impl Fn(&SimpleSource) -> bool) -> u32 {
     SIMPLE
         .iter()
@@ -33,41 +25,31 @@ pub(super) fn simple_mask(pick: impl Fn(&SimpleSource) -> bool) -> u32 {
         .fold(0, |m, (i, _)| m | (1 << i))
 }
 
-/// What the flatpak lane produces: its packages, its updates, and the sizes
-/// of the `~/.var/app` profiles it found along the way.
+/// Packages, updates, and the size of each app's `~/.var/app` profile.
 pub(super) type FlatpakLane = (
     Vec<Package>,
     Vec<PendingUpdate>,
     std::collections::HashMap<String, u64>,
 );
 
-/// What one lane has finished.
-///
-/// Lanes report as they land rather than all at the end, so the dashboard can
-/// fill in a row at a time (design §13, 2026-09-09).
 pub(super) enum LaneResult {
-    /// Not a result yet: what the lane is doing.
     Phase(SourceId, Phase),
     InventoryError(SourceId, String),
     Error(SourceId, String),
     Pacman(Vec<Package>, Vec<PendingUpdate>),
-    /// What every configured repo offers — `pacman -Sl`, local and cheap.
     RepoOffers(Vec<pacman::RepoOffer>, bool),
     RepoArch(pacman::RepoArch),
     Cargo(Vec<Package>, Vec<PendingUpdate>),
-    /// A row of the simple-source table has reported.
+    /// Row of `SIMPLE`, packages, updates.
     Simple(usize, Vec<Package>, Vec<PendingUpdate>),
     Flatpak(FlatpakLane),
     Sizes(CacheSizes),
-    /// `pacman -Qm`, which is fast — and which pacman's own package list has
-    /// to wait for, since a locally built foreign package belongs to the aur
-    /// source and must not be counted twice.
+    /// `pacman -Qm`: fast, and pacman's own list has to wait for it.
     AurForeign(std::collections::HashSet<String>),
-    /// The helper's `-Qua`, which is the slow one.
     AurUpdates(Vec<PendingUpdate>),
 }
 
-/// What the lanes have reported so far. `None` means still out.
+/// `None` means still out.
 #[derive(Default)]
 pub(super) struct Parts {
     pub(super) inventory_errors: std::collections::HashSet<SourceId>,
@@ -75,7 +57,7 @@ pub(super) struct Parts {
     pub(super) pacman: Option<(Vec<Package>, Vec<PendingUpdate>)>,
     pub(super) flatpak: Option<FlatpakLane>,
     pub(super) cargo: Option<(Vec<Package>, Vec<PendingUpdate>)>,
-    /// Simple sources that have reported, by table row.
+    /// By row of `SIMPLE`.
     pub(super) simple: std::collections::HashMap<usize, (Vec<Package>, Vec<PendingUpdate>)>,
     pub(super) offers: Option<Vec<pacman::RepoOffer>>,
     pub(super) offers_complete: bool,
@@ -85,8 +67,7 @@ pub(super) struct Parts {
     pub(super) aur_updates: Option<Vec<PendingUpdate>>,
 }
 
-/// Which sources are being scanned at all, so "still out" can be told from
-/// "never asked for".
+/// Tells "still out" from "never asked for".
 #[derive(Clone, Copy)]
 pub(super) struct Lanes {
     pub(super) pacman: bool,
@@ -97,10 +78,7 @@ pub(super) struct Lanes {
 }
 
 impl Parts {
-    /// Has pacman's package list settled? It needs `-Qm` as well as `-Qi`:
-    /// relabelling moves locally built foreign packages to the aur source, so
-    /// counting pacman before that lands would count them twice and then
-    /// correct downward.
+    /// Needs `-Qm` too: foreign packages move to the aur, so an earlier count would drop.
     pub(super) fn pacman_done(&self, lanes: Lanes) -> bool {
         !lanes.pacman
             || (self.pacman.is_some()
@@ -121,16 +99,7 @@ impl Parts {
     }
 }
 
-/// Assemble a `ScanResult` from the providers, given which binaries are
-/// available. Availability is passed in (not probed) so the whole pipeline is
-/// hermetically testable with a mock runner.
-///
-/// The lanes — pacman, the AUR, flatpak, and `du` cache sizing — run on scoped
-/// threads: wall time is the slowest lane, not the sum. They report
-/// over a channel as they finish, and `progress` is called with a partial
-/// result each time, carrying `last_scanned` only for the sources whose own
-/// data is complete. Provider failures are isolated: a source that errors is
-/// logged and skipped, never aborting the others (design §6).
+/// A source that errors is logged and skipped, never aborting the others.
 pub(super) fn assemble(
     runner: &dyn CommandRunner,
     config: &Config,
@@ -167,8 +136,6 @@ pub(super) fn assemble(
     let mut parts = Parts::default();
     let mut checking: std::collections::HashMap<SourceId, std::time::Instant> = Default::default();
     let mut check_ms = std::collections::BTreeMap::new();
-    // The sources exist from the moment their binaries are found: the first
-    // frame the user sees is a dashboard with rows, not a splash.
     let input = ComposeInput {
         now,
         config,
@@ -189,8 +156,7 @@ pub(super) fn assemble(
 
     let npm = lanes.simple & simple_mask(|s| s.kind == SourceKind::Npm) != 0;
     let ((news, mirror), npm_prefix) = std::thread::scope(|s| {
-        // Neither advisory needs the inventory. Keep it off the source
-        // channel so it cannot delay a row or trigger another snapshot.
+        // Off the source channel, so they cannot delay a row or trigger another snapshot.
         let advisories = s.spawn(|| network(runner, config, lanes.pacman));
         let npm_prefix = s.spawn(move || npm.then(|| crate::providers::npm::update_prefix(runner)));
         let (tx, rx) = std::sync::mpsc::channel::<LaneResult>();
@@ -251,9 +217,6 @@ pub(super) fn assemble(
             if !lanes.pacman {
                 return;
             }
-            // The sync databases are already on disk: no network, no
-            // privilege, 0.16s for 15,000 lines. What the repos offer is what
-            // decides whether an installed package can still move (#78).
             let (offers, complete) = match pacman::sync_inventory(runner) {
                 Ok(offers) => offers,
                 Err(err) => {
@@ -262,8 +225,7 @@ pub(super) fn assemble(
                     (Vec::new(), false)
                 }
             };
-            // What each repo serves, against what pacman accepts (#78).
-            // The counts do not wait for it.
+            // Sent first, so the counts do not wait for the architecture check.
             let _ = offers_tx.send(LaneResult::RepoOffers(offers.clone(), complete));
             let arch = pacman::repo_arch(runner, &offers);
             let _ = offers_tx.send(LaneResult::RepoArch(arch));
@@ -274,8 +236,6 @@ pub(super) fn assemble(
             if !lanes.cargo {
                 return;
             }
-            // Cargo's record is a file, not a command: read it here and hand
-            // the text to the pure parser (the `staleness_with` pattern).
             let packages = match read_cargo_record(home_dir) {
                 Some(text) => match crate::providers::cargo::parse_installed(&text) {
                     Ok(pkgs) => pkgs,
@@ -288,8 +248,7 @@ pub(super) fn assemble(
                         Vec::new()
                     }
                 },
-                // No record means nothing has been `cargo install`ed, which is
-                // an empty source rather than a failure (design §6).
+                // No record means nothing was `cargo install`ed, not a failure.
                 None => Vec::new(),
             };
             let _ = cargo_tx.send(LaneResult::Phase(SourceId::cargo(), Phase::Checking));
@@ -342,10 +301,7 @@ pub(super) fn assemble(
             if !lanes.aur {
                 return;
             }
-            // Two messages, because they take very different times: `-Qm` is
-            // local and immediate, the helper's `-Qua` is a network round
-            // trip. Sending them separately is what lets the pacman row land
-            // without waiting for the AUR's update check.
+            // Sent before the slow `-Qua`, so the pacman row does not wait for the network.
             let foreign = match aur::foreign_names(runner) {
                 Ok(names) => names,
                 Err(err) => {
@@ -381,12 +337,12 @@ pub(super) fn assemble(
             let _ = aur_tx.send(LaneResult::AurUpdates(updates));
         });
 
-        // The loop's own sender, or the receive below would never end.
+        // Or the receive below would never end.
         drop(tx);
 
         for message in rx {
-            // The next word from a lane ends its check, and a failed check
-            // says nothing about how long a good one takes.
+            // The next message from a lane ends its check. A failed one says nothing about how long
+            // a good one takes.
             let (id, ok) = match &message {
                 LaneResult::Phase(id, Phase::Measuring(..)) => (Some(id.clone()), true),
                 LaneResult::Pacman(..) => (Some(SourceId::pacman()), true),
@@ -454,8 +410,8 @@ pub(super) fn assemble(
     {
         scan.repo_arch = parts.repo_arch.clone();
         if parts.offers_complete {
-            // repo_version only records *different* versions. Even an equal
-            // version must block a hold because paru forwards it to pacman.
+            // `repo_version` records only different versions, but an equal one must block a hold
+            // too: paru forwards it to pacman.
             let names: std::collections::HashSet<_> =
                 offers.iter().map(|o| o.name.as_str()).collect();
             for p in &scan.packages {
@@ -483,10 +439,7 @@ pub(super) fn assemble(
     }
     scan.check_ms = check_ms;
 
-    // Migration-advisory probe. Which paths matter is pure analyzer
-    // logic (overlap candidates → their profile-dir pairs); the scanner only
-    // expands `~` and measures. Runs after the lanes join because it needs
-    // the assembled package list.
+    // Needs the assembled package list, so it runs after the lanes.
     let candidates = crate::analyzer::detect_overlaps(
         &scan,
         &config.overlap.ignore,
@@ -497,10 +450,7 @@ pub(super) fn assemble(
     scan
 }
 
-/// The news feed and the mirror check (#1, #6), side by side. A dead
-/// network costs one timeout: the news and the master's marker fail
-/// together, and the mirror is asked only when the master answered. A
-/// mirror that hangs after that adds one more. Each is off with its knob.
+/// The mirror is asked only when the master answered, so a dead network costs one timeout.
 pub(super) fn network(
     runner: &dyn CommandRunner,
     config: &Config,
@@ -525,7 +475,6 @@ pub(super) fn network(
     })
 }
 
-/// Run one provider's scans, logging any failure and returning what survived.
 pub(super) fn collect_provider<E: std::fmt::Display>(
     installed: Result<Vec<Package>, E>,
     updates: impl FnOnce() -> Result<Vec<PendingUpdate>, E>,

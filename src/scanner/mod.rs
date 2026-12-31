@@ -1,10 +1,3 @@
-//! Scan orchestration and the scan cache.
-//!
-//! Detects available providers, runs them concurrently on scoped threads
-//! (one lane each for pacman, the AUR, flatpak, cargo and `du`), assembles a
-//! `ScanResult`, and persists it to the cache ([`cache`]). Never analyzes
-//! data (design §6).
-
 pub mod cache;
 mod compose;
 mod host;
@@ -34,11 +27,6 @@ use crate::providers::{CommandRunner, binary_on_path};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 
-/// Return a usable `ScanResult`: a fresh cache hit when possible, otherwise a
-/// new scan that is then written back to the cache.
-///
-/// `refresh` forces a re-scan. A failed cache write is logged but non-fatal —
-/// the in-memory result is still returned (design §11 recovery table).
 pub fn load_or_scan(
     runner: &dyn CommandRunner,
     config: &Config,
@@ -53,7 +41,7 @@ pub fn load_or_scan(
     scan_and_store(runner, config)
 }
 
-/// The instant half: a fresh cache hit or `None`. Never runs a subprocess.
+/// Never runs a subprocess.
 pub fn load_cached(
     config: &Config,
     config_path: Option<&Path>,
@@ -63,8 +51,7 @@ pub fn load_cached(
         .map(|(scan, _)| scan))
 }
 
-/// The last scan and whether it is stale, for a screen that shows old numbers
-/// while a new scan runs. Nothing from another schema.
+/// The last scan and whether it is stale. Nothing from another schema.
 pub fn load_shown(
     config: &Config,
     config_path: Option<&Path>,
@@ -85,34 +72,26 @@ pub fn load_shown(
     Ok(Some((scan, stale.is_some())))
 }
 
-/// The slow half: run the providers and write the cache. A failed cache write
-/// is logged but non-fatal — the in-memory result is still returned
-/// (design §11 recovery table).
+/// A failed cache write is logged; the scan is still returned.
 pub fn scan_and_store(runner: &dyn CommandRunner, config: &Config) -> anyhow::Result<ScanResult> {
     scan_and_store_inner(runner, config, None)
 }
 
-/// What a running scan tells its caller.
 pub enum Progress {
-    /// A lane landed: every source carrying `last_scanned` is real.
+    /// Every source carrying `last_scanned` is final.
     Partial(Box<ScanResult>),
-    /// What a source still out is doing.
     Phase(SourceId, Phase),
 }
 
-/// What a source's lane is doing. Only what can be counted has a number: an
-/// update check is one network call, so it has a name and nothing else (#61).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     /// Packages read so far.
     Reading(usize),
-    /// Asking what is out of date.
     Checking,
     /// App data directories measured, out of how many.
     Measuring(usize, usize),
 }
 
-/// [`scan_and_store`], reporting partial results as each lane lands.
 pub fn scan_and_store_with(
     runner: &dyn CommandRunner,
     config: &Config,
@@ -142,12 +121,7 @@ fn scan_and_store_inner(
     Ok(scan)
 }
 
-/// Which sources exist on this machine, without asking any of them anything.
-///
-/// PATH probes and the config, nothing more: no package lists, no update
-/// checks, no network. `paclens update` uses it to build a plan for every
-/// source it could run, having been told to update rather than to look
-/// (design §13, 2026-09-17).
+/// No package lists, no update checks, no network.
 pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult {
     let pacman_available = PacmanProvider::new(runner).is_available();
     let flatpak_available = FlatpakProvider::new(runner).is_available();
@@ -191,12 +165,6 @@ pub fn check_npm(scan: &mut ScanResult, runner: &dyn CommandRunner) {
     }
 }
 
-/// Run every enabled, available provider and assemble a `ScanResult`.
-///
-/// Detects provider availability on PATH, then delegates to [`assemble`].
-///
-/// Reports partial results as each lane lands: the TUI opens on the dashboard
-/// and fills it in. CLI scans skip building intermediate snapshots.
 fn scan_inner(
     runner: &dyn CommandRunner,
     config: &Config,
@@ -205,15 +173,10 @@ fn scan_inner(
     let pacman_available = PacmanProvider::new(runner).is_available();
     let flatpak_available = FlatpakProvider::new(runner).is_available();
     let checkupdates = crate::providers::binary_on_path(pacman::CHECKUPDATES_BIN);
-    // Cargo's record can exist without cargo on PATH, but nothing could then
-    // update or remove what it lists — the source is only meaningful with the
-    // tool that owns it.
+    // Without cargo nothing could update or remove what its record lists.
     let cargo_available = crate::providers::binary_on_path(crate::providers::cargo::CARGO_BIN);
     let simple_available = simple_mask(|s| binary_on_path(s.bin));
     let helper = aur::detect(&config.general.aur_helper);
-    // Say so when the config asked for something else. A stale pin is not an
-    // error, but silently using a different helper than the one configured is
-    // exactly the kind of unexplained behaviour design §2 rules out.
     match &helper {
         aur::HelperChoice::FellBack { configured, to } => tracing::warn!(
             configured = %configured,

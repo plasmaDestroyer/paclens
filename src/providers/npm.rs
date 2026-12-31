@@ -1,22 +1,17 @@
-//! Global npm packages (#13) — the ones you installed, not pacman's.
-//!
-//! On Arch the global prefix is `/usr`, shared with packages pacman owns
-//! (`npm` itself, `node-gyp`, …). Those are pacman's to update and are left
-//! out. A global update requires a private prefix and complete ownership evidence.
+//! The global prefix can be `/usr`, shared with packages pacman owns; those are left out.
 
 use crate::model::{InstallReason, Package, PendingUpdate, SourceId};
 use crate::providers::{CommandRunner, ProviderError};
 
 pub const NPM_BIN: &str = "npm";
 
-/// `name@version` → `(name, version)`, scoped names (`@scope/name@1.0`) kept.
+/// Keeps scoped names: `@scope/name@1.0`.
 fn split_spec(spec: &str) -> Option<(&str, &str)> {
     let at = spec.rfind('@').filter(|&i| i > 0)?;
     Some((&spec[..at], &spec[at + 1..]))
 }
 
-/// `npm ls -g --depth=0 --parseable --long`: `dir:name@version[:…]` per line
-/// (the first line is the prefix itself, with no spec).
+/// `dir:name@version[:…]` per line; the first line is only the prefix.
 pub fn parse_ls(stdout: &str) -> Vec<(String, String, String)> {
     stdout
         .lines()
@@ -29,7 +24,7 @@ pub fn parse_ls(stdout: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// `npm outdated -g --parseable`: `dir:wanted:current:latest:location`.
+/// `dir:wanted:current:latest:location`.
 pub fn parse_outdated(stdout: &str) -> Vec<(String, String, String)> {
     stdout
         .lines()
@@ -59,7 +54,6 @@ pub fn scan(
         });
     }
     let listed = parse_ls(&out.stdout);
-    // Which of those directories pacman owns: one `pacman -Qo` over all.
     let dirs: Vec<&str> = listed.iter().map(|(d, _, _)| d.as_str()).collect();
     let mut args = vec!["-Qo"];
     args.extend(&dirs);
@@ -99,8 +93,7 @@ pub fn scan(
             repo_version: None,
         })
         .collect();
-    // `npm outdated` exits 1 when anything is outdated: an answer, not a
-    // failure.
+    // `npm outdated` exits 1 when anything is outdated: an answer, not a failure.
     let result = super::checked(runner, NPM_BIN, &["outdated", "-g", "--parseable"], 1)?;
     let outdated = parse_outdated(&result.stdout);
     if result.exit_code == 1 && (outdated.is_empty() || !result.stderr.trim().is_empty()) {
@@ -172,8 +165,8 @@ mod tests {
     }
 }
 
-/// npm resolves global modules from its own configuration, independently
-/// of PATH. Refuse ambiguous paths, links, shared installs and partial -Qo.
+/// npm resolves global modules from its own configuration, not from PATH.
+/// Refuse ambiguous paths, links, shared installs and a partial -Qo.
 pub fn update_prefix(runner: &dyn CommandRunner) -> Result<String, String> {
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;

@@ -1,8 +1,6 @@
 use super::*;
 
 impl App {
-    /// Move the active screen's cursor forward / back. On the dashboard the
-    /// focused pane decides: sources cursor vs updates-pane scroll.
     pub fn on_next(&mut self) {
         match (self.screen, self.dash_focus) {
             (Screen::Dashboard, DashPane::Sources) => self.select_next(),
@@ -36,8 +34,6 @@ impl App {
                 HistoryPane::Transactions => {
                     let max = self.history_runs().len().saturating_sub(1);
                     self.history_cursor = (self.history_cursor + 1).min(max);
-                    // A new transaction is a new list; keeping row 40 of the
-                    // last one would open the pane somewhere arbitrary.
                     self.history_scroll = 0;
                 }
                 HistoryPane::Packages => {
@@ -82,7 +78,6 @@ impl App {
         }
     }
 
-    // --- dashboard pane focus + updates scroll ---
     pub fn dash_focus(&self) -> DashPane {
         self.dash_focus
     }
@@ -96,8 +91,7 @@ impl App {
         self.dash_focus = DashPane::Updates;
     }
 
-    /// The wheel moves the pane under it and leaves the focus where it was.
-    /// A row at a time through the sources, three through text.
+    /// The wheel moves the pane under it; the focus stays.
     pub fn wheel(&mut self, pane: Option<DashPane>, delta: i16) {
         let focus = self.dash_focus;
         self.dash_focus = pane.unwrap_or(focus);
@@ -156,8 +150,6 @@ impl App {
         self.updates_scroll
     }
 
-    /// Renderable rows of the pending-updates pane — the scroll clamp. The
-    /// pane shows only the selected source's updates (one row each).
     pub(super) fn updates_pane_rows(&self) -> usize {
         match self.dash_source() {
             Some(source) => self.updates_for(&source.id).len(),
@@ -165,7 +157,6 @@ impl App {
         }
     }
 
-    // --- dashboard ---
     pub fn selected(&self) -> Option<usize> {
         self.dash_selected
     }
@@ -175,21 +166,14 @@ impl App {
             .visible_sources()
             .map(|s| {
                 let summary = summarize(&self.scan, |id| id == &s.id);
-                // A count appears when its own source reports, not when the
-                // scan as a whole finishes. Until then the cells are empty:
-                // "not counted yet" and "zero" are different answers and must
-                // not look alike (design §3).
+                // Empty until its own source reports: "not counted yet" is not zero.
                 let counted = self.source_counted(&s.id);
-                // A source still out can keep the last scan's numbers: a
-                // measurement from this morning beats an empty cell, as long
-                // as the screen says which it is.
+                // Still out: the last scan's numbers, marked stale.
                 let stale = !counted && self.carried.contains(&s.id);
                 let known = (counted && !s.unchecked()) || stale;
                 let failed = s.scan_error.is_some();
                 let installed = (known && !failed).then_some(summary.installed);
-                // A source with no update path checked nothing: it has no
-                // count to show, and "0" there reads as "none pending"
-                // (design §3). What it *has* installed is still known.
+                // No update path, nothing checked: a "0" would read as none pending.
                 let updates = (known && s.available && !failed).then_some(summary.updates);
                 let enabled = (s.available && !failed && known && !self.scan.reports_only(&s.id))
                     .then(|| self.is_enabled(&s.id));
@@ -216,7 +200,6 @@ impl App {
             Some(i) => i,
             None => 0,
         });
-        // The updates pane shows the selected source — restart its scroll.
         self.updates_scroll = 0;
     }
 
@@ -231,17 +214,14 @@ impl App {
         self.updates_scroll = 0;
     }
 
-    /// The source selected on the dashboard (drives the updates pane).
     pub fn dash_source(&self) -> Option<&Source> {
         self.scan.visible_sources().nth(self.dash_selected?)
     }
 
-    // --- update toggles (dashboard-owned) ---
     pub fn is_enabled(&self, id: &SourceId) -> bool {
         self.enabled.get(id).copied().unwrap_or(true)
     }
 
-    /// Pending updates for one source (the right pane), in scan order.
     pub fn updates_for(&self, id: &SourceId) -> Vec<&PendingUpdate> {
         self.scan
             .updates
@@ -250,8 +230,7 @@ impl App {
             .collect()
     }
 
-    /// The plan for the currently enabled sources — the same full upgrade
-    /// `paclens update` runs (P5).
+    /// The same full upgrade `paclens update` runs.
     pub fn update_plan(&self) -> ActionPlan {
         let visible: Vec<_> = self.scan.visible_sources().map(|s| &s.id).collect();
         let mut plan = planner::plan_full_upgrade(&self.scan, |id| {
@@ -315,13 +294,11 @@ impl App {
             .get(self.overlap_cursor.checked_sub(self.overlaps.len())?)
     }
 
-    /// The `.pacnew` / `.pacsave` leftovers, newest first (#2).
     pub fn pacfiles(&self) -> Vec<&crate::analyzer::PacFile> {
         crate::analyzer::pacfiles::review_order(&self.scan.pacfiles)
     }
 
-    /// The diff program the review commands name: the config knob, else
-    /// `$DIFFPROG`, else `vimdiff` — `pacdiff`'s own order.
+    /// The config knob, else `$DIFFPROG`, else `vimdiff`: `pacdiff`'s own order.
     pub fn diff_program(&self) -> String {
         crate::analyzer::pacfiles::diff_program(
             &self.opts.diff_prog,
@@ -329,21 +306,17 @@ impl App {
         )
     }
 
-    /// Packages in no configured repository (#77) — pacman manages them,
-    /// nothing can update them.
+    /// pacman manages them, but nothing can update them.
     pub fn unowned_packages(&self) -> Vec<&crate::model::Package> {
         crate::analyzer::provenance::unowned(&self.scan.packages)
     }
 
-    /// Installed packages no configured repo can reach — they never update
-    /// again, and nothing else on the dashboard would say so (#78).
+    /// Packages no configured repo can reach: they never update again.
     pub fn stranded_count(&self) -> usize {
         crate::analyzer::outranked::outranked(&self.scan).len()
     }
 
-    /// Units running against files an upgrade replaced (#4). Inferred, and
-    /// only what this user could see.
-    /// How many of them `S` can restart, and how many are apps to reopen.
+    /// How many `S` can restart, and how many are apps to reopen.
     pub fn stale_counts(&self) -> (usize, usize) {
         let units = self.stale_units();
         let services = units.iter().filter(|u| u.restart_command().is_some());
@@ -355,14 +328,11 @@ impl App {
         crate::analyzer::stale_units(&self.scan.stale_processes)
     }
 
-    /// Does the running kernel still match the installed one (#3)? Recomputed
-    /// per frame from the scan — it is a comparison of two strings, not work.
     pub fn db_lock(&self) -> &crate::analyzer::dblock::DbLock {
         &self.db_lock
     }
 
-    /// A refused `u` left the old lock's sentence in the flash; it goes with
-    /// the lock it describes. Any other flash stays.
+    /// A refused `u` left the old lock's sentence in the flash: it goes with the lock.
     pub fn set_db_lock(&mut self, lock: crate::analyzer::dblock::DbLock) {
         if lock != self.db_lock
             && self.flash.is_some()
@@ -377,18 +347,13 @@ impl App {
         crate::analyzer::reboot_status(self.scan.kernel.as_ref(), &self.scan.packages)
     }
 
-    /// The pacman source scanned via the stale `-Qu` fallback, if so. Only
-    /// pacman: the hint names pacman-contrib, and brew or fwupd reading a
-    /// cached index is said by their own notes (#17).
+    /// Only pacman: the hint names pacman-contrib.
     pub fn stale_update_counts(&self) -> bool {
         self.scan
             .visible_sources()
             .any(|s| s.id == SourceId::pacman() && s.available && !s.accurate_updates)
     }
 
-    /// Space on the dashboard: toggle the selected source in/out of the
-    /// update plan. Any source with an update path toggles: its tool checks
-    /// for itself when the plan runs.
     pub fn toggle_selected(&mut self) {
         let Some(source) = self.dash_source() else {
             return;

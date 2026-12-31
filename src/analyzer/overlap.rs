@@ -1,11 +1,4 @@
-//! Overlap detection (design §9): find applications installed both natively and
-//! as Flatpaks. Pure — reads only the scan plus config-derived inputs; the
-//! bundled map ships inside the binary via `include_str!()`.
-//!
-//! Matching runs in priority order — known map (`Confirmed`) → reverse-DNS
-//! suffix (`Inferred`) → display-name match (`Unknown`) — first hit wins, and
-//! a generic-name blocklist suppresses false positives. A missed overlap is
-//! better than a wrong one (design §10).
+//! A missed overlap is better than a wrong one.
 
 use std::collections::HashMap;
 
@@ -17,8 +10,6 @@ use crate::model::{
     PrimaryHeuristic, ScanResult, Tradeoff,
 };
 
-/// Generic pacman names that must never be overlap targets (design §9 +
-/// design §10). Shipped in the binary, not configurable.
 const BLOCKLIST: [&str; 11] = [
     "base",
     "linux",
@@ -47,14 +38,11 @@ pub(crate) struct MapEntry {
     pacman_name: String,
     #[serde(default)]
     alt_names: Vec<String>,
-    /// Curated native profile directories (`~/`-relative) — the migration
-    /// advisory's `Confirmed` tier.
+    /// `~/`-relative native directories.
     #[serde(default)]
     pub(crate) profile_dirs: Vec<String>,
 }
 
-/// The bundled map plus user extras, as raw entries. The overlap matcher
-/// flattens this to names; the migration advisory reads `profile_dirs`.
 pub(crate) fn map_entries(extra: &[ExtraMapping]) -> Vec<MapEntry> {
     let mut entries = toml::from_str::<MapFile>(BUNDLED_MAP)
         .unwrap_or(MapFile {
@@ -70,8 +58,6 @@ pub(crate) fn map_entries(extra: &[ExtraMapping]) -> Vec<MapEntry> {
     entries
 }
 
-/// flatpak id → candidate pacman names, bundled map + user extras (extras win
-/// by being checked from the same table; duplicates simply append names).
 fn known_map(extra: &[ExtraMapping]) -> HashMap<String, Vec<String>> {
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
     for entry in map_entries(extra) {
@@ -82,14 +68,12 @@ fn known_map(extra: &[ExtraMapping]) -> HashMap<String, Vec<String>> {
     map
 }
 
-/// Detect overlaps between pacman packages and Flatpak apps. `ignore` comes
-/// from `config.overlap.ignore` (pacman names or Flatpak app IDs).
 pub fn detect_overlaps(
     scan: &ScanResult,
     ignore: &[String],
     extra_mappings: &[ExtraMapping],
 ) -> Vec<OverlapCandidate> {
-    // "Native" = anything installed through libalpm — repo or AUR.
+    // Native means repo or AUR: anything installed through libalpm.
     let native: HashMap<&str, &Package> = scan
         .packages
         .iter()
@@ -103,7 +87,6 @@ pub fn detect_overlaps(
     let mut out: Vec<OverlapCandidate> = scan
         .packages
         .iter()
-        // Runtimes are never overlap candidates (spec 9.1 + 9.3).
         .filter(|p| p.source_id == crate::model::SourceId::flatpak() && !p.runtime)
         .filter(|app| {
             !ignored(&app.name)
@@ -154,13 +137,12 @@ pub fn detect_overlaps(
     out
 }
 
-/// The design §9 pipeline: first match wins.
 fn match_app<'a>(
     app: &Package,
     native: &HashMap<&str, &'a Package>,
     map: &HashMap<String, Vec<String>>,
 ) -> Option<(&'a Package, MatchMethod, Confidence)> {
-    // Step 1: known name map — curated, so it bypasses the blocklist.
+    // The map is curated, so it bypasses the blocklist.
     if let Some(names) = map.get(&app.name)
         && let Some(pkg) = names.iter().find_map(|n| native.get(n.as_str()))
     {
@@ -169,7 +151,6 @@ fn match_app<'a>(
 
     let usable = |name: &str| !BLOCKLIST.contains(&name);
 
-    // Step 2: reverse-DNS suffix (org.mozilla.firefox → firefox).
     let suffix = app.name.rsplit('.').next().unwrap_or("").to_lowercase();
     if usable(&suffix)
         && let Some(pkg) = native.get(suffix.as_str())
@@ -177,8 +158,6 @@ fn match_app<'a>(
         return Some((pkg, MatchMethod::ReverseDnsSuffix, Confidence::Inferred));
     }
 
-    // Step 3: display name (from the scan's flatpak metadata), lowercased,
-    // whitespace stripped.
     let display: String = app
         .description
         .as_deref()?
@@ -193,7 +172,6 @@ fn match_app<'a>(
     None
 }
 
-/// Design §9 heuristic 2 threshold: a profile this big means user data.
 const PROFILE_DATA_THRESHOLD: u64 = 10 * 1024 * 1024;
 
 fn candidate(
@@ -203,9 +181,7 @@ fn candidate(
     confidence: Confidence,
     profile_size: Option<u64>,
 ) -> OverlapCandidate {
-    // Design §9, in order: explicit native vs unknown flatpak → native;
-    // a >10 MiB flatpak profile → flatpak (user has data there); else
-    // unknown. Advisory only — never acted on.
+    // Advisory only, never acted on. A big profile means the user has data there.
     let likely_primary = if native.install_reason == InstallReason::Explicit
         && app.install_reason == InstallReason::Unknown
     {
@@ -230,8 +206,6 @@ fn candidate(
         tradeoff: Tradeoff {
             native_version: Some(native.version.clone()),
             flatpak_version: Some(app.version.clone()),
-            // Display-only path — built from the app id, never read from
-            // disk (the analyzer stays pure; the scanner measured the size).
             flatpak_profile_path: profile_size
                 .map(|_| std::path::PathBuf::from(format!("~/.var/app/{}", app.name))),
             flatpak_profile_size_bytes: profile_size,
@@ -382,7 +356,6 @@ mod tests {
 
     #[test]
     fn known_map_alt_names_are_checked() {
-        // com.brave.Browser maps to brave-bin with alt brave-browser.
         let found = detect(vec![
             pacman_pkg("brave-browser", InstallReason::Explicit),
             flatpak_app("com.brave.Browser", Some("Brave")),
@@ -420,7 +393,6 @@ mod tests {
 
     #[test]
     fn blocklist_suppresses_generic_suffix_matches() {
-        // A hypothetical app id ending in .base must not match pacman "base".
         let found = detect(vec![
             pacman_pkg("base", InstallReason::Explicit),
             flatpak_app("com.example.base", Some("base")),
@@ -457,7 +429,6 @@ mod tests {
 
     #[test]
     fn big_flatpak_profile_flips_the_primary_heuristic() {
-        // Rule 1 off (native is a dependency); >10 MiB profile → Flatpak.
         let mut s = scan(vec![
             pacman_pkg("firefox", InstallReason::Dependency),
             flatpak_app("org.mozilla.firefox", Some("Firefox")),
@@ -475,7 +446,6 @@ mod tests {
             Some(std::path::Path::new("~/.var/app/org.mozilla.firefox"))
         );
 
-        // Rule 1 outranks rule 2 (spec order).
         let mut s = scan(vec![
             pacman_pkg("firefox", InstallReason::Explicit),
             flatpak_app("org.mozilla.firefox", Some("Firefox")),
@@ -485,7 +455,6 @@ mod tests {
         let found = detect_overlaps(&s, &[], &[]);
         assert_eq!(found[0].tradeoff.likely_primary, PrimaryHeuristic::Native);
 
-        // A tiny profile is not user data.
         let mut s = scan(vec![
             pacman_pkg("firefox", InstallReason::Dependency),
             flatpak_app("org.mozilla.firefox", Some("Firefox")),
@@ -524,7 +493,6 @@ mod tests {
 
     #[test]
     fn known_map_wins_over_suffix() {
-        // firefox matches via map (Confirmed), not suffix (Inferred).
         let found = detect(vec![
             pacman_pkg("firefox", InstallReason::Explicit),
             flatpak_app("org.mozilla.firefox", None),

@@ -1,5 +1,3 @@
-//! One settled pacman screen line → what it means (#81).
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanRow {
     pub repo: String,
@@ -36,7 +34,7 @@ pub enum ScreenEvent {
         done: usize,
         total: usize,
         pct: u8,
-        /// pacman's `363.0 MiB  5.12 MiB/s 00:02:51`: bytes, rate, time left.
+        /// `363.0 MiB  5.12 MiB/s 00:02:51`: bytes, rate, time left.
         detail: String,
     },
     Check {
@@ -74,8 +72,7 @@ const VERBS: [&str; 5] = [
 ];
 const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
 
-/// pacman's `[Y/n]` / `[y/N]` question, bare or with the answer echoed
-/// after it (`[Y/n] y`).
+/// The answer may be echoed after it (`[Y/n] y`).
 pub fn is_prompt(l: &str) -> bool {
     ["[Y/n]", "[y/N]"].iter().any(|q| {
         l.rfind(q).is_some_and(|i| {
@@ -85,26 +82,20 @@ pub fn is_prompt(l: &str) -> bool {
     })
 }
 
-/// Could this unfinished line be pacman (or sudo) waiting for an answer?
-/// A question ends as questions do: `[Y/n]`, `?`, or `:` (`password for
-/// x:`, `Enter a number (default=1):`). Anything else — a progress row, a
-/// sync row like ` core` — is only paused, never asking.
+/// Questions end in `[Y/n]`, `?` or `:` (`Enter a number (default=1):`). Anything else is only
+/// paused.
 pub fn may_be_question(partial: &str) -> bool {
     let t = partial.trim_end();
     t.ends_with(']') || t.ends_with('?') || t.ends_with(':')
 }
 
-/// The question still being answered: `asked` was the partial line when it
-/// was last a question, and the user's typed answer only extends it. A new
-/// line (Enter) ends it. Without this, typing `n` at `[Y/n]` hid the
-/// question and the view looked busy while pacman waited for Enter.
+/// `asked` is the line when it was last a question: a typed answer only extends it, Enter starts a
+/// new one.
 pub fn answering(partial: &str, asked: &str) -> bool {
     !asked.is_empty() && partial.starts_with(asked)
 }
 
-/// What to show while pacman (or sudo) waits: a password prompt alone —
-/// earlier tries and `Sorry, try again.` already went up once — else the
-/// screen's last rows, for questions that need their context.
+/// A password prompt shows alone, because earlier tries already went up once.
 pub fn question_rows(partial: &str, tail: Vec<String>) -> Vec<String> {
     if partial.to_lowercase().contains("password") {
         vec![partial.trim_end().to_string()]
@@ -153,8 +144,7 @@ pub fn classify_screen(line: &str, in_sync: bool) -> ScreenEvent {
         .unwrap_or_else(|| Other(line.to_string()))
 }
 
-/// A real database line during sync: ` core`, ` core is up to date`,
-/// ` core downloading...` or ` core … NN%`. Anything else is not one.
+/// ` core`, ` core is up to date`, ` core downloading...` or ` core ... NN%`.
 fn sync_db(line: &str) -> Option<&str> {
     let t = line.strip_prefix(' ')?.trim();
     let (db, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
@@ -170,7 +160,6 @@ fn sync_db(line: &str) -> Option<&str> {
     (plausible && db_form).then_some(db)
 }
 
-/// Plan header, plan names, plan totals and verbose plan rows.
 fn plan_line(t: &str) -> Option<ScreenEvent> {
     if let Some(rest) = t
         .strip_prefix("Packages (")
@@ -182,8 +171,8 @@ fn plan_line(t: &str) -> Option<ScreenEvent> {
         if rest.starts_with("Old Version") || rest.starts_with("New Version") {
             return Some(ScreenEvent::PlanHeader { count });
         }
-        // A name that does not read (`foo-1-1 [removal]`) leaves the list
-        // short of its count, and a short list is never taken as the whole.
+        // An unreadable name (`foo-1-1 [removal]`) leaves the list short of its count, so it is
+        // never taken as the whole.
         let names = plan_names(rest).unwrap_or_default();
         return Some(ScreenEvent::PlanNames { count, names });
     }
@@ -226,7 +215,7 @@ fn plan_line(t: &str) -> Option<ScreenEvent> {
     }))
 }
 
-/// `name-ver-rel` words → (name, `ver-rel`); `None` if any word is not one.
+/// `name-ver-rel` words; `None` if any word is not one.
 pub(crate) fn plan_names(words: &str) -> Option<Vec<(String, String)>> {
     words
         .split_whitespace()
@@ -241,7 +230,7 @@ pub(crate) fn plan_names(words: &str) -> Option<Vec<(String, String)>> {
         .collect()
 }
 
-/// `( i/N) …` lines (hooks, packages, checks) and ` Total ( i/N) … NN%`.
+/// `( i/N) ...` (hooks, packages, checks) and ` Total ( i/N) ... NN%`.
 fn counted_line(t: &str) -> Option<ScreenEvent> {
     let (total_bar, t) = match t.strip_prefix("Total ") {
         Some(rest) => (true, rest),
@@ -267,7 +256,6 @@ fn counted_line(t: &str) -> Option<ScreenEvent> {
             desc: rest.trim().to_string(),
         });
     };
-    // Text before the bar: drop "NN%", then a bracketed bar if present.
     let text = rest
         .trim_end()
         .trim_end_matches('%')
@@ -299,7 +287,7 @@ fn counted_line(t: &str) -> Option<ScreenEvent> {
     }
 }
 
-/// Trailing ` NN%` read by structure, whatever glyphs draw the bar.
+/// Does not look at the bar's glyphs, which vary.
 pub(crate) fn bar_pct(line: &str) -> Option<u8> {
     let s = line.trim_end().strip_suffix('%')?;
     let digits = s.len() - s.trim_end_matches(|c: char| c.is_ascii_digit()).len();
@@ -339,7 +327,6 @@ mod tests {
         assert!(!answering("anything", ""));
         assert!(may_be_question("[sudo] password for someone:"));
         assert!(!may_be_question("   "));
-        // A sync row paused mid-draw is not a question.
         assert!(!may_be_question(" core"));
         assert!(may_be_question("Enter a number (default=1):"));
     }

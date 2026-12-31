@@ -1,7 +1,3 @@
-//! Overlap types (design §7): a pacman package and a Flatpak app that are the
-//! same application installed twice. Advisory only — computed by the analyzer
-//! on every load, never cached, never acted on.
-
 use std::path::PathBuf;
 
 use crate::model::{Confidence, SourceId};
@@ -34,7 +30,6 @@ impl OverlapCandidate {
     }
 }
 
-/// Lightweight reference to a package without cloning all data.
 #[derive(Clone, serde::Serialize)]
 pub struct PackageRef {
     pub installation: Option<String>,
@@ -42,20 +37,15 @@ pub struct PackageRef {
     pub name: String,
     pub version: String,
     pub source_id: SourceId,
-    /// Which flatpak installation it lives in; `None` for anything else. The
-    /// removal command's scope flag reads this — flatpak is one source, so
-    /// the id cannot answer it (design §13, 2026-09-07).
+    /// `None` for anything but flatpak.
     pub scope: Option<super::FlatpakScope>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatchMethod {
-    /// Entry in overlap_map.toml.
     KnownMap,
-    /// Reversed last component of Flatpak app ID matches pacman name.
     ReverseDnsSuffix,
-    /// Flatpak appstream display name matches pacman name.
     DisplayNameMatch,
 }
 
@@ -69,13 +59,11 @@ impl std::fmt::Display for MatchMethod {
     }
 }
 
-/// What the overlap screen weighs between the two installs.
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Tradeoff {
     pub flatpak_profile_path: Option<PathBuf>,
     pub native_version: Option<String>,
     pub flatpak_version: Option<String>,
-    /// `~/.var/app/<id>` size, as the scanner measured it.
     pub flatpak_profile_size_bytes: Option<u64>,
     pub likely_primary: PrimaryHeuristic,
 }
@@ -84,8 +72,6 @@ pub struct Tradeoff {
 #[serde(rename_all = "snake_case")]
 pub enum PrimaryHeuristic {
     Native,
-    /// A >10 MiB `~/.var/app/<id>` profile — the user has data there
-    /// (design §9 heuristic 2).
     Flatpak,
     #[default]
     Unknown,

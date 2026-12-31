@@ -1,70 +1,34 @@
-//! Who holds pacman's database lock, or that nobody does (#5).
-//!
-//! pacman refuses to start while `db.lck` exists and says only "unable to lock
-//! database". Whether to wait or to remove the file depends on one question —
-//! is a package manager still running? — and this answers it as honestly as an
-//! unprivileged process can (design §10, "pacman db lock detection").
-//!
-//! The evidence, best first:
-//! - an open file descriptor on the lock: libalpm keeps it open for the whole
-//!   transaction, so this names the holder outright. Only readable for the
-//!   caller's own processes, so usually not available for a root pacman.
-//! - a running process that takes the lock (pacman, pamac, PackageKit): it
-//!   *likely* holds it, but a `pacman -Q` takes no lock and looks the same.
-//! - none of these, with every process visible: likely stale from a crashed
-//!   run. With `/proc` mounted `hidepid`, other users' processes are hidden
-//!   and "none found" proves nothing, so the answer is unknown.
-//!
-//! Not the lock's age against boot time: `btime` moves when the clock is set
-//! after boot, so a live lock taken before an NTP step would read as stale.
-//!
-//! paclens never removes the lock (design §3, P2); the stale case suggests the
-//! `rm` as text.
+//! The lock's age is not used: `btime` moves when the clock is set after boot.
 
 use crate::model::{ActionPlan, Confidence};
 
-/// Where pacman's lock lives under the default `DBPath`.
 pub const LOCK_PATH: &str = "/var/lib/pacman/db.lck";
 
-/// Process names that take the libalpm lock on the system database. Not the
-/// AUR helpers: they build as the user and hold nothing until their own
-/// `pacman -U` child does, which this list names instead.
-///
-/// pacman exits when its transaction does, so a running one likely holds the
-/// lock.
+/// Not the AUR helpers: only their pacman child takes the lock.
 const RUNS: &[&str] = &["pacman", "pacman-static"];
-/// These stay up while idle, so one running says nothing about a stale lock:
-/// it *may* hold it. Named only when no pacman is running.
+/// These stay up while idle, so one running does not prove it holds the lock.
 const DAEMONS: &[&str] = &["pamac-daemon", "packagekitd"];
 
-/// One process, as far as it matters to the lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockProc {
     pub pid: u32,
-    /// `/proc/<pid>/comm`: readable for every process.
     pub comm: String,
-    /// One of its file descriptors points at the lock. Only ever true for a
-    /// process whose `fd` directory the caller may read.
+    /// Only ever true for a process whose `fd` directory we may read.
     pub holds: bool,
 }
 
-/// What the lock means right now.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum DbLock {
-    /// No lock file: pacman can start.
     Free,
-    /// A process holds it, or likely does.
     Held {
         pid: u32,
         name: String,
         confidence: Confidence,
     },
-    /// Likely nothing holds it.
     #[serde(serialize_with = "serialize_stale")]
     Stale,
-    /// Locked, and what holds it could not be looked for: `hidepid`, or a
-    /// read of `/proc` that failed.
+    /// Locked, but `hidepid` or a failed read of `/proc` hid the holder.
     Unknown,
 }
 
@@ -82,8 +46,7 @@ fn serialize_stale<S: serde::Serializer>(serializer: S) -> Result<S::Ok, S::Erro
     )
 }
 
-/// Decide from measured facts. `locked`: the lock file exists. `visible`:
-/// other users' processes can be seen (no `hidepid`).
+/// `visible`: other users' processes can be seen (no `hidepid`).
 pub fn verdict(locked: bool, visible: bool, procs: &[LockProc]) -> DbLock {
     if !locked {
         return DbLock::Free;
@@ -113,18 +76,15 @@ impl DbLock {
         !matches!(self, DbLock::Free)
     }
 
-    /// Would this lock stop `plan`? Only a step that takes the lock waits on
-    /// it; a flatpak-only plan runs whatever pacman is doing.
     pub fn blocks(&self, plan: &ActionPlan) -> bool {
         self.is_locked() && plan.steps.iter().any(|s| s.pacman_db)
     }
 
-    /// The short value for a dashboard row; `None` when there is nothing to say.
     pub fn label(&self) -> Option<String> {
         Some(match self {
             DbLock::Free => return None,
-            // Hedge first, pid left to the sentence: at 80 columns the row
-            // keeps about 21 characters, and a cut hedge reads as fact.
+            // Hedge first: at 80 columns the row keeps about 21 characters,
+            // and a cut hedge reads as fact.
             DbLock::Held {
                 name,
                 confidence: Confidence::Confirmed,
@@ -139,10 +99,8 @@ impl DbLock {
         })
     }
 
-    /// The whole sentence: what holds the lock and what to do about it.
-    /// `tool` is the privilege tool the suggested `rm` runs under. Kept under
-    /// 75 columns: the TUI shows it in an 80-column border, and a cut-off
-    /// `rm` is worse than none.
+    /// The `rm` is only text: paclens never removes the lock.
+    /// Under 75 columns, because a cut-off `rm` is worse than none.
     pub fn explain(&self, tool: Option<&str>) -> Option<String> {
         Some(match self {
             DbLock::Free => return None,
@@ -224,7 +182,6 @@ mod tests {
 
     #[test]
     fn a_running_locker_is_named_even_when_other_processes_are_hidden() {
-        // Its own name is evidence; hidden processes only weaken "none found".
         let v = verdict(true, false, &[proc(4242, "pacman", false)]);
         assert_eq!(v, held(4242, "pacman", Confidence::Inferred));
     }
@@ -240,7 +197,6 @@ mod tests {
 
     #[test]
     fn a_daemon_alone_may_hold_it_and_the_lock_may_be_stale() {
-        // Daemons idle for hours: "wait for it" could mean waiting forever.
         let v = verdict(true, true, &[proc(10, "packagekitd", false)]);
         assert_eq!(v, held(10, "packagekitd", Confidence::Inferred));
         assert_eq!(v.label().as_deref(), Some("packagekitd or stale"));
@@ -273,7 +229,6 @@ mod tests {
 
     #[test]
     fn an_aur_helper_alone_is_not_blamed() {
-        // paru builds as the user and holds nothing until its pacman child runs.
         let procs = [proc(5, "paru", false), proc(6, "yay", false)];
         let v = verdict(true, true, &procs);
         assert_eq!(v, DbLock::Stale);
@@ -282,7 +237,6 @@ mod tests {
 
     #[test]
     fn nothing_found_among_visible_processes_is_likely_stale() {
-        // This machine on 2026-11-05: db.lck since 19:00, no locker running.
         let v = verdict(true, true, &[proc(1, "systemd", false)]);
         assert_eq!(v, DbLock::Stale);
     }
@@ -294,7 +248,6 @@ mod tests {
         assert_eq!(v.label().as_deref(), Some("unclear"));
         let text = v.explain(Some("sudo")).unwrap_or_default();
         assert!(text.contains("not identified"), "{text}");
-        // Cannot tell, so no removal is suggested.
         assert!(!text.contains("rm "), "{text}");
     }
 
@@ -325,12 +278,12 @@ mod tests {
 
     #[test]
     fn every_sentence_fits_an_80_column_flash() {
-        // The flash pads one space each side inside a 76-column slot.
+        // One space each side inside a 76-column slot.
         let all = [
             held(1_234_567, "pamac-daemon", Confidence::Confirmed),
             held(1_234_567, "pamac-daemon", Confidence::Inferred),
             held(1_234_567, "pacman-static", Confidence::Inferred),
-            // comm is at most 15 bytes, so at most 15 columns.
+            // comm is at most 15 bytes.
             held(4_194_304, "123456789012345", Confidence::Confirmed),
             DbLock::Stale,
             DbLock::Unknown,
