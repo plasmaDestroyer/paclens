@@ -4,7 +4,6 @@ use std::time::SystemTime;
 
 use anyhow::{Context, anyhow};
 use chrono::{DateTime, Utc};
-use directories::ProjectDirs;
 
 use crate::config::Config;
 use crate::model::{SCHEMA_VERSION, ScanResult};
@@ -18,9 +17,9 @@ const PACMAN_DB_DIR: &str = "/var/lib/pacman/local/";
 const MIRROR_FILES: [&str; 2] = ["/etc/pacman.conf", "/etc/pacman.d/mirrorlist"];
 
 pub fn cache_dir() -> anyhow::Result<PathBuf> {
-    let dirs = ProjectDirs::from("", "", "paclens")
+    let dir = crate::dirs::cache()
         .ok_or_else(|| anyhow!("could not determine the cache directory for this platform"))?;
-    private_dir(dirs.cache_dir())
+    private_dir(&dir.join("paclens"))
 }
 
 pub struct Cache {

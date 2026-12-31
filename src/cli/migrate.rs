@@ -63,10 +63,7 @@ fn execute_flow(
     stdin_is_tty: bool,
     styles: &Styles,
 ) -> anyhow::Result<()> {
-    let home = directories::BaseDirs::new()
-        .context("cannot locate a home directory")?
-        .home_dir()
-        .to_path_buf();
+    let home = crate::dirs::home().context("cannot locate a home directory")?;
     let backup_dir = planner::migration_backup_dir(&home, candidate);
     let plan = planner::plan_migration(report, candidate, &home, &backup_dir);
     if plan.is_empty() {

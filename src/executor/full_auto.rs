@@ -80,7 +80,7 @@ pub fn routine_asker(line: &str) -> Option<&'static str> {
 /// With `NewsOnUpgrade`, paru asks the same words after printing Arch news, and the screen looks
 /// the same.
 fn paru_may_ask_about_news() -> bool {
-    let user = directories::BaseDirs::new().map(|d| d.config_dir().join("paru/paru.conf"));
+    let user = crate::dirs::config().map(|dir| dir.join("paru/paru.conf"));
     [
         std::env::var_os("PARU_CONF").map(Into::into),
         user,

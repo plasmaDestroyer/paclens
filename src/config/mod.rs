@@ -6,7 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
-use directories::ProjectDirs;
 
 const DEFAULT_CONFIG: &str = include_str!("../../config.default.toml");
 
@@ -16,18 +15,31 @@ pub struct LoadedConfig {
     pub unknown_keys: Vec<String>,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ConfigError {
-    #[error("not valid TOML")]
-    Parse(#[from] toml::de::Error),
+    Parse(toml::de::Error),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not valid TOML")
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let Self::Parse(err) = self;
+        Some(err)
+    }
 }
 
 /// Invalid enum values pass here and are handled by the typed accessors.
 pub fn parse_config(text: &str) -> Result<LoadedConfig, ConfigError> {
-    let deserializer = toml::Deserializer::parse(text)?;
+    let deserializer = toml::Deserializer::parse(text).map_err(ConfigError::Parse)?;
     let mut unknown_keys = Vec::new();
     let config =
-        serde_ignored::deserialize(deserializer, |path| unknown_keys.push(path.to_string()))?;
+        serde_ignored::deserialize(deserializer, |path| unknown_keys.push(path.to_string()))
+            .map_err(ConfigError::Parse)?;
     Ok(LoadedConfig {
         config,
         unknown_keys,
@@ -53,9 +65,9 @@ pub fn load(explicit_path: Option<&Path>) -> anyhow::Result<LoadedConfig> {
 }
 
 pub fn default_config_path() -> anyhow::Result<PathBuf> {
-    let dirs = ProjectDirs::from("", "", "paclens")
+    let dir = crate::dirs::config()
         .ok_or_else(|| anyhow!("could not determine the config directory for this platform"))?;
-    Ok(dirs.config_dir().join("config.toml"))
+    Ok(dir.join("paclens/config.toml"))
 }
 
 fn write_default_config(path: &Path) -> anyhow::Result<()> {
@@ -397,5 +409,12 @@ mod tests {
             loaded.unknown_keys.is_empty(),
             "the knob must be a known key"
         );
+    }
+
+    #[test]
+    fn a_parse_error_keeps_the_toml_error_as_its_cause() {
+        let err = parse_config("not toml").unwrap_err();
+        assert_eq!(err.to_string(), "not valid TOML");
+        assert!(std::error::Error::source(&err).is_some());
     }
 }

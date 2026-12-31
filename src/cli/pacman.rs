@@ -59,7 +59,7 @@ fn whole_system(pending: usize) -> anyhow::Result<()> {
     anyhow::ensure!(
         pending == 0,
         Kind::Refused.stop(format!(
-            "refused: {} pending, so -S alone is a partial upgrade (design §3) — use -Syu",
+            "refused: {} pending, so -S alone is a partial upgrade — use -Syu",
             crate::format::count(pending, "update")
         ))
     );
@@ -189,7 +189,7 @@ fn rules(args: &[String], posix: bool) -> Result<bool, &'static str> {
     let short = |c: char| shorts.contains(c);
 
     if long("noconfirm") || long("ask") {
-        return Err("no silent answers (design §3)");
+        return Err("no silent answers");
     }
     if long("overwrite") {
         return Err("--overwrite clobbers files other packages own");
@@ -219,7 +219,7 @@ fn rules(args: &[String], posix: bool) -> Result<bool, &'static str> {
         }
     }
     if ops.contains(&'R') {
-        return Err("removals go through `paclens why` and the dependency report (design §3)");
+        return Err("removals go through `paclens why` and the dependency report");
     }
     ops.sort_unstable();
     ops.dedup();
@@ -242,7 +242,7 @@ fn rules(args: &[String], posix: bool) -> Result<bool, &'static str> {
     }
     let upgrades = short('u') || long("sysupgrade");
     if (short('y') || long("refresh")) && !upgrades {
-        return Err("-y without -u is a partial upgrade (design §3)");
+        return Err("-y without -u is a partial upgrade");
     }
     Ok(upgrades)
 }
@@ -474,10 +474,7 @@ mod tests {
 
     #[test]
     fn rules_apply_in_order() {
-        assert_eq!(
-            c(&["-Rns", "--noconfirm", "foo"]),
-            Err("no silent answers (design §3)")
-        );
+        assert_eq!(c(&["-Rns", "--noconfirm", "foo"]), Err("no silent answers"));
         assert_eq!(
             c(&["-Rns", "--root", "/mnt", "foo"]),
             Err("the view would watch the wrong system or log")
@@ -490,7 +487,7 @@ mod tests {
         // Under POSIXLY_CORRECT pacman stops at `foo`, so `-u` is a target.
         assert_eq!(
             c(&["-Sy", "foo", "-u"]),
-            Err("-y without -u is a partial upgrade (design §3)")
+            Err("-y without -u is a partial upgrade")
         );
     }
 

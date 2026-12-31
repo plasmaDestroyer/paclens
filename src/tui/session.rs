@@ -873,7 +873,7 @@ impl<'a> Session<'a> {
         if self.unsettled() {
             return;
         }
-        let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+        let home = crate::dirs::home();
         let (Some(report), Some(home), Some(c)) = (
             self.app.migration_report(),
             home,

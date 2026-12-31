@@ -162,25 +162,46 @@ impl CommandRunner for SystemCommandRunner {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ProviderError {
-    #[error("{reason}")]
     Incomplete {
         packages: Vec<crate::model::Package>,
         reason: String,
     },
-    #[error("failed to execute `{program}`: {source}")]
     Exec {
         program: String,
-        #[source]
         source: std::io::Error,
     },
-    #[error("`{program}` exited with code {exit_code}: {stderr}")]
     CommandFailed {
         program: String,
         exit_code: i32,
         stderr: String,
     },
+}
+
+impl std::fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Incomplete { reason, .. } => f.write_str(reason),
+            Self::Exec { program, source } => {
+                write!(f, "failed to execute `{program}`: {source}")
+            }
+            Self::CommandFailed {
+                program,
+                exit_code,
+                stderr,
+            } => write!(f, "`{program}` exited with code {exit_code}: {stderr}"),
+        }
+    }
+}
+
+impl std::error::Error for ProviderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Exec { source, .. } => Some(source),
+            _ => None,
+        }
+    }
 }
 
 /// Keep the inventory when only the update query failed.
@@ -426,5 +447,15 @@ mod tests {
         let text = failed.to_string();
         assert!(text.contains("pacman -Qi"));
         assert!(text.contains("db locked"));
+    }
+
+    #[test]
+    fn an_exec_error_names_the_program_and_keeps_its_cause() {
+        let err = ProviderError::Exec {
+            program: "paru".to_string(),
+            source: std::io::Error::other("no such file"),
+        };
+        assert_eq!(err.to_string(), "failed to execute `paru`: no such file");
+        assert!(std::error::Error::source(&err).is_some());
     }
 }

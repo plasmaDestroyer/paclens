@@ -73,8 +73,8 @@ fn units(exe: &str, path: &str, every: &str, args: &[String]) -> (String, String
 }
 
 fn unit_dir() -> anyhow::Result<PathBuf> {
-    let dirs = directories::BaseDirs::new().context("no home directory")?;
-    Ok(dirs.config_dir().join("systemd/user"))
+    let dir = crate::dirs::config().context("no home directory")?;
+    Ok(dir.join("systemd/user"))
 }
 
 /// Files with these names that paclens did not write are somebody's own.

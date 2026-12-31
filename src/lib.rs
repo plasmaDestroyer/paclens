@@ -4,6 +4,7 @@
 pub mod analyzer;
 pub mod cli;
 pub mod config;
+mod dirs;
 pub mod executor;
 pub mod format;
 mod fuzzy;

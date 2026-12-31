@@ -546,7 +546,7 @@ mod tests {
         );
         assert!(
             !line("flatpak").ends_with('&'),
-            "design §11 — nothing privileged runs in the background:\n{text}"
+            "nothing privileged runs in the background:\n{text}"
         );
         let serial = render_plan(&plan, Some("sudo"), false, true, &plain());
         assert!(!serial.contains('&'), "{serial}");

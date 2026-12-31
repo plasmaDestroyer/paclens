@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
 use chrono::{DateTime, Timelike, Utc};
-use directories::ProjectDirs;
 
 use super::record::{Asked, PREFIX, Record};
 
@@ -97,11 +96,7 @@ impl UpdateLog {
         if cfg!(test) {
             return Some(std::env::temp_dir().join("paclens-test-logs"));
         }
-        Some(
-            ProjectDirs::from("", "", "paclens")?
-                .data_dir()
-                .join("logs"),
-        )
+        Some(crate::dirs::data()?.join("paclens/logs"))
     }
 
     fn latest_in(dir: &Path) -> Option<PathBuf> {
