@@ -174,12 +174,18 @@ impl LogTail {
         }
     }
 
-    /// Can what `path` gets now be seen? Not when it is unreadable or was
-    /// rotated away.
+    /// Can what `path` gets now be seen? Not when it is unreadable, was
+    /// rotated away or cut in place.
     pub(crate) fn follows(&self, path: &Path) -> bool {
-        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
-        let ours = self.file.as_ref().and_then(|f| f.metadata().ok());
-        ours.is_some() && ours.map(id) == std::fs::metadata(path).ok().map(id)
+        let Some(mut file) = self.file.as_ref() else {
+            return false;
+        };
+        let (Ok(ours), Ok(now), Ok(at)) =
+            (file.metadata(), fs::metadata(path), file.stream_position())
+        else {
+            return false;
+        };
+        (ours.dev(), ours.ino()) == (now.dev(), now.ino()) && now.len() >= at
     }
 
     pub(crate) fn read(&mut self) -> Vec<String> {
@@ -699,6 +705,9 @@ mod tests {
         fs::write(&path, "a\n").unwrap();
         let log = LogTail::open(&path);
         assert!(log.follows(&path));
+        fs::write(&path, "").unwrap();
+        assert!(!log.follows(&path), "cut in place");
+        fs::write(&path, "a\n").unwrap();
         fs::rename(&path, dir.join("pacman.log.1")).unwrap();
         assert!(!log.follows(&path));
         fs::write(&path, "b\n").unwrap();
