@@ -15,18 +15,31 @@ pub struct LoadedConfig {
     pub unknown_keys: Vec<String>,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum ConfigError {
-    #[error("not valid TOML")]
-    Parse(#[from] toml::de::Error),
+    Parse(toml::de::Error),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not valid TOML")
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let Self::Parse(err) = self;
+        Some(err)
+    }
 }
 
 /// Invalid enum values pass here and are handled by the typed accessors.
 pub fn parse_config(text: &str) -> Result<LoadedConfig, ConfigError> {
-    let deserializer = toml::Deserializer::parse(text)?;
+    let deserializer = toml::Deserializer::parse(text).map_err(ConfigError::Parse)?;
     let mut unknown_keys = Vec::new();
     let config =
-        serde_ignored::deserialize(deserializer, |path| unknown_keys.push(path.to_string()))?;
+        serde_ignored::deserialize(deserializer, |path| unknown_keys.push(path.to_string()))
+            .map_err(ConfigError::Parse)?;
     Ok(LoadedConfig {
         config,
         unknown_keys,
@@ -396,5 +409,12 @@ mod tests {
             loaded.unknown_keys.is_empty(),
             "the knob must be a known key"
         );
+    }
+
+    #[test]
+    fn a_parse_error_keeps_the_toml_error_as_its_cause() {
+        let err = parse_config("not toml").unwrap_err();
+        assert_eq!(err.to_string(), "not valid TOML");
+        assert!(std::error::Error::source(&err).is_some());
     }
 }
