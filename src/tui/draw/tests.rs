@@ -1292,7 +1292,7 @@ fn system_pane_shows_what_u_will_run() {
 }
 
 #[test]
-fn unknown_new_version_renders_as_a_question_mark() {
+fn an_unknown_new_version_says_newer() {
     let app = App::new(
         scan_with(vec![upd(
             "org.gnome.Calculator",
@@ -1304,7 +1304,7 @@ fn unknown_new_version_renders_as_a_question_mark() {
         AppOptions::test(),
     );
     let text = render(&app, 96, 24);
-    assert!(text.contains("49.2 -> ?"), "dangling arrow:\n{text}");
+    assert!(text.contains("49.2 -> newer"), "dangling arrow:\n{text}");
 }
 
 use crate::executor::{ExecutionReport, StepReport, StepStatus};

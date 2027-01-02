@@ -5,12 +5,17 @@ pub mod brew;
 pub mod cargo;
 pub mod flatpak;
 pub mod fwupd;
+pub mod gearlever;
+pub mod gh;
 pub mod gobin;
 pub mod mirror;
+pub mod mise;
 pub mod news;
 pub mod npm;
 pub mod pacman;
 pub mod pipx;
+pub mod pnpm;
+pub mod podman;
 mod pypi_index;
 pub mod rustup;
 pub mod search;
@@ -239,6 +244,13 @@ fn checked(
         });
     }
     Ok(out)
+}
+
+fn json<'a, T: serde::Deserialize<'a>>(from: &str, text: &'a str) -> Result<T, ProviderError> {
+    serde_json::from_str(text).map_err(|err| ProviderError::Incomplete {
+        packages: Vec::new(),
+        reason: format!("{from} gave an unexpected answer: {err}"),
+    })
 }
 
 pub fn binary_on_path(name: &str) -> bool {

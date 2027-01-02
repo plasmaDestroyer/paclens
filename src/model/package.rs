@@ -50,6 +50,32 @@ pub enum InstallReason {
     Unknown,
 }
 
+impl Package {
+    /// From a source that knows a name and a version; what it lists was asked for by name.
+    pub fn listed(source_id: SourceId, name: String, version: String) -> Self {
+        Package {
+            name,
+            version,
+            source_id,
+            install_reason: InstallReason::Explicit,
+            size_bytes: None,
+            description: None,
+            depends_on: Vec::new(),
+            required_by: Vec::new(),
+            optional_deps: Vec::new(),
+            provides: Vec::new(),
+            runtime: false,
+            flatpak_ref: None,
+            installation: None,
+            scope: None,
+            foreign: false,
+            signed: false,
+            packager: None,
+            repo_version: None,
+        }
+    }
+}
+
 /// One Flatpak runtime, as flatpak lists it for removal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeRef {

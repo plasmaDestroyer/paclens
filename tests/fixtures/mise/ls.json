@@ -1,0 +1,34 @@
+{
+  "jq": [
+    {
+      "version": "1.6",
+      "requested_version": "latest",
+      "install_path": "/home/u/.local/share/mise/installs/jq/1.6",
+      "source": {
+        "type": "mise.toml",
+        "path": "/home/u/.config/mise/config.toml"
+      },
+      "installed": true,
+      "active": true
+    },
+    {
+      "version": "1.7.1",
+      "install_path": "/home/u/.local/share/mise/installs/jq/1.7.1",
+      "installed": true,
+      "active": false
+    }
+  ],
+  "ripgrep": [
+    {
+      "version": "14.0.3",
+      "requested_version": "14",
+      "install_path": "/home/u/.local/share/mise/installs/ripgrep/14.0.3",
+      "source": {
+        "type": "mise.toml",
+        "path": "/home/u/.config/mise/config.toml"
+      },
+      "installed": true,
+      "active": true
+    }
+  ]
+}

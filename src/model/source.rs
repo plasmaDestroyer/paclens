@@ -113,6 +113,14 @@ pub enum SourceKind {
     GoBin,
     Uv,
     Pipx,
+    Pnpm,
+    /// Extensions of the GitHub CLI.
+    Gh,
+    Mise,
+    /// Containers podman updates by itself when told to.
+    Podman,
+    /// AppImages that Gear Lever looks after.
+    GearLever,
 }
 
 /// Claim only what the source records: a wrong claim makes `why` state something false.
@@ -190,6 +198,37 @@ impl SourceKind {
                 install_reason: true,
                 orphans: false,
                 removal_hint: Some("npm uninstall -g"),
+            },
+            SourceKind::Pnpm => SourceCapabilities {
+                dependency_graph: false,
+                install_reason: true,
+                orphans: false,
+                removal_hint: Some("pnpm remove -g"),
+            },
+            SourceKind::Gh => SourceCapabilities {
+                dependency_graph: false,
+                install_reason: true,
+                orphans: false,
+                removal_hint: Some("gh extension remove"),
+            },
+            SourceKind::Mise => SourceCapabilities {
+                dependency_graph: false,
+                install_reason: true,
+                orphans: false,
+                removal_hint: Some("mise uninstall"),
+            },
+            SourceKind::GearLever => SourceCapabilities {
+                dependency_graph: false,
+                install_reason: true,
+                orphans: false,
+                removal_hint: Some("gearlever --remove"),
+            },
+            // A container is a unit file of yours.
+            SourceKind::Podman => SourceCapabilities {
+                dependency_graph: false,
+                install_reason: true,
+                orphans: false,
+                removal_hint: None,
             },
             SourceKind::Fwupd => SourceCapabilities {
                 dependency_graph: false,

@@ -20,6 +20,13 @@ pub struct SimpleSource {
 }
 
 impl SimpleSource {
+    pub fn on_path(&self) -> bool {
+        match self.kind {
+            SourceKind::GearLever => super::gearlever::bin().is_some(),
+            _ => super::binary_on_path(self.bin),
+        }
+    }
+
     pub fn source_id(&self) -> SourceId {
         SourceId(self.id.to_string())
     }
@@ -78,6 +85,51 @@ pub const SIMPLE: &[SimpleSource] = &[
         enabled: |c| c.sources.npm,
         scan: super::npm::scan,
         update: Some(|| vec!["npm".into(), "update".into(), "-g".into()]),
+        refresh: None,
+    },
+    SimpleSource {
+        id: "pnpm",
+        kind: SourceKind::Pnpm,
+        bin: "pnpm",
+        enabled: |c| c.sources.pnpm,
+        scan: super::pnpm::scan,
+        update: Some(super::pnpm::update_command),
+        refresh: None,
+    },
+    SimpleSource {
+        id: "gh",
+        kind: SourceKind::Gh,
+        bin: "gh",
+        enabled: |c| c.sources.gh,
+        scan: super::gh::scan,
+        update: Some(super::gh::update_command),
+        refresh: None,
+    },
+    SimpleSource {
+        id: "mise",
+        kind: SourceKind::Mise,
+        bin: "mise",
+        enabled: |c| c.sources.mise,
+        scan: super::mise::scan,
+        update: Some(super::mise::update_command),
+        refresh: None,
+    },
+    SimpleSource {
+        id: "podman",
+        kind: SourceKind::Podman,
+        bin: "podman",
+        enabled: |c| c.sources.podman,
+        scan: super::podman::scan,
+        update: Some(super::podman::update_command),
+        refresh: None,
+    },
+    SimpleSource {
+        id: "gearlever",
+        kind: SourceKind::GearLever,
+        bin: "gearlever",
+        enabled: |c| c.sources.gearlever,
+        scan: super::gearlever::scan,
+        update: Some(super::gearlever::update_command),
         refresh: None,
     },
     SimpleSource {

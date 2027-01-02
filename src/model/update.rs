@@ -6,6 +6,7 @@ use super::SourceId;
 pub struct PendingUpdate {
     pub package_name: String,
     pub current_version: String,
+    /// Empty: there is an update, but the source does not say which version.
     pub available_version: String,
     pub source_id: SourceId,
     #[serde(default)]

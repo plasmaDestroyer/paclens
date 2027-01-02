@@ -1,0 +1,23 @@
+[
+  {
+    "path": "/home/u/pnpm/global/v11",
+    "private": true,
+    "dependencies": {
+      "@antfu/ni": {
+        "from": "@antfu/ni",
+        "version": "0.21.0",
+        "path": "/home/u/pnpm/global/v11/51397-18f6f145b0a6bfb1-1/node_modules/@antfu/ni"
+      },
+      "cowsay": {
+        "from": "cowsay",
+        "version": "1.5.0",
+        "path": "/home/u/pnpm/global/v11/51397-18f6f1455a284376-0/node_modules/cowsay"
+      },
+      "is-odd": {
+        "from": "is-odd",
+        "version": "3.0.1",
+        "path": "/home/u/pnpm/global/v11/51397-18f6f1461324583a-2/node_modules/is-odd"
+      }
+    }
+  }
+]

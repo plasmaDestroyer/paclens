@@ -200,6 +200,9 @@ impl ScanResult {
         if step.source_id == super::SourceId::pacman() && self.distro == super::Distro::Garuda {
             return Some("answers some of pacman's questions itself".into());
         }
+        if step.source_id.as_str() == "podman" {
+            return Some("restarts the containers it updates".into());
+        }
         if step.source_id != super::SourceId::flatpak() {
             return None;
         }

@@ -1,0 +1,16 @@
+{
+  "cowsay": {
+    "current": "1.5.0",
+    "latest": "1.6.0",
+    "wanted": "1.5.0",
+    "isDeprecated": false,
+    "dependencyType": "dependencies"
+  },
+  "@antfu/ni": {
+    "current": "0.21.0",
+    "latest": "30.7.0",
+    "wanted": "0.21.0",
+    "isDeprecated": false,
+    "dependencyType": "dependencies"
+  }
+}

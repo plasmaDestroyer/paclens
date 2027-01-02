@@ -136,7 +136,7 @@ pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult
             && crate::providers::binary_on_path(crate::providers::cargo::CARGO_BIN),
         simple: simple_mask(|s| {
             (s.enabled)(config)
-                && binary_on_path(s.bin)
+                && s.on_path()
                 && (s.kind != SourceKind::GoBin || crate::providers::gobin::present(runner))
         }),
     };
@@ -178,7 +178,7 @@ fn scan_inner(
     let checkupdates = crate::providers::binary_on_path(pacman::CHECKUPDATES_BIN);
     // Without cargo nothing could update or remove what its record lists.
     let cargo_available = crate::providers::binary_on_path(crate::providers::cargo::CARGO_BIN);
-    let simple_available = simple_mask(|s| binary_on_path(s.bin));
+    let simple_available = simple_mask(SimpleSource::on_path);
     let helper = aur::detect(&config.general.aur_helper);
     match &helper {
         aur::HelperChoice::FellBack { configured, to } => tracing::warn!(

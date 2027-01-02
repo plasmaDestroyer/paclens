@@ -657,7 +657,9 @@ mod tests {
     #[test]
     fn graphless_inventory_cannot_prove_safety() {
         use crate::model::SourceKind::*;
-        for kind in [Brew, Cargo, Rustup, Fwupd, Npm, GoBin, Uv, Pipx] {
+        for kind in [
+            Brew, Cargo, Rustup, Fwupd, Npm, GoBin, Uv, Pipx, Pnpm, Gh, Mise, Podman, GearLever,
+        ] {
             let mut s = scan();
             s.sources[0].kind = kind;
             let WhyReport::Found(d) = why(&s, &DepGraph::build(&s), "scripter", 20) else {

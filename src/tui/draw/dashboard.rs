@@ -578,7 +578,8 @@ pub(super) fn version_spans(
     width: usize,
 ) -> Vec<Span<'static>> {
     let arrow = format!(" {} ", t.glyphs.arrow);
-    let new_w = new.chars().count().max(1);
+    // A source may know that there is an update and not which.
+    let new_w = new.chars().count().max(if new.is_empty() { 5 } else { 1 });
     let old_w = old.chars().count() + arrow.chars().count();
     let room = width.saturating_sub(new_w + 1);
     let show_old = name.chars().count() + old_w <= room;
@@ -600,7 +601,7 @@ pub(super) fn version_spans(
 
 pub(super) fn changed_version(t: &Theme, old: &str, new: &str) -> Vec<Span<'static>> {
     if new.is_empty() {
-        return vec![Span::styled("?", t.dim)];
+        return vec![Span::styled("newer", t.accent)];
     }
     let (same, changed) = new.split_at(same_version_start(old, new));
     vec![

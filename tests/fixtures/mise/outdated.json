@@ -1,0 +1,26 @@
+{
+  "jq": {
+    "name": "jq",
+    "requested": "latest",
+    "current": "1.6",
+    "bump": null,
+    "latest": "1.8.2",
+    "release_url": "https://github.com/jqlang/jq/releases/tag/jq-1.8.2",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/u/.config/mise/config.toml"
+    }
+  },
+  "ripgrep": {
+    "name": "ripgrep",
+    "requested": "14",
+    "current": "14.0.3",
+    "bump": null,
+    "latest": "14.1.1",
+    "release_url": "https://github.com/BurntSushi/ripgrep/releases/tag/14.1.1",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/u/.config/mise/config.toml"
+    }
+  }
+}

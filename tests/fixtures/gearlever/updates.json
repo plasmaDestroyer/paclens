@@ -1,0 +1,1 @@
+{"schema_version": 1, "updates": [{"name": "Neovim (v0.11.0)", "path": "/home/u/AppImages/neovim.appimage", "desktop_id": "neovim.desktop", "current_version": "v0.11.0", "available_version": "v0.13.0", "download_size": null, "manager": "GithubUpdater", "embedded_source": true, "running": false}]}

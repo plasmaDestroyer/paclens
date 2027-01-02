@@ -81,6 +81,21 @@ gobin   = true
 # Reported latest versions are candidates, not guaranteed transaction results.
 npm     = true
 
+# Packages installed with `pnpm add -g`. Updates go to the newest version and may cross majors.
+pnpm    = true
+
+# Extensions of the GitHub CLI. GitHub does not check what they contain.
+gh      = true
+
+# Tools from mise's global config, within the versions it names.
+mise    = true
+
+# Containers with AutoUpdate=registry in a unit of yours. An update restarts them.
+podman  = true
+
+# AppImages that Gear Lever (native or Flatpak) looks after.
+gearlever = true
+
 # Firmware through fwupd: reported, never in the update plan. Run fwupdmgr update yourself.
 fwupd   = true
 
@@ -241,6 +256,7 @@ notify_reboot = true
 # Sources whose failure should not fail the run (#23): the failed step still
 # shows, marked ignored, in the report, the dashboard and the log, but
 # `paclens update` exits 0 if nothing else failed. Ids: aur, flatpak, cargo,
-# rustup, brew, uv, pipx, gobin, npm. Never pacman — a failed system upgrade always
+# rustup, brew, uv, pipx, gobin, npm, pnpm, gh, mise, podman,
+# gearlever. Never pacman — a failed system upgrade always
 # fails the run.
 ignore_failures = []

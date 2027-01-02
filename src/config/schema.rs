@@ -51,6 +51,11 @@ pub struct Sources {
     pub pipx: bool,
     pub gobin: bool,
     pub npm: bool,
+    pub pnpm: bool,
+    pub gh: bool,
+    pub mise: bool,
+    pub podman: bool,
+    pub gearlever: bool,
     pub fwupd: bool,
 }
 
@@ -244,6 +249,11 @@ impl Default for Sources {
             pipx: true,
             gobin: true,
             npm: true,
+            pnpm: true,
+            gh: true,
+            mise: true,
+            podman: true,
+            gearlever: true,
             fwupd: true,
         }
     }
@@ -491,7 +501,20 @@ impl Config {
 
 /// Sources with a possible update step. npm also requires a private prefix.
 const UPDATABLE: &[&str] = &[
-    "aur", "flatpak", "cargo", "rustup", "brew", "uv", "pipx", "gobin", "npm",
+    "aur",
+    "flatpak",
+    "cargo",
+    "rustup",
+    "brew",
+    "uv",
+    "pipx",
+    "gobin",
+    "npm",
+    "pnpm",
+    "gh",
+    "mise",
+    "podman",
+    "gearlever",
 ];
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]

@@ -275,7 +275,7 @@ pub fn only_packages(
                     )));
                 }
                 // These end in "everything": `-a`, `--all`.
-                Some(SourceKind::Cargo | SourceKind::Uv) => {
+                Some(SourceKind::Cargo | SourceKind::Uv | SourceKind::Gh) => {
                     step.command.pop();
                 }
                 Some(SourceKind::Pipx) => {
@@ -290,7 +290,13 @@ pub fn only_packages(
                                 .is_some_and(|root| step.command == flatpak::update_command(root))
                     })
                 }),
-                Some(SourceKind::Brew | SourceKind::Rustup | SourceKind::Npm) => {}
+                Some(
+                    SourceKind::Brew
+                    | SourceKind::Rustup
+                    | SourceKind::Npm
+                    | SourceKind::Pnpm
+                    | SourceKind::Mise,
+                ) => {}
                 _ => {
                     let why = format!("{id} can only be updated as a whole");
                     return Err(Kind::Usage.stop(why));
@@ -892,6 +898,9 @@ mod tests {
             source(SourceId::pipx(), SourceKind::Pipx, true),
             source(SourceId::npm(), SourceKind::Npm, true),
             source(SourceId::brew(), SourceKind::Brew, true),
+            source(SourceId("pnpm".into()), SourceKind::Pnpm, true),
+            source(SourceId("gh".into()), SourceKind::Gh, true),
+            source(SourceId("mise".into()), SourceKind::Mise, true),
         ];
         s.npm_prefix = Some(Ok("/p".into()));
         let picks = |ids: &[SourceId]| {
@@ -905,6 +914,9 @@ mod tests {
             SourceId::uv(),
             SourceId::pipx(),
             SourceId::npm(),
+            SourceId("pnpm".into()),
+            SourceId("gh".into()),
+            SourceId("mise".into()),
         ];
         let plan = only_packages(all, &s, &picks(&ids)).unwrap();
         let commands: Vec<String> = plan.steps.iter().map(|s| s.command.join(" ")).collect();
@@ -916,6 +928,9 @@ mod tests {
                 "pipx upgrade a b",
                 "npm update -g --prefix /p a b",
                 "brew upgrade",
+                "pnpm update -g --latest a b",
+                "gh extension upgrade a b",
+                "mise upgrade --global a b",
             ]
         );
     }
