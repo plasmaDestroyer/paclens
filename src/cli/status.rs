@@ -328,7 +328,7 @@ fn render_status_since(
     out.push_str(&format!("{}\n", summary));
 
     out.push_str(&s.dim(&format!(
-        "  {:<8} {:>9}  {:>7}  {}",
+        "  {:<9} {:>9}  {:>7}  {}",
         "SOURCE", "INSTALLED", "UPDATES", "STATUS"
     )));
     out.push('\n');
@@ -471,7 +471,7 @@ fn render_row_because(
             (false, false, None) => s.unavailable(),
         }
     };
-    format!("  {name:<8} {installed}  {updates}  {status}")
+    format!("  {name:<9} {installed}  {updates}  {status}")
 }
 
 #[cfg(test)]
