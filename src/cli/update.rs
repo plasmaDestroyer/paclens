@@ -240,8 +240,12 @@ pub fn unattended_plan(
     tool: Option<&str>,
 ) -> ActionPlan {
     let mut plan = planner::plan_full_upgrade(scan, |id| filter.allows(id));
-    plan.steps
-        .retain(|step| executor::runs_in_background(step, tool));
+    // Updating the system's Flatpaks takes no password, but the timer only ever had a yes for yours.
+    let yours = crate::providers::flatpak::update_command("user");
+    plan.steps.retain(|step| {
+        executor::runs_in_background(step, tool)
+            && (step.source_id != SourceId::flatpak() || step.command.starts_with(&yours))
+    });
     plan
 }
 
@@ -689,6 +693,17 @@ mod tests {
         assert!(text.contains("flatpak update --user"), "{text}");
         assert!(text.contains("  flatpak update --system"), "{text}");
         assert!(!text.contains('\u{1b}'), "no ANSI in the plain styler");
+    }
+
+    #[test]
+    fn the_timer_never_touches_system_flatpaks() {
+        let plan = unattended_plan(&scan(Vec::new()), &Default::default(), Some("sudo"));
+        let flatpak = plan
+            .steps
+            .iter()
+            .filter(|s| s.source_id == SourceId::flatpak());
+        let commands: Vec<String> = flatpak.map(|s| s.command.join(" ")).collect();
+        assert_eq!(commands, ["flatpak update --user --noninteractive"]);
     }
 
     #[test]
