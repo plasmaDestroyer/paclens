@@ -65,7 +65,8 @@ pub fn load_shown(
         None => tracing::info!("using cached scan"),
         Some(reason) => tracing::info!(reason, "cache stale; re-scanning"),
     }
-    if stale == Some(cache::OTHER_SCHEMA) {
+    // Another distro has other commands; an older version of paclens did not know any.
+    if stale == Some(cache::OTHER_SCHEMA) || scan.distro != distro() {
         return Ok(None);
     }
     crate::analyzer::shadows::resolve(&mut scan.shadows, &reader_path(), executable_in);

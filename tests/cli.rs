@@ -853,6 +853,25 @@ fi
 }
 
 #[test]
+fn a_scan_of_another_distro_is_made_again() {
+    let home = sandbox("other-distro");
+    let scanned = || {
+        let out = run(&home, &["status", "--format", "json"]);
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        json["scanned_at"].to_string()
+    };
+    let first = scanned();
+    assert_eq!(scanned(), first, "the saved scan");
+    let file = home.join("cache/paclens/scan.toml");
+    let text = std::fs::read_to_string(&file).expect("scan");
+    let line = text.lines().find(|l| l.starts_with("distro = "));
+    let line = line.expect("the scan names its distro").to_string();
+    std::fs::write(&file, text.replace(&line, "distro = \"garuda\"")).expect("write");
+    assert_ne!(scanned(), first);
+    std::fs::remove_dir_all(home).expect("cleanup");
+}
+
+#[test]
 fn check_rejects_schema_21_with_pending_update() {
     let home = sandbox("schema-21");
     let dir = home.join("cache/paclens");

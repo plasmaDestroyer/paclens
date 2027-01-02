@@ -215,6 +215,7 @@ pub fn prepare(
         helper: scan.aur_helper.helper(),
         npm_prefix: scan.npm_prefix.clone().and_then(Result::ok),
         upgrade: system && (upgrade || pending > 0),
+        ..InstallContext::here()
     };
     if context.upgrade
         && let Some(updater) = scan.distro.updater()

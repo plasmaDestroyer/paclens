@@ -184,6 +184,7 @@ fn locate_apps(
 }
 
 pub fn rebuild(config: &Config, names: &[String], stdin_is_tty: bool) -> anyhow::Result<()> {
+    super::pacman::not_an_image(scanner::distro())?;
     anyhow::ensure!(
         stdin_is_tty,
         Kind::NeedsPerson.stop("rebuild needs a terminal for the helper's prompts")

@@ -16,7 +16,8 @@ pub enum Distro {
 }
 
 impl Distro {
-    /// `has`: whether a program is on PATH. An updater that is missing cannot be run.
+    /// `has`: whether a program is on PATH. A missing updater makes the step fail; pacman alone is
+    /// not an answer there.
     pub fn of(os_release: &str, has: impl Fn(&str) -> bool) -> Self {
         let id = os_release
             .lines()
@@ -25,10 +26,11 @@ impl Distro {
             .trim_matches(['"', '\'']);
         match id {
             "steamos" | "blendos" => Self::Image,
-            "garuda" if has("garuda-update") => Self::Garuda,
+            "garuda" => Self::Garuda,
             "manjaro" | "manjaro-arm" | "artix" => Self::OwnRepos,
-            // Omarchy may still call itself Arch.
-            "omarchy" | "arch" if has("omarchy") => Self::Omarchy,
+            "omarchy" => Self::Omarchy,
+            // It may still call itself Arch.
+            "arch" if has("omarchy") => Self::Omarchy,
             _ => Self::Arch,
         }
     }
@@ -49,7 +51,7 @@ mod tests {
     use super::*;
 
     fn of(text: &str) -> Distro {
-        Distro::of(text, |bin| bin == "garuda-update")
+        Distro::of(text, |_| false)
     }
 
     #[test]
@@ -64,8 +66,8 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_updater_leaves_pacman() {
-        assert_eq!(Distro::of("ID=garuda", |_| false), Distro::Arch);
+    fn omarchy_is_known_by_its_name_or_its_program() {
+        assert_eq!(of("ID=omarchy"), Distro::Omarchy);
         assert_eq!(Distro::of("ID=arch", |b| b == "omarchy"), Distro::Omarchy);
     }
 

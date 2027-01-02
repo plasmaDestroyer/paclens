@@ -21,6 +21,18 @@ pub fn scan(
     if packages.is_empty() {
         return Ok(Default::default());
     }
+    // The dry run calls an extension up to date when GitHub does not answer.
+    let left = ["api", "rate_limit", "--jq", ".resources.core.remaining"];
+    let reached = checked(runner, "gh", &left, 0).and_then(|o| match o.stdout.trim() {
+        "0" => Err(ProviderError::Incomplete {
+            packages: Vec::new(),
+            reason: "GitHub's request limit is used up".into(),
+        }),
+        _ => Ok(()),
+    });
+    if let Err(err) = reached {
+        return with_updates(packages, Err(err));
+    }
     let args = ["extension", "upgrade", "--all", "--dry-run"];
     let updates = checked(runner, "gh", &args, 0).map(|o| parse_updates(&o.stdout));
     with_updates(packages, updates)
@@ -61,15 +73,30 @@ mod tests {
     use super::*;
     use crate::providers::test_support::MockRunner;
 
+    const LEFT: &str = "gh api rate_limit --jq .resources.core.remaining";
+
+    #[test]
+    fn no_answer_from_github_is_not_up_to_date() {
+        let list = include_str!("../../tests/fixtures/gh/list.txt");
+        for (out, code) in [("0\n", 0), ("", 1)] {
+            let runner = MockRunner::new()
+                .with("gh extension list", list, 0)
+                .with(LEFT, out, code);
+            let Err(ProviderError::Incomplete { packages, .. }) = scan(&runner) else {
+                panic!("GitHub was not reached");
+            };
+            assert_eq!(packages.len(), 2);
+        }
+    }
+
     #[test]
     fn a_dry_run_names_both_versions() {
         let list = include_str!("../../tests/fixtures/gh/list.txt");
         let dry = include_str!("../../tests/fixtures/gh/dry_run.txt");
-        let runner = MockRunner::new().with("gh extension list", list, 0).with(
-            "gh extension upgrade --all --dry-run",
-            dry,
-            0,
-        );
+        let runner = MockRunner::new()
+            .with("gh extension list", list, 0)
+            .with(LEFT, "4990\n", 0)
+            .with("gh extension upgrade --all --dry-run", dry, 0);
         let (packages, updates) = scan(&runner).unwrap();
         let rows: Vec<_> = packages.iter().map(|p| (&*p.name, &*p.version)).collect();
         assert_eq!(rows, [("gh-branch", "b2e79733"), ("gh-dash", "v4.5.0")]);

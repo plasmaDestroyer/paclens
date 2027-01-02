@@ -3,8 +3,9 @@ use std::path::Path;
 use crate::analyzer::{DepGraph, Verdict, WhyDetail, WhyReport, why_package};
 use crate::cli::output::Kind;
 use crate::model::{
-    ActionKind, ActionPlan, ActionStep, Confidence, Direction, FlatpakScope, MigrationReport,
-    OverlapCandidate, Package, PathKind, PathMapping, ScanResult, SourceId, SourceKind,
+    ActionKind, ActionPlan, ActionStep, Confidence, Direction, Distro, FlatpakScope,
+    MigrationReport, OverlapCandidate, Package, PathKind, PathMapping, ScanResult, SourceId,
+    SourceKind,
 };
 use crate::providers::{aur, cargo, flatpak, pacman};
 
@@ -94,18 +95,21 @@ pub fn with_restarts(
 /// Plans every available source without a look at what is pending: the tools check for themselves,
 /// and a cached list may be old.
 pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bool) -> ActionPlan {
-    let over_ssh = !cfg!(test) && std::env::var_os("SSH_CONNECTION").is_some();
-    full_upgrade(scan, is_enabled, over_ssh)
+    full_upgrade(scan, is_enabled, over_ssh())
 }
 
-/// The system's own Flatpak service updates without root, and sees the apps in your home that still
+/// The system's own Flatpak service works without root, and sees the apps in your home that still
 /// need a runtime; under sudo flatpak looks in root's home. Over SSH that service refuses.
+fn over_ssh() -> bool {
+    !cfg!(test) && std::env::var_os("SSH_CONNECTION").is_some()
+}
+
 fn full_upgrade(
     scan: &ScanResult,
     is_enabled: impl Fn(&SourceId) -> bool,
     over_ssh: bool,
 ) -> ActionPlan {
-    let mut steps = Vec::new();
+    let mut steps: Vec<ActionStep> = Vec::new();
 
     for source in &scan.sources {
         if !source.available || !is_enabled(&source.id) {
@@ -132,6 +136,23 @@ fn full_upgrade(
             }],
             // Never under sudo: the helper builds as the user and elevates for the install itself.
             SourceKind::Aur => match scan.aur_helper.helper() {
+                // Omarchy's updater does both, once.
+                Some(_) if scan.distro == Distro::Omarchy => {
+                    let system = |s: &&mut ActionStep| s.source_id == SourceId::pacman();
+                    if let Some(step) = steps.iter_mut().find(system) {
+                        step.targets.extend(targets);
+                        continue;
+                    }
+                    vec![Built {
+                        command: scan.distro.updater().unwrap_or_default(),
+                        privileged: false,
+                        interactive: true,
+                        system_db: true,
+                        after: None,
+                        targets,
+                        label: source.id.to_string(),
+                    }]
+                }
                 Some(helper) => vec![Built {
                     command: aur::update_command(helper),
                     privileged: false,
@@ -304,6 +325,21 @@ pub fn only_packages(
             }
             step.command.extend(names.iter().cloned());
             step.targets = names;
+        }
+        // `gh` takes one name.
+        if kind == Some(&SourceKind::Gh) {
+            let one = |step: &ActionStep, name: &String| {
+                let mut step = step.clone();
+                step.command.truncate(3);
+                step.command.push(name.clone());
+                step.targets = vec![name.clone()];
+                step
+            };
+            let split = |step: ActionStep| match &step.source_id == id {
+                true => step.targets.iter().map(|n| one(&step, n)).collect(),
+                false => vec![step],
+            };
+            plan.steps = plan.steps.into_iter().flat_map(split).collect();
         }
         // With no name left the command would update everything.
         plan.steps
@@ -484,6 +520,17 @@ pub struct InstallContext {
     pub npm_prefix: Option<String>,
     /// A package from a newer database than the rest of the system is a partial upgrade.
     pub upgrade: bool,
+    /// See [`over_ssh`].
+    pub over_ssh: bool,
+}
+
+impl InstallContext {
+    pub fn here() -> Self {
+        Self {
+            over_ssh: over_ssh(),
+            ..Self::default()
+        }
+    }
 }
 
 /// One command per tool; the ones that take a single name get one each.
@@ -495,6 +542,7 @@ pub fn plan_install(
     let mut steps: Vec<ActionStep> = Vec::new();
     // pacman first, the way an update runs them. It also goes when only the system needs updating.
     let mut add = |id: &SourceId, base: Vec<String>, name: String, target: Option<&str>| {
+        let root = context.over_ssh && base.iter().any(|w| w == FlatpakScope::System.flag());
         let system = id.in_system_db();
         let same = |s: &&mut ActionStep| &s.source_id == id && s.command.starts_with(&base);
         let one_each = [SourceId::uv(), SourceId::pipx()].contains(id);
@@ -510,7 +558,7 @@ pub fn plan_install(
             kind: ActionKind::Install,
             label: format!("{id} · install"),
             targets: vec![name],
-            privileged: *id == SourceId::pacman(),
+            privileged: *id == SourceId::pacman() || root,
             // These list what comes along and ask. The others just start.
             interactive: system || *id == SourceId::flatpak(),
             system_db: system,
@@ -613,7 +661,7 @@ pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String>
             kind: ActionKind::Remove,
             targets: vec![target],
             command,
-            privileged: system,
+            privileged: system || over_ssh() && flatpak_root(pkg) != Some("user"),
             interactive: true,
             system_db: system,
             after: None,
@@ -929,7 +977,8 @@ mod tests {
                 "npm update -g --prefix /p a b",
                 "brew upgrade",
                 "pnpm update -g --latest a b",
-                "gh extension upgrade a b",
+                "gh extension upgrade a",
+                "gh extension upgrade b",
                 "mise upgrade --global a b",
             ]
         );
@@ -1233,10 +1282,47 @@ mod tests {
     }
 
     #[test]
+    fn omarchy_updates_the_system_and_the_aur_once() {
+        let mut s = scan();
+        s.distro = Distro::Omarchy;
+        s.aur_helper = aur::HelperChoice::Detected(aur::AurHelper::Yay);
+        s.sources = vec![
+            source(SourceId::pacman(), SourceKind::Pacman, true),
+            source(SourceId::aur(), SourceKind::Aur, true),
+        ];
+        for picked in [vec!["pacman", "aur"], vec!["pacman"], vec!["aur"]] {
+            let plan = plan_full_upgrade(&s, |id| picked.contains(&id.as_str()));
+            assert_eq!(plan.steps.len(), 1, "{picked:?}");
+            assert_eq!(plan.steps[0].command, ["omarchy", "update"]);
+            assert!(plan.steps[0].elevates());
+            assert!(s.step_note(&plan.steps[0]).unwrap().contains("the AUR"));
+        }
+    }
+
+    #[test]
+    fn over_ssh_a_system_flatpak_installs_as_root() {
+        let mut hit = found(SourceId::flatpak(), "org.a.B", "flathub");
+        for (scope, over_ssh, root) in [
+            (FlatpakScope::System, true, true),
+            (FlatpakScope::System, false, false),
+            (FlatpakScope::User, true, false),
+        ] {
+            hit.scope = Some(scope);
+            let context = InstallContext {
+                over_ssh,
+                ..InstallContext::default()
+            };
+            let plan = plan_install(std::slice::from_ref(&hit), &context).unwrap();
+            assert_eq!(plan.steps[0].privileged, root, "{scope:?} {over_ssh}");
+        }
+    }
+
+    #[test]
     fn a_flatpak_step_names_what_it_removes() {
         let gone = |installation: &str, name: &str| crate::model::RuntimeRef {
             installation: installation.into(),
             name: name.into(),
+            arch: String::new(),
             branch: "47".into(),
         };
         let mut s = scan();
@@ -1805,7 +1891,7 @@ mod tests {
         let context = InstallContext {
             helper: Some(aur::AurHelper::Paru),
             npm_prefix: Some("/home/me/.npm".into()),
-            upgrade: false,
+            ..InstallContext::default()
         };
         let mut yours = found(SourceId::flatpak(), "org.a.B", "own");
         yours.scope = Some(crate::model::FlatpakScope::User);

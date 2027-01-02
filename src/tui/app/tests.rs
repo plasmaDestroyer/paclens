@@ -1467,6 +1467,7 @@ fn cleanup_scan() -> ScanResult {
     s.flatpak_unused = vec![crate::model::RuntimeRef {
         installation: "system".into(),
         name: "org.kde.Platform".into(),
+        arch: String::new(),
         branch: "6.8".into(),
     }];
     let mut used_rt = pkg("org.gnome.Platform", SourceId::flatpak());

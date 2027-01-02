@@ -192,6 +192,15 @@ impl ScanResult {
         self.packages.iter().filter(unused).collect()
     }
 
+    /// The unused runtimes this Flatpak update takes away, as flatpak listed them.
+    pub fn removed_by(&self, step: &super::ActionStep) -> Vec<&super::RuntimeRef> {
+        let here = |r: &&super::RuntimeRef| {
+            let whole = crate::providers::flatpak::update_command(&r.installation);
+            step.kind == super::ActionKind::Update && step.command.starts_with(&whole)
+        };
+        self.flatpak_removes.iter().flatten().filter(here).collect()
+    }
+
     /// What the tool does beyond what its command says.
     pub fn step_note(&self, step: &super::ActionStep) -> Option<String> {
         if step.kind != super::ActionKind::Update {
@@ -200,20 +209,19 @@ impl ScanResult {
         if step.source_id == super::SourceId::pacman() && self.distro == super::Distro::Garuda {
             return Some("answers some of pacman's questions itself".into());
         }
+        if step.system_db && self.distro == super::Distro::Omarchy {
+            return Some("updates the system and the AUR, whichever is selected".into());
+        }
         if step.source_id.as_str() == "podman" {
             return Some("restarts the containers it updates".into());
         }
         if step.source_id != super::SourceId::flatpak() {
             return None;
         }
-        let Some(all) = &self.flatpak_removes else {
-            return Some("may also remove unused end-of-life runtimes and old drivers".into());
-        };
-        let here = |r: &&super::RuntimeRef| {
-            let whole = crate::providers::flatpak::update_command(&r.installation);
-            step.command.starts_with(&whole)
-        };
-        let goes: Vec<_> = all.iter().filter(here).collect();
+        if self.flatpak_removes.is_none() {
+            return Some("may also remove unused end-of-life runtimes and old drivers, and replace renamed apps".into());
+        }
+        let goes = self.removed_by(step);
         let keep = crate::providers::flatpak::pin_command(goes.first()?).join(" ");
         let titles: Vec<String> = goes.iter().map(|r| r.title()).collect();
         Some(format!(
@@ -284,9 +292,12 @@ impl ScanResult {
             return Some(format!("{id}: scan failed - {error}"));
         }
         if self.system_left_out(id) {
-            return Some(format!(
-                "{id}: the system updates as one image, not through paclens"
-            ));
+            return Some(match self.distro {
+                super::Distro::Image => {
+                    format!("{id}: the system updates as one image, not through paclens")
+                }
+                _ => format!("{id}: paclens does not update the packages of this system"),
+            });
         }
         if id == &super::SourceId::aur() {
             return self.aur_helper.note();

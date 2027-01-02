@@ -15,6 +15,7 @@ pub mod planner;
 mod providers;
 pub use providers::SystemCommandRunner;
 pub use providers::aur::{AurHelper, HelperChoice};
+pub use providers::flatpak::pin_command;
 pub mod scanner;
 pub mod skin;
 mod tui;

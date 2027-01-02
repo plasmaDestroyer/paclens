@@ -127,6 +127,7 @@ mod tests {
         );
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].package_name, "neovim");
+        assert_eq!(updates[0].available_version, "", "it does not say which");
     }
 
     #[test]

@@ -980,11 +980,7 @@ mod tests {
         let mut picks = three();
         picks.truncate(1);
         picks.extend(["uv", "pipx", "cargo"].map(|id| hit(SourceId(id.into()), "x")));
-        let context = crate::planner::InstallContext {
-            helper: None,
-            npm_prefix: None,
-            upgrade: false,
-        };
+        let context = crate::planner::InstallContext::default();
         let plan = crate::planner::plan_install(&picks, &context).unwrap();
         let lanes = crate::executor::background_lanes(&plan, Some("sudo"));
         for (i, step) in plan.steps.iter().enumerate() {

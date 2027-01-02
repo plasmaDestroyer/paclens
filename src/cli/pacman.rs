@@ -12,6 +12,14 @@ use crate::scanner::cache::{Cache, cache_dir};
 use crate::update_view::live::{ViewOptions, ViewRunner};
 
 /// No outer `sudo -v`: sudo caches per tty and pacman gets its own pty, so it would ask twice.
+/// Refuses what would change packages of a system that comes as one image.
+pub fn not_an_image(distro: Distro) -> anyhow::Result<()> {
+    let why =
+        "refused: this system updates as one image, and the next one drops what pacman changed";
+    anyhow::ensure!(distro != Distro::Image, Kind::Refused.stop(why));
+    Ok(())
+}
+
 pub fn run(
     config: &Config,
     args: &[String],
@@ -21,11 +29,7 @@ pub fn run(
     let upgrades = check(args).map_err(|reason| {
         Kind::Refused.stop(format!("refused: {reason} — run pacman directly for this"))
     })?;
-    if crate::scanner::distro() == Distro::Image {
-        let why =
-            "refused: this system updates as one image, and the next one drops what pacman changed";
-        return Err(Kind::Refused.stop(why));
-    }
+    not_an_image(crate::scanner::distro())?;
     if !stdin_is_tty {
         return Err(Kind::NeedsPerson.stop("pacman needs a terminal for its own prompts"));
     }

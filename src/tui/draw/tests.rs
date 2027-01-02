@@ -2962,6 +2962,7 @@ fn cleanup_screen_shows_orphans_cache_and_suggestions() {
     s.flatpak_unused = vec![crate::model::RuntimeRef {
         installation: "system".into(),
         name: "org.kde.Platform".into(),
+        arch: String::new(),
         branch: "6.8".into(),
     }];
     s.packages = vec![orphan, rt];

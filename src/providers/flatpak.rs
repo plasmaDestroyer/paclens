@@ -28,7 +28,7 @@ pub fn pin_command(runtime: &RuntimeRef) -> Vec<String> {
         FLATPAK_BIN.to_string(),
         "pin".to_string(),
         flag(&runtime.installation),
-        format!("{}//{}", runtime.name, runtime.branch),
+        format!("{}/{}/{}", runtime.name, runtime.arch, runtime.branch),
     ]
 }
 
@@ -117,6 +117,10 @@ impl FlatpakProvider<'_> {
     pub fn update_removes(&self, installation: &str) -> Option<Vec<RuntimeRef>> {
         let flag = flag(installation);
         let out = self.runner.run(FLATPAK_BIN, &["update", &flag]).ok()?;
+        // A renamed app: here the question got a no, and the update itself says yes.
+        if out.stdout.contains("in favor of") || out.stdout.contains("Replace?") {
+            return None;
+        }
         let looked = out.stdout.contains("Nothing to update") || out.stdout.contains("[Y/n]");
         looked.then(|| parse_removals(&out.stdout, installation))
     }
@@ -149,18 +153,24 @@ impl FlatpakProvider<'_> {
     }
 }
 
-/// Rows read ` 1.`, state, id, branch, operation: `r` is a removal.
+/// Rows read ` 1.`, state, id, branch, operation: `r` is a removal. With a ref of another
+/// architecture among them, each has its architecture before the branch.
 fn parse_removals(stdout: &str, installation: &str) -> Vec<RuntimeRef> {
-    let rows = stdout.lines().map(|l| l.split('\t').collect::<Vec<_>>());
-    rows.filter_map(|cols| match cols[..] {
-        [_, _, name, branch, op, ..] if op.trim() == "r" => Some(RuntimeRef {
+    let removal = |line: &str| {
+        let cols: Vec<&str> = line.split('\t').map(str::trim).collect();
+        let (name, arch, branch) = match cols[..] {
+            [_, _, name, branch, "r", ..] => (name, "", branch),
+            [_, _, name, arch, branch, "r", ..] => (name, arch, branch),
+            _ => return None,
+        };
+        Some(RuntimeRef {
             installation: installation.to_string(),
-            name: name.trim().to_string(),
-            branch: branch.trim().to_string(),
-        }),
-        _ => None,
-    })
-    .collect()
+            name: name.to_string(),
+            arch: arch.to_string(),
+            branch: branch.to_string(),
+        })
+    };
+    stdout.lines().filter_map(removal).collect()
 }
 
 fn parse_scope(installation: &str) -> FlatpakScope {
@@ -502,6 +512,7 @@ mod tests {
             .map(|theme| RuntimeRef {
                 installation: installation.into(),
                 name: format!("org.gtk.Gtk3theme.{theme}"),
+                arch: String::new(),
                 branch: "3.22".into(),
             })
             .into()
@@ -525,6 +536,22 @@ mod tests {
         assert_eq!(provider.update_removes("system"), Some(Vec::new()));
         assert_eq!(provider.update_removes("a"), None, "it never got to a list");
         assert_eq!(provider.update_removes("b"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn another_architecture_moves_the_columns() {
+        let text =
+            " 1.\t   \torg.a\ti386\t47\tr\n 2.\t   \torg.b\tx86_64\t48\tu\tflathub\t< 1 kB\n";
+        let found = parse_removals(text, "user");
+        assert_eq!(found.len(), 1);
+        assert_eq!(pin_command(&found[0]).last().unwrap(), "org.a/i386/47");
+    }
+
+    #[test]
+    fn a_renamed_app_leaves_the_list_open() {
+        let text = "Info: app org.a branch stable is end-of-life, in favor of org.b branch stable\nNothing to update.\n";
+        let runner = MockRunner::new().with("flatpak update --user", text, 0);
+        assert_eq!(FlatpakProvider::new(&runner).update_removes("user"), None);
     }
 
     #[test]
@@ -556,6 +583,7 @@ mod tests {
         scan.flatpak_unused = vec![RuntimeRef {
             installation: "user".into(),
             name: "org.a".into(),
+            arch: String::new(),
             branch: "47".into(),
         }];
         let unused = scan.unused_runtimes();

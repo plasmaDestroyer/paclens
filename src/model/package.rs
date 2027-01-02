@@ -82,6 +82,9 @@ pub struct RuntimeRef {
     /// "user", "system" or a named installation.
     pub installation: String,
     pub name: String,
+    /// Empty: this machine's own.
+    #[serde(default)]
+    pub arch: String,
     pub branch: String,
 }
 
@@ -92,13 +95,12 @@ impl RuntimeRef {
 
     pub fn is(&self, pkg: &Package) -> bool {
         // "org.gnome.Platform/x86_64/50"
-        let branch = pkg
-            .flatpak_ref
-            .as_deref()
-            .and_then(|r| r.rsplit('/').next());
+        let mut parts = pkg.flatpak_ref.as_deref().unwrap_or_default().rsplit('/');
+        let (branch, arch) = (parts.next(), parts.next());
         pkg.runtime
             && pkg.name == self.name
             && pkg.installation.as_deref() == Some(&self.installation)
             && branch == Some(&self.branch)
+            && (self.arch.is_empty() || arch == Some(&self.arch))
     }
 }
