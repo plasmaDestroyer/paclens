@@ -101,6 +101,7 @@ fn scan_with(updates: Vec<PendingUpdate>) -> ScanResult {
         build_deps: Default::default(),
         check_ms: Default::default(),
         shadows: Vec::new(),
+        ..ScanResult::empty()
     }
 }
 
@@ -813,17 +814,16 @@ fn dashboard_previews_every_flatpak_installation_before_update() {
     app.armed = Some(app.update_plan());
     let text = render(&app, 80, 24);
     for line in [
-        "root  sudo -v (authenticate)",
         "user  flatpak update --user --noninteractive",
-        "root  sudo flatpak update --system --noninteractive",
-        "root  sudo flatpak update --installation=office --noninteractive",
+        "user  flatpak update --system --noninteractive",
+        "user  flatpak update --installation=office --noninteractive",
+        "may also remove unused end-of-life runtimes",
         "u run  any other key cancels",
         "Review update",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
-    assert!(text.contains("sudo -n -v every 60s"), "{text}");
-    assert!(!text.contains("sudo -k"), "nothing follows: {text}");
+    assert!(text.contains("sudo -k after pacman"), "{text}");
     app.on_next();
     app.toggle_selected();
     assert!(
@@ -841,11 +841,9 @@ fn dashboard_previews_every_flatpak_installation_before_update() {
         },
     );
     app.armed = Some(app.update_plan());
-    assert!(
-        render(&app, 80, 24)
-            .contains("skip (no privilege tool) flatpak update --installation=office")
-    );
+    assert!(render(&app, 80, 24).contains("skip (no privilege tool) pacman -Syu"));
     assert!(!render(&app, 80, 24).contains("sudo -v"));
+    scan.flatpak_removes = Some(Vec::new());
     for name in ["work", "games"] {
         let mut extra = scan.packages.last().unwrap().clone();
         extra.installation = Some(name.into());
@@ -910,7 +908,7 @@ fn dashboard_previews_every_flatpak_installation_before_update() {
     }
     assert_eq!(
         rows.next().unwrap()[2..78].trim_end(),
-        "root  sudo -v (authenticate)  sudo -n -v every 90s  sudo -k after flatpak"
+        "root  sudo -v (authenticate)  sudo -n -v every 90s  sudo -k after pacman"
     );
     assert!(text.contains("sh -c 'd=$(go env GOBIN)"));
     let (shown, text) = snapshot(80, 21);
@@ -2959,6 +2957,13 @@ fn cleanup_screen_shows_orphans_cache_and_suggestions() {
     let mut rt = pkg("org.kde.Platform", SourceId::flatpak());
     rt.runtime = true;
     rt.size_bytes = Some(457_000_000);
+    rt.installation = Some("system".into());
+    rt.flatpak_ref = Some("org.kde.Platform/x86_64/6.8".into());
+    s.flatpak_unused = vec![crate::model::RuntimeRef {
+        installation: "system".into(),
+        name: "org.kde.Platform".into(),
+        branch: "6.8".into(),
+    }];
     s.packages = vec![orphan, rt];
     let mut app = App::new(s, Theme::none(), AppOptions::test());
     app.open_cleanup();

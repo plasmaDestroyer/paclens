@@ -115,6 +115,7 @@ mod tests {
             build_deps: Default::default(),
             check_ms: Default::default(),
             shadows: Vec::new(),
+            ..ScanResult::empty()
         }
     }
 
@@ -195,6 +196,7 @@ mod tests {
             build_deps: Default::default(),
             check_ms: Default::default(),
             shadows: Vec::new(),
+            ..ScanResult::empty()
         };
         assert_eq!(
             summarize(&empty, |_| true),

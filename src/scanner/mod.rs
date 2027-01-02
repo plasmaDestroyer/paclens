@@ -16,8 +16,8 @@ use sizes::*;
 use crate::config::Config;
 use crate::model::PACMAN_CACHE_DIR;
 use crate::model::{
-    CacheSizes, FlatpakScope, Package, PendingUpdate, SCHEMA_VERSION, ScanResult, Source, SourceId,
-    SourceKind,
+    CacheSizes, Distro, FlatpakScope, Package, PendingUpdate, RuntimeRef, SCHEMA_VERSION,
+    ScanResult, Source, SourceId, SourceKind,
 };
 use crate::providers::aur;
 use crate::providers::flatpak::FlatpakProvider;
@@ -123,7 +123,8 @@ fn scan_and_store_inner(
 
 /// No package lists, no update checks, no network.
 pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult {
-    let pacman_available = PacmanProvider::new(runner).is_available();
+    let distro = distro();
+    let pacman_available = distro != Distro::Image && PacmanProvider::new(runner).is_available();
     let flatpak_available = FlatpakProvider::new(runner).is_available();
     let now = Utc::now();
     let aur_helper = aur::detect(&config.general.aur_helper);
@@ -144,6 +145,7 @@ pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult
         &ComposeInput {
             now,
             config,
+            distro,
             lanes,
             pacman_available,
             flatpak_available,
@@ -170,7 +172,8 @@ fn scan_inner(
     config: &Config,
     progress: Option<&dyn Fn(Progress)>,
 ) -> ScanResult {
-    let pacman_available = PacmanProvider::new(runner).is_available();
+    let distro = distro();
+    let pacman_available = distro != Distro::Image && PacmanProvider::new(runner).is_available();
     let flatpak_available = FlatpakProvider::new(runner).is_available();
     let checkupdates = crate::providers::binary_on_path(pacman::CHECKUPDATES_BIN);
     // Without cargo nothing could update or remove what its record lists.
@@ -194,6 +197,7 @@ fn scan_inner(
         runner,
         config,
         Availability {
+            distro,
             pacman: pacman_available,
             flatpak: flatpak_available,
             checkupdates,

@@ -94,6 +94,17 @@ pub fn with_restarts(
 /// Plans every available source without a look at what is pending: the tools check for themselves,
 /// and a cached list may be old.
 pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bool) -> ActionPlan {
+    let over_ssh = !cfg!(test) && std::env::var_os("SSH_CONNECTION").is_some();
+    full_upgrade(scan, is_enabled, over_ssh)
+}
+
+/// The system's own Flatpak service updates without root, and sees the apps in your home that still
+/// need a runtime; under sudo flatpak looks in root's home. Over SSH that service refuses.
+fn full_upgrade(
+    scan: &ScanResult,
+    is_enabled: impl Fn(&SourceId) -> bool,
+    over_ssh: bool,
+) -> ActionPlan {
     let mut steps = Vec::new();
 
     for source in &scan.sources {
@@ -106,11 +117,11 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
             .filter(|u| u.source_id == source.id)
             .map(|u| u.package_name.clone())
             .collect();
-        // Separate Flatpak installations need separate commands with different privilege.
+        // Separate Flatpak installations need separate commands.
         let built: Vec<Built> = match &source.kind {
             SourceKind::Pacman => vec![Built {
-                command: pacman::update_command(),
-                privileged: true,
+                privileged: scan.distro.updater().is_none(),
+                command: (scan.distro.updater()).unwrap_or_else(pacman::update_command),
                 // `-Syu` asks about conflicts and replacements; that is why `--noconfirm` is
                 // banned.
                 interactive: true,
@@ -163,11 +174,13 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                         roots.entry("user").or_default().insert(name);
                     }
                 }
-                let mut steps: Vec<_> = roots
+                let mut roots: Vec<_> = roots.into_iter().collect();
+                roots.sort_by_key(|(root, _)| *root != "user");
+                roots
                     .into_iter()
                     .map(|(root, ids)| Built {
                         command: flatpak::update_command(root),
-                        privileged: root != "user",
+                        privileged: over_ssh && root != "user",
                         interactive: false,
                         pacman_db: false,
                         after: None,
@@ -178,9 +191,7 @@ pub fn plan_full_upgrade(scan: &ScanResult, is_enabled: impl Fn(&SourceId) -> bo
                             .collect(),
                         label: format!("{} · {root}", source.id),
                     })
-                    .collect();
-                steps.sort_by_key(|step| step.privileged);
-                steps
+                    .collect()
             }
             // A kind with no update command is report-only: no step.
             kind => match crate::providers::simple::for_kind(kind).and_then(|r| r.update) {
@@ -422,7 +433,7 @@ fn flatpak_uninstall(
     scope: Option<FlatpakScope>,
     installation: Option<&str>,
     reference: Option<&str>,
-) -> Option<(Vec<String>, String, bool)> {
+) -> Option<(Vec<String>, String)> {
     let scope = scope?;
     let flag = match (scope, installation?) {
         (FlatpakScope::User, "user") | (FlatpakScope::System, "system") => scope.flag().to_owned(),
@@ -442,7 +453,7 @@ fn flatpak_uninstall(
     }
     let target = format!("app/{reference}");
     let command = vec!["flatpak".into(), "uninstall".into(), flag, target.clone()];
-    Some((command, target, scope.needs_privilege()))
+    Some((command, target))
 }
 
 /// No package requires these, so the graph wrongly calls them safe to remove.
@@ -493,7 +504,7 @@ pub fn plan_install(
             kind: ActionKind::Install,
             label: format!("{id} · install"),
             targets: vec![name],
-            privileged: *id == SourceId::pacman() || command.iter().any(|a| a == "--system"),
+            privileged: *id == SourceId::pacman(),
             // These list what comes along and ask. The others just start.
             interactive: alpm || *id == SourceId::flatpak(),
             pacman_db: alpm,
@@ -575,9 +586,9 @@ pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String>
             "{name} stays: this machine may not start without it"
         ));
     }
-    let (command, target, privileged) = if alpm {
+    let (command, target) = if alpm {
         let command = vec!["pacman".into(), "-Rns".into(), name.clone()];
-        (command, name.clone(), true)
+        (command, name.clone())
     } else if pkg.source_id == SourceId::flatpak() {
         flatpak_uninstall(
             name,
@@ -596,7 +607,7 @@ pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String>
             kind: ActionKind::Remove,
             targets: vec![target],
             command,
-            privileged,
+            privileged: alpm,
             interactive: true,
             pacman_db: alpm,
             after: None,
@@ -992,7 +1003,7 @@ mod tests {
         s.sources[1].last_scanned = None;
         let plan = plan_full_upgrade(&s, |id| id == &SourceId::flatpak());
         assert_eq!(plan.steps.len(), 2);
-        assert!(plan.requires_sudo(), "the system half asks for root");
+        assert!(!plan.requires_sudo());
     }
 
     #[test]
@@ -1062,6 +1073,7 @@ mod tests {
             build_deps: Default::default(),
             check_ms: Default::default(),
             shadows: Vec::new(),
+            ..ScanResult::empty()
         }
     }
 
@@ -1193,6 +1205,37 @@ mod tests {
     }
 
     #[test]
+    fn a_distros_own_updater_replaces_pacman_and_asks_for_root_itself() {
+        let mut s = scan();
+        s.distro = crate::model::Distro::Garuda;
+        let plan = plan_full_upgrade(&s, |id| id == &SourceId::pacman());
+        let step = &plan.steps[0];
+        assert_eq!(step.command, ["garuda-update"]);
+        assert!(step.elevates() && step.interactive && !step.privileged);
+        assert!(s.step_note(step).is_some());
+        s.distro = crate::model::Distro::Arch;
+        assert_eq!(s.step_note(step), None);
+    }
+
+    #[test]
+    fn a_flatpak_step_names_what_it_removes() {
+        let gone = |installation: &str, name: &str| crate::model::RuntimeRef {
+            installation: installation.into(),
+            name: name.into(),
+            branch: "47".into(),
+        };
+        let mut s = scan();
+        let plan = plan_full_upgrade(&s, |id| id == &SourceId::flatpak());
+        let note = |s: &ScanResult| s.step_note(&plan.steps[0]);
+        assert!(note(&s).unwrap().starts_with("may also remove"));
+        s.flatpak_removes = Some(vec![gone("system", "org.x")]);
+        assert_eq!(note(&s), None, "the user installation loses nothing");
+        s.flatpak_removes = Some(vec![gone("user", "org.a"), gone("user", "org.b")]);
+        let both = "also removes 2 unused runtimes: org.a 47, org.b 47 · to keep one: flatpak pin --user org.a//47";
+        assert_eq!(note(&s).as_deref(), Some(both));
+    }
+
+    #[test]
     fn pacman_in_the_plan_requires_sudo() {
         assert!(plan_full_upgrade(&scan(), enable_all).requires_sudo());
     }
@@ -1225,13 +1268,12 @@ mod tests {
                 "--noninteractive"
             ]
         );
-        assert!(step.privileged);
         assert_eq!(step.targets, ["org.office.App"]);
         assert_eq!(step.label, "flatpak · office");
         assert_eq!(plan.steps[0].targets, ["org.gimp.GIMP"]);
     }
     #[test]
-    fn flatpak_system_with_updates_requires_sudo() {
+    fn a_system_flatpak_needs_sudo_only_over_ssh() {
         let mut s = scan();
         s.packages
             .push(flatpak_pkg("org.sys.App", FlatpakScope::System));
@@ -1239,7 +1281,10 @@ mod tests {
         let plan = plan_full_upgrade(&s, |id| id == &SourceId::flatpak());
         assert_eq!(plan.source_count(), 1, "still one source");
         assert_eq!(plan.steps.len(), 2, "one step per installation with work");
-        assert!(plan.requires_sudo());
+        assert!(!plan.requires_sudo());
+        let over_ssh = full_upgrade(&s, |id| id == &SourceId::flatpak(), true);
+        let root: Vec<bool> = over_ssh.steps.iter().map(|s| s.privileged).collect();
+        assert_eq!(root, [false, true]);
 
         let user = &plan.steps[0];
         assert_eq!(
@@ -1254,7 +1299,6 @@ mod tests {
             system.command,
             vec!["flatpak", "update", "--system", "--noninteractive"]
         );
-        assert!(system.privileged);
         assert_eq!(system.targets, vec!["org.sys.App"]);
     }
 
@@ -1330,6 +1374,7 @@ mod tests {
             build_deps: Default::default(),
             check_ms: Default::default(),
             shadows: Vec::new(),
+            ..ScanResult::empty()
         };
         let plan = plan_full_upgrade(&empty, enable_all);
         assert!(plan.is_empty());
@@ -1769,9 +1814,9 @@ mod tests {
                 step("pacman -S extra/fd core/zlib", true, true),
                 // Never under sudo: the helper asks for it itself.
                 step("paru -S aur/paru", false, true),
-                step("flatpak install --system flathub org.c.D", true, true),
                 // From here on sudo is locked again.
                 step("flatpak install --user own org.a.B", false, true),
+                step("flatpak install --system flathub org.c.D", false, true),
                 step("cargo install bat", false, false),
                 step("uv tool install ruff", false, false),
                 step("uv tool install black", false, false),
@@ -1894,15 +1939,14 @@ mod tests {
     }
 
     #[test]
-    fn removal_plan_system_flatpak_is_privileged() {
+    fn removal_plan_names_the_flatpak_installation() {
         let mut c = candidate();
         let app = c.flatpak_app.as_mut().unwrap();
         app.scope = Some(FlatpakScope::System);
         app.installation = Some("system".into());
         let r = report(Direction::ToNative, Vec::new());
         let plan = removal(&r, &c).expect("plan");
-        assert!(plan.requires_sudo());
-        assert!(plan.steps[0].privileged);
+        assert!(!plan.requires_sudo());
         assert_eq!(plan.steps[0].command[2], "--system");
         c.flatpak_app.as_mut().unwrap().installation = Some("office".into());
         assert_eq!(

@@ -7,13 +7,13 @@ pub(crate) const CANDIDATES: [&str; 3] = ["sudo", "doas", "pkexec"];
 /// What `general.privilege_command` may name. The last two are never picked unasked.
 pub(crate) const KNOWN: [&str; 5] = ["sudo", "doas", "pkexec", "sudo-rs", "run0"];
 
-/// The AUR helper escalates on its own. Only sudo can authenticate without running a command.
+/// An AUR helper escalates on its own. Only sudo can authenticate without running a command.
 pub fn worth_priming(plan: &crate::model::ActionPlan, tool: Option<&str>) -> bool {
     tool == Some("sudo")
-        && plan.steps.iter().any(|st| {
-            super::skip_reason(st, tool).is_none()
-                && (st.privileged || st.source_id.as_str() == "aur")
-        })
+        && plan
+            .steps
+            .iter()
+            .any(|st| super::skip_reason(st, tool).is_none() && (st.privileged || st.elevates()))
 }
 
 pub fn prime_command() -> Vec<String> {
@@ -23,9 +23,7 @@ pub fn prime_command() -> Vec<String> {
 /// Everything else runs third-party code and must not find sudo unlocked.
 pub fn needed_by(step: &crate::model::ActionStep) -> bool {
     use crate::model::ActionKind::{PostHook, PreHook, Restart};
-    step.privileged
-        || step.source_id.as_str() == "aur"
-        || matches!(step.kind, PreHook | PostHook | Restart)
+    step.privileged || step.elevates() || matches!(step.kind, PreHook | PostHook | Restart)
 }
 
 /// The step to lock sudo again after: later updates or installs can run third-party build scripts.
@@ -151,7 +149,10 @@ mod tests {
         };
         let at = |steps: Vec<ActionStep>, tool| lock_after(&ActionPlan { steps }, tool);
         let pacman = || step("pacman", true, ActionKind::Update);
-        let aur = || step("aur", false, ActionKind::Update);
+        let aur = || ActionStep {
+            pacman_db: true,
+            ..step("aur", false, ActionKind::Update)
+        };
         let cargo = || step("cargo", false, ActionKind::Update);
         let hook = || step("post-hook", false, ActionKind::PostHook);
         assert_eq!(at(vec![pacman(), aur(), cargo()], Some("sudo")), Some(1));

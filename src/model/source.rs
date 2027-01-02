@@ -227,11 +227,6 @@ impl FlatpakScope {
             FlatpakScope::System => "--system",
         }
     }
-
-    /// System scope touches `/var/lib/flatpak`; user scope stays under `~`.
-    pub fn needs_privilege(self) -> bool {
-        self == FlatpakScope::System
-    }
 }
 
 #[cfg(test)]

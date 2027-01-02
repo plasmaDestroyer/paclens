@@ -9,6 +9,7 @@ pub(super) fn read_cargo_record(home_dir: Option<&Path>) -> Option<String> {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Availability {
+    pub(super) distro: Distro,
     pub(super) pacman: bool,
     pub(super) flatpak: bool,
     pub(super) checkupdates: bool,
@@ -25,12 +26,14 @@ pub(super) fn simple_mask(pick: impl Fn(&SimpleSource) -> bool) -> u32 {
         .fold(0, |m, (i, _)| m | (1 << i))
 }
 
-/// Packages, updates, and the size of each app's `~/.var/app` profile.
-pub(super) type FlatpakLane = (
-    Vec<Package>,
-    Vec<PendingUpdate>,
-    std::collections::HashMap<String, u64>,
-);
+pub(super) struct FlatpakLane {
+    pub(super) packages: Vec<Package>,
+    pub(super) updates: Vec<PendingUpdate>,
+    /// Of each app's `~/.var/app` profile.
+    pub(super) sizes: std::collections::HashMap<String, u64>,
+    pub(super) unused: Vec<RuntimeRef>,
+    pub(super) removes: Option<Vec<RuntimeRef>>,
+}
 
 pub(super) enum LaneResult {
     Phase(SourceId, Phase),
@@ -109,6 +112,7 @@ pub(super) fn assemble(
     progress: Option<&dyn Fn(Progress)>,
 ) -> ScanResult {
     let Availability {
+        distro,
         pacman: pacman_available,
         flatpak: flatpak_available,
         checkupdates: checkupdates_available,
@@ -139,6 +143,7 @@ pub(super) fn assemble(
     let input = ComposeInput {
         now,
         config,
+        distro,
         lanes,
         pacman_available,
         flatpak_available,
@@ -157,7 +162,7 @@ pub(super) fn assemble(
     let npm = lanes.simple & simple_mask(|s| s.kind == SourceKind::Npm) != 0;
     let ((news, mirror), npm_prefix) = std::thread::scope(|s| {
         // Off the source channel, so they cannot delay a row or trigger another snapshot.
-        let advisories = s.spawn(|| network(runner, config, lanes.pacman));
+        let advisories = s.spawn(|| network(runner, config, lanes.pacman, distro));
         let npm_prefix = s.spawn(move || npm.then(|| crate::providers::npm::update_prefix(runner)));
         let (tx, rx) = std::sync::mpsc::channel::<LaneResult>();
 
@@ -192,24 +197,34 @@ pub(super) fn assemble(
             let phase = |phase| {
                 let _ = flatpak_tx.send(LaneResult::Phase(SourceId::flatpak(), phase));
             };
-            let (pkgs, ups, error) = {
-                let provider = FlatpakProvider::new(runner);
-                collect_provider(
-                    provider.scan_installed(),
-                    || {
-                        phase(Phase::Checking);
-                        provider.scan_updates()
-                    },
-                    SourceId::flatpak(),
-                )
-            };
+            let provider = FlatpakProvider::new(runner);
+            let (pkgs, ups, error) = collect_provider(
+                provider.scan_installed(),
+                || {
+                    phase(Phase::Checking);
+                    provider.scan_updates()
+                },
+                SourceId::flatpak(),
+            );
             if let Some(error) = error {
                 let _ = flatpak_tx.send(error);
             }
-            let sizes = gather_profile_sizes(runner, flatpak_profile_dir, &pkgs, &|done, all| {
-                phase(Phase::Measuring(done, all))
+            let (unused, removes, sizes) = std::thread::scope(|s| {
+                let removals = s.spawn(|| flatpak_removals(&provider, &pkgs));
+                let sizes =
+                    gather_profile_sizes(runner, flatpak_profile_dir, &pkgs, &|done, all| {
+                        phase(Phase::Measuring(done, all))
+                    });
+                let (unused, removes) = removals.join().unwrap_or_default();
+                (unused, removes, sizes)
             });
-            let _ = flatpak_tx.send(LaneResult::Flatpak((pkgs, ups, sizes)));
+            let _ = flatpak_tx.send(LaneResult::Flatpak(FlatpakLane {
+                packages: pkgs,
+                updates: ups,
+                sizes,
+                unused,
+                removes,
+            }));
         });
 
         let offers_tx = tx.clone();
@@ -400,7 +415,10 @@ pub(super) fn assemble(
     });
 
     let mut scan = compose(&parts, &input);
-    scan.kernel = read_running_kernel();
+    // An image brings its own kernel; no package owns it.
+    if distro != Distro::Image {
+        scan.kernel = read_running_kernel();
+    }
     (scan.pacfiles, scan.pacfiles_checked) = find_pacfiles(&config.cleanup.config_dirs);
     scan.news = news;
     scan.mirror = mirror;
@@ -451,10 +469,43 @@ pub(super) fn assemble(
 }
 
 /// The mirror is asked only when the master answered, so a dead network costs one timeout.
+/// What flatpak calls unused, and what its next update removes. One unanswered installation leaves
+/// the second unknown.
+fn flatpak_removals(
+    provider: &FlatpakProvider,
+    packages: &[Package],
+) -> (Vec<RuntimeRef>, Option<Vec<RuntimeRef>>) {
+    let places: std::collections::BTreeSet<&str> = packages
+        .iter()
+        .filter_map(|p| p.installation.as_deref())
+        .collect();
+    std::thread::scope(|s| {
+        let lanes: Vec<_> = places
+            .into_iter()
+            .map(|at| {
+                (
+                    s.spawn(move || provider.unused(at)),
+                    s.spawn(move || provider.update_removes(at)),
+                )
+            })
+            .collect();
+        let (mut unused, mut removes) = (Vec::new(), Some(Vec::new()));
+        for (u, r) in lanes {
+            unused.extend(u.join().unwrap_or_default());
+            removes = removes.zip(r.join().ok().flatten()).map(|(mut all, more)| {
+                all.extend(more);
+                all
+            });
+        }
+        (unused, removes)
+    })
+}
+
 pub(super) fn network(
     runner: &dyn CommandRunner,
     config: &Config,
     pacman: bool,
+    distro: Distro,
 ) -> (
     Vec<crate::providers::news::NewsItem>,
     Option<crate::providers::mirror::MirrorCheck>,
@@ -468,7 +519,8 @@ pub(super) fn network(
                 Vec::new()
             }
         });
-        let mirror = (config.scan.mirror_check && pacman)
+        // Arch's master says nothing about a mirror of other repositories.
+        let mirror = (config.scan.mirror_check && pacman && distro != Distro::OwnRepos)
             .then(|| crate::providers::mirror::check(runner, timeout))
             .flatten();
         (news.join().unwrap_or_default(), mirror)

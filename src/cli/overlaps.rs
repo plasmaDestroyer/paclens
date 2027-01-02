@@ -293,6 +293,7 @@ pub(super) mod tests {
             build_deps: Default::default(),
             check_ms: Default::default(),
             shadows: Vec::new(),
+            ..ScanResult::empty()
         }
     }
 

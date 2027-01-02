@@ -110,6 +110,8 @@ pub struct ScanResult {
     pub sources: Vec<Source>,
     pub packages: Vec<Package>,
     pub updates: Vec<PendingUpdate>,
+    #[serde(default)]
+    pub distro: super::Distro,
     /// Regular archive filenames at scan time. `None` means unreadable or unchecked.
     #[serde(default)]
     pub cached_archives: Option<Vec<String>>,
@@ -122,6 +124,12 @@ pub struct ScanResult {
     #[serde(default)]
     pub aur_only: std::collections::BTreeSet<String>,
     pub cache_sizes: CacheSizes,
+    /// Flatpak's own list. It knows extensions, pins and the SDKs; a name search does not.
+    #[serde(default)]
+    pub flatpak_unused: Vec<super::RuntimeRef>,
+    /// What the next `flatpak update` removes. `None`: not looked up.
+    #[serde(default)]
+    pub flatpak_removes: Option<Vec<super::RuntimeRef>>,
     /// `~/.var/app/<id>` size per Flatpak app; apps without that dir are absent.
     #[serde(default)]
     pub flatpak_profile_sizes: std::collections::HashMap<String, u64>,
@@ -168,9 +176,48 @@ impl ScanResult {
         self.sources.iter().filter(|s| {
             s.unchecked()
                 || s.scan_error.is_some()
+                || self.system_left_out(&s.id)
                 || self.packages.iter().any(|p| p.source_id == s.id)
                 || self.updates.iter().any(|u| u.source_id == s.id)
         })
+    }
+
+    /// Nobody here updates the system itself, and that has to be said.
+    fn system_left_out(&self, id: &super::SourceId) -> bool {
+        id == &super::SourceId::pacman() && self.sources.iter().any(|s| &s.id == id && !s.available)
+    }
+
+    pub fn unused_runtimes(&self) -> Vec<&Package> {
+        let unused = |p: &&Package| self.flatpak_unused.iter().any(|r| r.is(p));
+        self.packages.iter().filter(unused).collect()
+    }
+
+    /// What the tool does beyond what its command says.
+    pub fn step_note(&self, step: &super::ActionStep) -> Option<String> {
+        if step.kind != super::ActionKind::Update {
+            return None;
+        }
+        if step.source_id == super::SourceId::pacman() && self.distro == super::Distro::Garuda {
+            return Some("answers some of pacman's questions itself".into());
+        }
+        if step.source_id != super::SourceId::flatpak() {
+            return None;
+        }
+        let Some(all) = &self.flatpak_removes else {
+            return Some("may also remove unused end-of-life runtimes and old drivers".into());
+        };
+        let here = |r: &&super::RuntimeRef| {
+            let whole = crate::providers::flatpak::update_command(&r.installation);
+            step.command.starts_with(&whole)
+        };
+        let goes: Vec<_> = all.iter().filter(here).collect();
+        let keep = crate::providers::flatpak::pin_command(goes.first()?).join(" ");
+        let titles: Vec<String> = goes.iter().map(|r| r.title()).collect();
+        Some(format!(
+            "also removes {}: {} · to keep one: {keep}",
+            crate::format::count(goes.len(), "unused runtime"),
+            titles.join(", ")
+        ))
     }
 
     pub fn estimate_line(&self, plan: &super::ActionPlan) -> Option<String> {
@@ -201,6 +248,12 @@ impl ScanResult {
         if source.available {
             return None;
         }
+        if self.system_left_out(id) {
+            return Some(match self.distro {
+                super::Distro::Image => "system image",
+                _ => "not covered",
+            });
+        }
         if id == &super::SourceId::aur() && self.aur_helper.helper().is_none() {
             // A missing pacman takes the aur source down too, and says so differently.
             return Some("no helper");
@@ -226,6 +279,11 @@ impl ScanResult {
             .as_ref()
         {
             return Some(format!("{id}: scan failed - {error}"));
+        }
+        if self.system_left_out(id) {
+            return Some(format!(
+                "{id}: the system updates as one image, not through paclens"
+            ));
         }
         if id == &super::SourceId::aur() {
             return self.aur_helper.note();
@@ -272,6 +330,9 @@ impl ScanResult {
             .any(|s| &s.id == id && s.scan_error.is_some())
         {
             return Some(format!("{id}: scan failed (see log)"));
+        }
+        if self.system_left_out(id) {
+            return self.source_note(id);
         }
         if id == &super::SourceId::aur() {
             return self.aur_helper.compact_note();
@@ -334,6 +395,7 @@ impl ScanResult {
             sources: Vec::new(),
             packages: Vec::new(),
             updates: Vec::new(),
+            distro: Default::default(),
             cached_archives: None,
             pacman_estimate: None,
             npm_prefix: None,
@@ -341,6 +403,8 @@ impl ScanResult {
             services_checked: false,
             pacfiles_checked: false,
             cache_sizes: CacheSizes::default(),
+            flatpak_unused: Vec::new(),
+            flatpak_removes: None,
             flatpak_profile_sizes: Default::default(),
             profile_dir_sizes: Default::default(),
             aur_helper: Default::default(),
@@ -455,6 +519,21 @@ mod tests {
         );
         assert!(scan.reports_only(&id));
         assert!(!scan.reports_only(&super::super::SourceId::brew()));
+    }
+
+    #[test]
+    fn a_system_paclens_cannot_update_is_shown_and_says_why() {
+        let mut scan = ScanResult::empty();
+        let mut pacman = brew_source(true);
+        pacman.id = super::super::SourceId::pacman();
+        pacman.available = false;
+        scan.sources.push(pacman);
+        let id = super::super::SourceId::pacman();
+        assert_eq!(scan.visible_sources().count(), 1);
+        assert_eq!(scan.unavailable_reason(&id), Some("not covered"));
+        scan.distro = crate::model::Distro::Image;
+        assert_eq!(scan.unavailable_reason(&id), Some("system image"));
+        assert!(scan.source_note(&id).unwrap().contains("as one image"));
     }
 
     #[test]

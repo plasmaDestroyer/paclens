@@ -196,7 +196,7 @@ impl App {
 
     /// The count, and the bytes of the sized ones.
     pub fn unused_runtime_summary(&self) -> (usize, u64) {
-        let unused = self.graph.unused_runtimes(&self.scan);
+        let unused = self.scan.unused_runtimes();
         let bytes = unused.iter().filter_map(|p| p.size_bytes).sum();
         (unused.len(), bytes)
     }

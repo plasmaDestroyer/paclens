@@ -1119,11 +1119,13 @@ mod tests {
         let own = |id: SourceId, cmd: &str| privileged_step(id, &["x"], &[cmd], false);
         let mut hook = own(SourceId("post-hook".into()), "hook");
         hook.kind = ActionKind::PostHook;
+        let mut helper = own(SourceId::aur(), "paru");
+        helper.pacman_db = true;
         let plan = ActionPlan {
             steps: vec![
                 step(SourceId::pacman(), &["x"], &["pacman"]),
                 own(SourceId::cargo(), "cargo"),
-                own(SourceId::aur(), "paru"),
+                helper,
                 hook,
             ],
         };

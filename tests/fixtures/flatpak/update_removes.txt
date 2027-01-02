@@ -1,0 +1,13 @@
+Looking for updates…
+
+Info: runtime org.gtk.Gtk3theme.Catppuccin-Latte-Grey branch 3.22 is end-of-life, with reason:
+   Themes have been renamed to a new naming scheme.
+
+Info: runtime org.gtk.Gtk3theme.Breeze-Dark branch 3.22 is end-of-life, with reason:
+   This theme has been replaced by org.gtk.Gtk3theme.Breeze, see README for workaround on using system color schemes. https://github.com/flathub/org.gtk.Gtk3theme.Breeze#workarounds
+
+
+ 1.	   	org.gtk.Gtk3theme.Breeze-Dark	3.22	r
+ 2.	   	org.gtk.Gtk3theme.Catppuccin-Latte-Grey	3.22	r
+
+Proceed with these changes to the user installation? [Y/n]: n

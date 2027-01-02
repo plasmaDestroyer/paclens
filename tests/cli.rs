@@ -2233,7 +2233,7 @@ fn a_handed_over_install_says_who_asked_and_is_recorded() -> anyhow::Result<()> 
 
     let log = walk(&home.join("data"))
         .into_iter()
-        .find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("run: ")))
+        .find(|p| std::fs::read_to_string(p).is_ok_and(|t| t.contains("] run: ")))
         .expect("in the output");
     assert_eq!(std::fs::metadata(&log)?.permissions().mode() & 0o777, 0o600);
     let text = std::fs::read_to_string(&log)?;
@@ -2697,7 +2697,7 @@ fn unattended_leaves_flatpak_to_you_and_records_an_empty_run() -> anyhow::Result
 "list --app") /usr/bin/cat {rows}list_apps.txt ;;
 "list --runtime") /usr/bin/cat {rows}list_runtimes.txt ;;
 "remote-ls --updates") /usr/bin/cat {rows}remote_ls_updates.txt ;;
-update*) echo flatpak >> "$HOME/ran" ;;
+"update "*) [ "$3" ] && echo flatpak >> "$HOME/ran" ;;
 esac"#
                 ),
             ),

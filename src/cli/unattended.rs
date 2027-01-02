@@ -23,7 +23,7 @@ use crate::config::Config;
 use crate::executor::record::{Asked, Change, Record};
 use crate::executor::{self, ExecutionReport, StepRunner, StepStatus, UpdateLog, full_auto, pty};
 use crate::format::one_line;
-use crate::model::{ActionPlan, ScanResult, SourceId};
+use crate::model::{ActionPlan, PendingUpdate, ScanResult, SourceId};
 use crate::providers::SystemCommandRunner;
 use crate::update_view::live::{LogTail, Transcript};
 use crate::update_view::log_line::{LogEvent, classify_log};
@@ -132,6 +132,14 @@ fn prepare(config: &Config, options: &Options) -> anyhow::Result<Ready> {
         !filter.only.contains(&flatpak.0),
         Kind::NeedsPerson.stop("a Flatpak update also removes runtimes that are out of support: a person looks at it. `paclens update flatpak`")
     );
+    let system = SourceId::pacman();
+    // Garuda's and Omarchy's updaters answer and change more than pacman does.
+    let own_updater = scanner::distro().updater();
+    anyhow::ensure!(
+        own_updater.is_none() || !filter.only.contains(&system.0),
+        Kind::NeedsPerson
+            .stop("this system has its own updater: a person runs it. `paclens update pacman`")
+    );
     let runner = SystemCommandRunner::new(config.scan.provider_timeout_secs);
     let mut scan = scanner::scan_and_store(&runner, config)?;
     let known: Vec<&str> = scan.sources.iter().map(|s| s.id.as_str()).collect();
@@ -140,7 +148,10 @@ fn prepare(config: &Config, options: &Options) -> anyhow::Result<Ready> {
         scanner::check_npm(&mut scan, &runner);
     }
     let plan = planner::plan_full_upgrade(&scan, |id| {
-        filter.allows(id) && *id != aur && *id != flatpak
+        filter.allows(id)
+            && *id != aur
+            && *id != flatpak
+            && (own_updater.is_none() || *id != system)
     });
     let mut plan = planner::only_packages(plan, &scan, &picks)?;
     plan.steps
@@ -1124,6 +1135,17 @@ fn left(scan: &ScanResult, since: Option<chrono::DateTime<chrono::FixedOffset>>)
         aur,
         "paclens update aur",
     );
+    if scan.distro.updater().is_some() {
+        let names = |u: &&PendingUpdate| u.source_id == SourceId::pacman();
+        let system = scan.updates.iter().filter(names);
+        let system = system.map(|u| u.package_name.clone()).collect();
+        add(
+            "system",
+            "system updates are left to you",
+            system,
+            "paclens update pacman",
+        );
+    }
     let mut flatpaks = Vec::new();
     for u in &scan.updates {
         if u.source_id == SourceId::flatpak() && !flatpaks.contains(&u.package_name) {

@@ -1,0 +1,6 @@
+
+
+ 1.	   	org.gtk.Gtk3theme.Breeze-Dark	3.22	r
+ 2.	   	org.gtk.Gtk3theme.Catppuccin-Latte-Grey	3.22	r
+
+Proceed with these changes to the user installation? [Y/n]: n

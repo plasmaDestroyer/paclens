@@ -3,6 +3,12 @@ use super::*;
 /// When the running kernel's folder is gone, modules not already loaded cannot load.
 pub(super) const MODULES_DIR: &str = "/usr/lib/modules";
 
+pub fn distro() -> Distro {
+    let read = |path| std::fs::read_to_string(path).ok();
+    let text = read("/etc/os-release").or_else(|| read("/usr/lib/os-release"));
+    Distro::of(&text.unwrap_or_default(), binary_on_path)
+}
+
 pub(super) const OSRELEASE: &str = "/proc/sys/kernel/osrelease";
 
 /// Only the caller's own processes: others are unreadable without privilege, and the screens say

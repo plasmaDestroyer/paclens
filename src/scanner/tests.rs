@@ -78,6 +78,7 @@ fn news_can_start_before_the_update_check_finishes() {
         },
         &config,
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: false,
             checkupdates: true,
@@ -101,11 +102,20 @@ fn the_mirror_check_runs_only_with_its_knob_and_pacman() {
     );
     let mut config = Config::default();
     config.scan.arch_news = false;
-    let (_, m) = super::network(&runner, &config, true);
+    let (_, m) = super::network(&runner, &config, true, Distro::Arch);
     assert_eq!(m.unwrap().server, "https://m.org/core/os/x86_64");
-    assert_eq!(super::network(&runner, &config, false).1, None);
+    assert_eq!(
+        super::network(&runner, &config, false, Distro::Arch).1,
+        None
+    );
     config.scan.mirror_check = false;
-    assert_eq!(super::network(&runner, &config, true).1, None);
+    assert_eq!(super::network(&runner, &config, true, Distro::Arch).1, None);
+    config.scan.mirror_check = true;
+    assert_eq!(
+        super::network(&runner, &config, true, Distro::OwnRepos).1,
+        None,
+        "Manjaro's mirrors are not Arch's"
+    );
 }
 
 mod db_lock {
@@ -348,6 +358,7 @@ fn profile_sizes_measured_per_app_missing_dirs_absent() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -405,6 +416,7 @@ fn migration_probe_measures_existing_profile_dirs() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -436,6 +448,7 @@ fn migration_probe_skips_without_a_home_dir_or_overlaps() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -452,6 +465,7 @@ fn migration_probe_skips_without_a_home_dir_or_overlaps() {
         &full_runner(),
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -471,6 +485,7 @@ fn profile_sizes_empty_without_a_base_dir() {
         &full_runner(),
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -523,6 +538,7 @@ fn holds_require_complete_repo_absence_even_for_equal_versions() {
             &runner,
             &Config::default(),
             Availability {
+                distro: Distro::Arch,
                 pacman: true,
                 flatpak: false,
                 checkupdates: true,
@@ -548,6 +564,7 @@ fn foreign_packages_move_to_the_aur_source_with_updates() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -600,6 +617,7 @@ fn the_scan_records_which_helper_it_used_and_calls_that_one() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: false,
             checkupdates: false,
@@ -627,6 +645,7 @@ fn no_helper_is_recorded_as_none_and_the_source_is_unavailable() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: false,
             checkupdates: false,
@@ -656,6 +675,7 @@ fn missing_paru_lists_foreign_packages_but_no_updates() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -694,6 +714,7 @@ fn sources_aur_false_keeps_foreign_under_pacman() {
         &runner,
         &config,
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -718,6 +739,7 @@ fn aur_fixtures_parse_end_to_end() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -765,6 +787,7 @@ fn each_lane_names_its_phases_in_order() {
         &full_runner(),
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -805,6 +828,7 @@ fn the_scan_reports_its_sources_before_it_counts_anything() {
         &full_runner(),
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -906,6 +930,7 @@ fn assemble_full_pipeline_combines_both_sources() {
         &full_runner(),
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -953,6 +978,7 @@ fn brew_zero_from_a_cached_index_is_a_floor_not_up_to_date() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -1000,6 +1026,7 @@ fn brew_counts_are_marked_as_read_from_a_cached_index() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -1033,6 +1060,7 @@ fn accurate_updates_flag_follows_checkupdates_availability() {
         &full_runner(),
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -1054,6 +1082,7 @@ fn accurate_updates_flag_follows_checkupdates_availability() {
         &full_runner(),
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: false,
@@ -1089,6 +1118,7 @@ fn assemble_respects_disabled_pacman_source() {
         &full_runner(),
         &config,
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -1116,6 +1146,7 @@ fn excluding_a_flatpak_scope_hides_its_packages_not_the_source() {
         &full_runner(),
         &config,
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -1163,6 +1194,7 @@ fn assemble_isolates_a_failing_provider() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -1202,6 +1234,7 @@ fn assemble_skips_unavailable_binaries() {
         &full_runner(),
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: false,
             flatpak: false,
             checkupdates: false,
@@ -1276,6 +1309,7 @@ fn cache_sizes_include_reclaimable_and_the_aur_build_cache() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -1296,6 +1330,7 @@ fn cache_sizes_include_reclaimable_and_the_aur_build_cache() {
         &full_runner(),
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -1323,6 +1358,7 @@ fn the_build_cache_measured_follows_the_detected_helper() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,
@@ -1347,6 +1383,7 @@ fn no_helper_means_no_build_cache_figure() {
         &runner,
         &Config::default(),
         Availability {
+            distro: Distro::Arch,
             pacman: true,
             flatpak: true,
             checkupdates: true,

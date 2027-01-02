@@ -1,6 +1,8 @@
 //! Columns are always named: flatpak's default order changes between versions.
 
-use crate::model::{FlatpakScope, InstallReason, Package, PendingUpdate, SourceId, UpdateSize};
+use crate::model::{
+    FlatpakScope, InstallReason, Package, PendingUpdate, RuntimeRef, SourceId, UpdateSize,
+};
 
 use super::{CommandRunner, ProviderError};
 
@@ -15,13 +17,27 @@ pub fn update_command(installation: &str) -> Vec<String> {
     vec![
         FLATPAK_BIN.to_string(),
         "update".to_string(),
-        match installation {
-            "user" => FlatpakScope::User.flag().to_owned(),
-            "system" => FlatpakScope::System.flag().to_owned(),
-            name => format!("--installation={name}"),
-        },
+        flag(installation),
         "--noninteractive".to_string(),
     ]
+}
+
+/// Keeps a runtime that updates and cleanups would remove.
+pub fn pin_command(runtime: &RuntimeRef) -> Vec<String> {
+    vec![
+        FLATPAK_BIN.to_string(),
+        "pin".to_string(),
+        flag(&runtime.installation),
+        format!("{}//{}", runtime.name, runtime.branch),
+    ]
+}
+
+fn flag(installation: &str) -> String {
+    match installation {
+        "user" => FlatpakScope::User.flag().to_owned(),
+        "system" => FlatpakScope::System.flag().to_owned(),
+        name => format!("--installation={name}"),
+    }
 }
 
 pub struct FlatpakProvider<'a> {
@@ -96,6 +112,24 @@ impl FlatpakProvider<'_> {
 }
 
 impl FlatpakProvider<'_> {
+    /// Without a terminal flatpak lists what it would do, answers its own question with `n` and
+    /// fails. Never with `--noninteractive`: that would run it.
+    pub fn update_removes(&self, installation: &str) -> Option<Vec<RuntimeRef>> {
+        let flag = flag(installation);
+        let out = self.runner.run(FLATPAK_BIN, &["update", &flag]).ok()?;
+        let looked = out.stdout.contains("Nothing to update") || out.stdout.contains("[Y/n]");
+        looked.then(|| parse_removals(&out.stdout, installation))
+    }
+
+    /// Unanswered too, so nothing is removed.
+    pub fn unused(&self, installation: &str) -> Vec<RuntimeRef> {
+        let flag = flag(installation);
+        let args = ["uninstall", &flag, "--unused"];
+        let out = self.runner.run(FLATPAK_BIN, &args);
+        out.map(|o| parse_removals(&o.stdout, installation))
+            .unwrap_or_default()
+    }
+
     fn list(&self, args: &[&str], runtime: bool) -> Result<Vec<Package>, ProviderError> {
         let out = self
             .runner
@@ -113,6 +147,20 @@ impl FlatpakProvider<'_> {
         }
         Ok(parse_list(&out.stdout, runtime))
     }
+}
+
+/// Rows read ` 1.`, state, id, branch, operation: `r` is a removal.
+fn parse_removals(stdout: &str, installation: &str) -> Vec<RuntimeRef> {
+    let rows = stdout.lines().map(|l| l.split('\t').collect::<Vec<_>>());
+    rows.filter_map(|cols| match cols[..] {
+        [_, _, name, branch, op, ..] if op.trim() == "r" => Some(RuntimeRef {
+            installation: installation.to_string(),
+            name: name.trim().to_string(),
+            branch: branch.trim().to_string(),
+        }),
+        _ => None,
+    })
+    .collect()
 }
 
 fn parse_scope(installation: &str) -> FlatpakScope {
@@ -447,5 +495,71 @@ mod tests {
             FlatpakProvider::new(&runner).scan_updates().unwrap().len(),
             2
         );
+    }
+
+    fn gone(installation: &str) -> Vec<RuntimeRef> {
+        ["Breeze-Dark", "Catppuccin-Latte-Grey"]
+            .map(|theme| RuntimeRef {
+                installation: installation.into(),
+                name: format!("org.gtk.Gtk3theme.{theme}"),
+                branch: "3.22".into(),
+            })
+            .into()
+    }
+
+    #[test]
+    fn an_unanswered_update_names_what_it_would_remove() {
+        let text = include_str!("../../tests/fixtures/flatpak/update_removes.txt");
+        let kept = "Looking for updates…\n\n 1.\t   \torg.a\t3.22\tu\tflathub\t< 131.4 kB\n\nProceed with these changes to the system installation? [Y/n]: n\n";
+        let runner = MockRunner::new()
+            .with("flatpak update --user", text, 1)
+            .with("flatpak update --system", kept, 1)
+            .with(
+                "flatpak update --installation=a",
+                "Looking for updates…\n",
+                1,
+            )
+            .with("flatpak update --installation=b", "Nothing to update.\n", 0);
+        let provider = FlatpakProvider::new(&runner);
+        assert_eq!(provider.update_removes("user"), Some(gone("user")));
+        assert_eq!(provider.update_removes("system"), Some(Vec::new()));
+        assert_eq!(provider.update_removes("a"), None, "it never got to a list");
+        assert_eq!(provider.update_removes("b"), Some(Vec::new()));
+    }
+
+    #[test]
+    fn unused_is_flatpaks_own_list() {
+        let text = include_str!("../../tests/fixtures/flatpak/uninstall_unused.txt");
+        let runner = MockRunner::new().with("flatpak uninstall --system --unused", text, 1);
+        let provider = FlatpakProvider::new(&runner);
+        assert_eq!(provider.unused("system"), gone("system"));
+        assert!(provider.unused("user").is_empty());
+    }
+
+    #[test]
+    fn a_runtime_is_pinned_where_it_is_installed() {
+        let command = pin_command(&gone("user")[0]).join(" ");
+        assert_eq!(
+            command,
+            "flatpak pin --user org.gtk.Gtk3theme.Breeze-Dark//3.22"
+        );
+    }
+
+    #[test]
+    fn an_unused_runtime_is_one_branch_in_one_installation() {
+        let runner = runner_with_lists(
+            "",
+            "org.a\tA\t\tflathub\tuser\t\t1 MB\torg.a/x86_64/47\norg.a\tA\t\tflathub\tuser\t\t1 MB\torg.a/x86_64/48\n",
+        );
+        let mut scan = crate::model::ScanResult::empty();
+        scan.packages = FlatpakProvider::new(&runner).scan_installed().unwrap();
+        scan.flatpak_unused = vec![RuntimeRef {
+            installation: "user".into(),
+            name: "org.a".into(),
+            branch: "47".into(),
+        }];
+        let unused = scan.unused_runtimes();
+        assert_eq!(unused.len(), 1);
+        assert_eq!(unused[0].flatpak_ref.as_deref(), Some("org.a/x86_64/47"));
     }
 }

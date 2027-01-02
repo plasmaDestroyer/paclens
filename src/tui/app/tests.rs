@@ -107,6 +107,7 @@ fn scan_with_sources(sources: Vec<Source>) -> ScanResult {
         build_deps: Default::default(),
         check_ms: Default::default(),
         shadows: Vec::new(),
+        ..ScanResult::empty()
     }
 }
 
@@ -1461,6 +1462,13 @@ fn cleanup_scan() -> ScanResult {
     let mut spare_rt = pkg("org.kde.Platform", SourceId::flatpak());
     spare_rt.runtime = true;
     spare_rt.size_bytes = Some(457_000_000);
+    spare_rt.installation = Some("system".into());
+    spare_rt.flatpak_ref = Some("org.kde.Platform/x86_64/6.8".into());
+    s.flatpak_unused = vec![crate::model::RuntimeRef {
+        installation: "system".into(),
+        name: "org.kde.Platform".into(),
+        branch: "6.8".into(),
+    }];
     let mut used_rt = pkg("org.gnome.Platform", SourceId::flatpak());
     used_rt.runtime = true;
     let mut fp_app = pkg("org.x.App", SourceId::flatpak());

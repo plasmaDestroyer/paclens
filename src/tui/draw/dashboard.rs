@@ -313,6 +313,9 @@ pub(in crate::tui) fn command_lines(
             command.push_str(" &");
         }
         push(prefix, style, &command);
+        if let Some(note) = app.scan().step_note(step) {
+            push("      ", app.theme.accent, &note);
+        }
     }
     let complete = lines.len() <= usize::from(area.height.saturating_sub(5));
     if !complete {

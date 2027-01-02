@@ -6,7 +6,7 @@ use crate::cli::output::Kind;
 use crate::cli::style::Styles;
 use crate::config::Config;
 use crate::executor::{self, StepStatus, UpdateLog};
-use crate::model::{ActionKind, ActionPlan, ActionStep, Package, SourceId};
+use crate::model::{ActionKind, ActionPlan, ActionStep, Distro, Package, SourceId};
 use crate::providers::SystemCommandRunner;
 use crate::scanner::cache::{Cache, cache_dir};
 use crate::update_view::live::{ViewOptions, ViewRunner};
@@ -21,6 +21,11 @@ pub fn run(
     let upgrades = check(args).map_err(|reason| {
         Kind::Refused.stop(format!("refused: {reason} — run pacman directly for this"))
     })?;
+    if crate::scanner::distro() == Distro::Image {
+        let why =
+            "refused: this system updates as one image, and the next one drops what pacman changed";
+        return Err(Kind::Refused.stop(why));
+    }
     if !stdin_is_tty {
         return Err(Kind::NeedsPerson.stop("pacman needs a terminal for its own prompts"));
     }

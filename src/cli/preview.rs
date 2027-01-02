@@ -3,7 +3,7 @@ use serde::Serialize;
 use crate::config::{Config, schema::RestartServices};
 use crate::executor::{self, record::Asked};
 use crate::format::{display_command, one_line};
-use crate::model::{ActionKind, ActionPlan, ActionStep};
+use crate::model::{ActionKind, ActionPlan, ActionStep, ScanResult};
 
 /// An agent that hands a command over signs it. A claim: anyone can type it.
 #[derive(Debug, Clone, Default, clap::Args)]
@@ -66,6 +66,9 @@ pub fn tool_asks(step: &ActionStep) -> bool {
 #[derive(Serialize)]
 struct Step<'a> {
     label: &'a str,
+    /// What it does beyond what the command says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
     command: Vec<String>,
     root: bool,
     /// Not started as root, but calls sudo by itself: an AUR helper.
@@ -99,9 +102,10 @@ impl<'a> Preview<'a> {
         let keeps = keeps && authenticate.is_some() && config.update.loop_interval().is_some();
         let steps = plan.steps.iter().map(|step| Step {
             label: &step.label,
+            note: None,
             command: executor::effective_command(step, tool),
             root: step.privileged,
-            calls_sudo: !step.privileged && step.source_id.as_str() == "aur",
+            calls_sudo: step.elevates(),
             tool_asks: tool_asks(step),
             beside: parallel && executor::runs_in_background(step, tool),
             cannot_run: executor::skip_reason(step, tool),
@@ -122,6 +126,13 @@ impl<'a> Preview<'a> {
 }
 
 impl Preview<'_> {
+    pub fn noted(mut self, scan: &ScanResult, plan: &ActionPlan) -> Self {
+        for (shown, step) in self.steps.iter_mut().zip(&plan.steps) {
+            shown.note = scan.step_note(step);
+        }
+        self
+    }
+
     /// Nobody is there: sudo is asked inside each step, `way` says how.
     pub fn alone(&mut self, way: Option<&str>) {
         (self.authenticate, self.keep_unlocked) = (None, None);

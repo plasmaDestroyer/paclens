@@ -49,3 +49,30 @@ pub enum InstallReason {
     /// The source does not record it (e.g. flatpak).
     Unknown,
 }
+
+/// One Flatpak runtime, as flatpak lists it for removal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeRef {
+    /// "user", "system" or a named installation.
+    pub installation: String,
+    pub name: String,
+    pub branch: String,
+}
+
+impl RuntimeRef {
+    pub fn title(&self) -> String {
+        format!("{} {}", self.name, self.branch)
+    }
+
+    pub fn is(&self, pkg: &Package) -> bool {
+        // "org.gnome.Platform/x86_64/50"
+        let branch = pkg
+            .flatpak_ref
+            .as_deref()
+            .and_then(|r| r.rsplit('/').next());
+        pkg.runtime
+            && pkg.name == self.name
+            && pkg.installation.as_deref() == Some(&self.installation)
+            && branch == Some(&self.branch)
+    }
+}

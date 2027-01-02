@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct ComposeInput<'a> {
     pub(super) now: DateTime<Utc>,
     pub(super) config: &'a Config,
+    pub(super) distro: Distro,
     pub(super) lanes: Lanes,
     pub(super) pacman_available: bool,
     pub(super) flatpak_available: bool,
@@ -18,6 +19,7 @@ pub(super) fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
     let ComposeInput {
         now,
         config,
+        distro,
         lanes,
         pacman_available,
         flatpak_available,
@@ -144,19 +146,21 @@ pub(super) fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
     }
 
     let mut flatpak_profile_sizes = Default::default();
-    if let Some((pkgs, ups, sizes)) = &parts.flatpak {
+    let (mut flatpak_unused, mut flatpak_removes) = Default::default();
+    if let Some(lane) = &parts.flatpak {
         let keep_scope = |scope: Option<FlatpakScope>| match scope {
             Some(FlatpakScope::User) => config.scan.flatpak_include_user,
             Some(FlatpakScope::System) => config.scan.flatpak_include_system,
             // Unknown scope: better shown than hidden.
             None => true,
         };
-        let kept: Vec<Package> = pkgs
+        let kept: Vec<Package> = lane
+            .packages
             .iter()
             .filter(|p| keep_scope(p.scope))
             .cloned()
             .collect();
-        let mut flatpak_updates = ups.clone();
+        let mut flatpak_updates = lane.updates.clone();
         packages.extend(kept);
         reconcile_flatpak_updates(&mut flatpak_updates, &packages);
         flatpak_updates.retain(|u| {
@@ -165,7 +169,9 @@ pub(super) fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
                 .any(|p| p.name == u.package_name && p.source_id == u.source_id)
         });
         updates.append(&mut flatpak_updates);
-        flatpak_profile_sizes = sizes.clone();
+        flatpak_profile_sizes = lane.sizes.clone();
+        flatpak_unused = lane.unused.clone();
+        flatpak_removes = lane.removes.clone();
     }
 
     ScanResult {
@@ -174,6 +180,7 @@ pub(super) fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         sources,
         packages,
         updates,
+        distro,
         cached_archives: None,
         pacman_estimate: None,
         npm_prefix: None,
@@ -181,6 +188,8 @@ pub(super) fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         services_checked: false,
         pacfiles_checked: false,
         cache_sizes: parts.sizes.clone().unwrap_or_default(),
+        flatpak_unused,
+        flatpak_removes,
         flatpak_profile_sizes,
         profile_dir_sizes: Default::default(),
         aur_helper: aur_helper.clone(),

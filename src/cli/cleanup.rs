@@ -113,7 +113,7 @@ fn cleanup_lists<'a>(
         })
         .collect();
     orphans.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let mut unused: Vec<_> = graph.unused_runtimes(scan);
+    let mut unused: Vec<_> = scan.unused_runtimes();
     unused.sort_by(|a, b| {
         b.size_bytes
             .cmp(&a.size_bytes)
@@ -646,6 +646,7 @@ mod tests {
             build_deps: Default::default(),
             check_ms: Default::default(),
             shadows: Vec::new(),
+            ..ScanResult::empty()
         }
     }
 

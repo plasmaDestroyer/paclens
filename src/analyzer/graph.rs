@@ -211,14 +211,6 @@ impl DepGraph {
         None
     }
 
-    /// Matched by name: a runtime name any app uses counts as used for every branch.
-    pub fn unused_runtimes<'a>(&self, scan: &'a ScanResult) -> Vec<&'a Package> {
-        scan.packages
-            .iter()
-            .filter(|p| p.runtime && self.required_by(&p.name).is_empty())
-            .collect()
-    }
-
     /// `(own, inclusive)` in scan order. Inclusive is an estimate per root: never add them up.
     /// The graph keys by name, so an ambiguous name gets no inclusive size.
     pub fn sizes(&self, scan: &ScanResult) -> Vec<(Option<u64>, Option<u64>)> {
@@ -449,6 +441,7 @@ mod tests {
             build_deps: Default::default(),
             check_ms: Default::default(),
             shadows: Vec::new(),
+            ..ScanResult::empty()
         }
     }
 
@@ -619,22 +612,6 @@ mod tests {
         }
         s.build_deps = [("x".to_string(), vec!["virtual-tool".to_string()])].into();
         assert_eq!(DepGraph::build_only(&s, &orphans)["leafdep"], ["x"]);
-    }
-
-    #[test]
-    fn unused_runtimes_are_runtime_flagged_with_no_users() {
-        let mut s = scan();
-        let mut spare = pkg("org.kde.Platform", InstallReason::Unknown, &[], &[]);
-        spare.source_id = SourceId::flatpak();
-        spare.runtime = true;
-        s.packages.push(spare);
-        let g = DepGraph::build(&s);
-        let unused: Vec<&str> = g
-            .unused_runtimes(&s)
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect();
-        assert_eq!(unused, vec!["org.kde.Platform"]);
     }
 
     #[test]

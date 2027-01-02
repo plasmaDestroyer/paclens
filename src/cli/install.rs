@@ -217,6 +217,13 @@ pub fn prepare(
         npm_prefix: scan.npm_prefix.clone().and_then(Result::ok),
         upgrade: alpm && (upgrade || pending > 0),
     };
+    if context.upgrade
+        && let Some(updater) = scan.distro.updater()
+    {
+        // It does more around an update than pacman would.
+        let why = format!("updates come first: {}", updater.join(" "));
+        return Err(Kind::Refused.stop(why));
+    }
     let mut plan = planner::plan_install(picks, &context).map_err(anyhow::Error::msg)?;
     if context.upgrade {
         plan = planner::with_hooks(plan, update, tool);
@@ -612,6 +619,24 @@ mod tests {
         for wrong in ["0\n", "4\n", "x\n", "-1\n"] {
             assert_eq!(pick(wrong, 3, true), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_distro_with_its_own_updater_updates_before_an_install() {
+        let runner = crate::providers::test_support::MockRunner::new().with(
+            "pacman -Qu",
+            "linux 1-1 -> 2-1\n",
+            0,
+        );
+        let mut scan = ScanResult::empty();
+        let go = |scan: &ScanResult| {
+            let picks = [hit(SourceId::pacman(), "fd")];
+            prepare(&runner, scan, &picks, false, &Update::default(), None)
+        };
+        assert!(go(&scan).is_ok());
+        scan.distro = crate::model::Distro::Garuda;
+        let why = go(&scan).err().unwrap().to_string();
+        assert_eq!(why, "updates come first: garuda-update");
     }
 
     #[test]

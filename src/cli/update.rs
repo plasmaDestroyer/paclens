@@ -109,7 +109,8 @@ pub fn run(
                 (parallel, !raw, !restarts && !raw),
                 blocked.as_deref(),
                 config,
-            ),
+            )
+            .noted(&scan, &plan),
         };
         print!("{}", output::json("update", &payload)?);
         return Ok(());
@@ -119,7 +120,10 @@ pub fn run(
             println!("{}", styles.error(&format!("nothing would run: {why}")));
             println!("{}", styles.dim("once the lock clears:"));
         }
-        print!("{}", render_plan(&plan, tool, parallel, dry_run, styles));
+        print!(
+            "{}",
+            render_plan(&plan, &scan, tool, parallel, dry_run, styles)
+        );
         return Ok(());
     }
     if let Some(why) = blocked {
@@ -359,6 +363,7 @@ pub(super) fn prime_privilege(plan: &ActionPlan, tool: Option<&str>) -> bool {
 /// Under `--parallel` a step that runs beside the others ends in `&`.
 fn render_plan(
     plan: &ActionPlan,
+    scan: &ScanResult,
     tool: Option<&str>,
     parallel: bool,
     dry_run: bool,
@@ -404,6 +409,9 @@ fn render_plan(
             }
         };
         out.push_str(&format!("  {label}  {line}\n"));
+        if let Some(note) = scan.step_note(step) {
+            out.push_str(&format!("  {:label_w$}  {}\n", "", s.dim(&note)));
+        }
     }
     out
 }
@@ -532,7 +540,14 @@ mod tests {
                 plan_step("cargo", false, false),
             ],
         };
-        let text = render_plan(&plan, Some("sudo"), true, true, &plain());
+        let text = render_plan(
+            &plan,
+            &ScanResult::empty(),
+            Some("sudo"),
+            true,
+            true,
+            &plain(),
+        );
         let line = |label: &str| {
             text.lines()
                 .find(|l| l.trim_start().starts_with(label))
@@ -548,7 +563,14 @@ mod tests {
             !line("flatpak").ends_with('&'),
             "nothing privileged runs in the background:\n{text}"
         );
-        let serial = render_plan(&plan, Some("sudo"), false, true, &plain());
+        let serial = render_plan(
+            &plan,
+            &ScanResult::empty(),
+            Some("sudo"),
+            false,
+            true,
+            &plain(),
+        );
         assert!(!serial.contains('&'), "{serial}");
     }
 
@@ -606,6 +628,7 @@ mod tests {
             build_deps: Default::default(),
             check_ms: Default::default(),
             shadows: Vec::new(),
+            ..ScanResult::empty()
         }
     }
 
@@ -651,13 +674,20 @@ mod tests {
     fn the_plan_names_each_source_and_the_exact_command_it_will_run() {
         let s = scan(Vec::new());
         let plan = planner::plan_full_upgrade(&s, |_| true);
-        let text = render_plan(&plan, Some("sudo"), false, false, &plain());
+        let text = render_plan(
+            &plan,
+            &ScanResult::empty(),
+            Some("sudo"),
+            false,
+            false,
+            &plain(),
+        );
 
         assert!(text.starts_with("update · 3 commands"), "{text}");
         assert!(text.contains("sudo pacman -Syu"), "{text}");
         assert_eq!(text.matches("pacman -Syu").count(), 1, "{text}");
         assert!(text.contains("flatpak update --user"), "{text}");
-        assert!(text.contains("sudo flatpak update --system"), "{text}");
+        assert!(text.contains("  flatpak update --system"), "{text}");
         assert!(!text.contains('\u{1b}'), "no ANSI in the plain styler");
     }
 
@@ -674,8 +704,14 @@ mod tests {
         let s = scan(Vec::new());
         let plan = planner::plan_full_upgrade(&s, |id| id == &SourceId::flatpak());
         assert_eq!(plan.steps.len(), 2, "one per installation");
-        assert!(plan.requires_sudo(), "the system half needs it");
-        let text = render_plan(&plan, Some("sudo"), false, false, &plain());
+        let text = render_plan(
+            &plan,
+            &ScanResult::empty(),
+            Some("sudo"),
+            false,
+            false,
+            &plain(),
+        );
         assert!(text.contains("flatpak · user"), "{text}");
         assert!(text.contains("flatpak · system"), "{text}");
     }
@@ -687,7 +723,14 @@ mod tests {
             source.available = false;
         }
         let plan = planner::plan_full_upgrade(&s, |_| true);
-        let text = render_plan(&plan, Some("sudo"), false, false, &plain());
+        let text = render_plan(
+            &plan,
+            &ScanResult::empty(),
+            Some("sudo"),
+            false,
+            false,
+            &plain(),
+        );
         assert!(text.contains("no source can be updated"), "{text}");
         assert!(!text.contains("sudo"), "{text}");
     }
@@ -706,7 +749,14 @@ mod tests {
         });
         let plan = planner::plan_full_upgrade(&s, |id| id.as_str() == "aur");
 
-        let text = render_plan(&plan, Some("sudo"), false, true, &plain());
+        let text = render_plan(
+            &plan,
+            &ScanResult::empty(),
+            Some("sudo"),
+            false,
+            true,
+            &plain(),
+        );
         assert!(text.contains("paru -Syu"), "{text}");
         assert!(
             !plan.requires_sudo(),

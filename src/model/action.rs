@@ -38,6 +38,13 @@ pub enum ActionKind {
     Restart,
 }
 
+impl ActionStep {
+    /// It takes pacman's database without root from paclens: the tool asks for root by itself.
+    pub fn elevates(&self) -> bool {
+        self.pacman_db && !self.privileged
+    }
+}
+
 impl ActionPlan {
     pub fn requires_sudo(&self) -> bool {
         self.steps.iter().any(|s| s.privileged)
