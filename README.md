@@ -2,6 +2,9 @@
 
 A TUI-first **pacman + AUR + Flatpak** inspection and update tool for **Arch Linux**.
 
+On Garuda and Omarchy it runs the distro's own updater. On SteamOS and distros
+without pacman it covers everything except the system's own packages.
+
 paclens puts pacman, the AUR, Flatpak and cargo on one dashboard: update them
 all from one place, ask *why* anything is installed and what removing it would break,
 spot apps you have installed both natively **and** as a Flatpak, and see what

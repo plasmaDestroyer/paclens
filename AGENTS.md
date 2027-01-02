@@ -1,6 +1,6 @@
 # paclens
 
-A TUI-first system inspection and update tool for **Arch Linux**. It unifies pacman, the AUR and Flatpak into one interface and layers on advisory features: a `why` dependency inspector, a Flatpak/native overlap detector with migration advisory and execution, and an orphan/cache reporter.
+A TUI-first system inspection and update tool, made for **Arch Linux**. It unifies pacman, the AUR and Flatpak into one interface and layers on advisory features: a `why` dependency inspector, a Flatpak/native overlap detector with migration advisory and execution, and an orphan/cache reporter.
 
 paclens is a front end, **not** a package manager of its own: it also searches and installs, but always through the tool that owns the package. It wraps pacman, whichever AUR helper you already use, and Flatpak; it reads their state and presents it. It never acts without confirmation and never guesses package relationships.
 
@@ -30,6 +30,7 @@ They hold because the harm can be named: a broken upgrade, a deleted file, a num
 - No `--noconfirm` for pacman, ever: it also answers conflicts and replacements.
 - No partial upgrades: no `-Sy` without `-Su`; while updates are pending, a new package comes with the full upgrade.
 - An AUR helper is never run under sudo.
+- paclens updates a system only with a tool it knows exactly and that is tested on a real machine before each release. Today that is pacman. On other distros it covers only the extra sources, and says so. Each new one is the owner's decision.
 - `pacman -Sc` is never suggested; `paccache` and the helper's own clean are.
 
 **Removing**
@@ -171,7 +172,6 @@ Single binary, no daemon, sudo only for pacman updates.
 
 ## Out of scope
 
-- **Never:** any non-Arch distro.
 - **Not without a decision first:** a daemon or resident process (a systemd *user timer* invoking a short-lived run is fine; a daemon is not), a plugin system, remote/multi-host operation.
 - **Do not add extension points for deferred features.** Build for what exists. *(The v0.6 source work is the one sanctioned exception — see above.)*
 - **No bulk cleanup, ever.** The cleanup screen acts on one item per key: `R` from an open why report, `p`/`a` for one cache each. The first press shows the command, the second runs it. Orphans are never removed as a group.
