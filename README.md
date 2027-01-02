@@ -5,8 +5,8 @@ A TUI-first **pacman + AUR + Flatpak** inspection and update tool for **Arch Lin
 On Garuda and Omarchy it runs the distro's own updater. On SteamOS and distros
 without pacman it covers everything except the system's own packages.
 
-paclens puts pacman, the AUR, Flatpak and cargo on one dashboard: update them
-all from one place, ask *why* anything is installed and what removing it would break,
+paclens puts pacman, the AUR, Flatpak and a dozen other tools (cargo, uv, npm,
+brew, mise, AppImages …) on one dashboard: update them all from one place, ask *why* anything is installed and what removing it would break,
 spot apps you have installed both natively **and** as a Flatpak, and see what
 orphans and caches are eating your disk — all without paclens ever touching
 your system uninvited.
@@ -363,7 +363,9 @@ Off until you turn it on. It is a systemd user timer, so nothing stays running
 in between. `--every 1d` changes how often, `--only` and `--disable` choose the
 sources `--update` covers, and the commands are shown when you turn it on.
 
-`--update` runs your own Flatpaks, cargo, rustup, uv, pipx, npm, go and brew.
+`--update` runs your own Flatpaks, cargo, rustup, uv, pipx, npm, pnpm, go, brew,
+mise, GitHub CLI extensions, AppImages in Gear Lever, and Podman containers
+marked for auto-update.
 pacman and the AUR are never updated this way: they need your password and
 your answers. Set `notifications = "on_updates"` in `[general]` to be told when
 something is waiting. Run `paclens timer on` again after changing your `PATH`
