@@ -53,24 +53,30 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// `(installed, upgraded, removed)`: a reinstall counts as an install, a downgrade as an upgrade.
-    pub fn counts(&self) -> (usize, usize, usize) {
-        let mut counts = (0, 0, 0);
+    /// `(installed, upgraded, removed, downgraded)`: a reinstall counts as an install.
+    pub fn counts(&self) -> (usize, usize, usize, usize) {
+        let mut counts = (0, 0, 0, 0);
         for e in &self.events {
             match e.kind {
                 EventKind::Installed | EventKind::Reinstalled => counts.0 += 1,
-                EventKind::Upgraded | EventKind::Downgraded => counts.1 += 1,
+                EventKind::Upgraded => counts.1 += 1,
                 EventKind::Removed => counts.2 += 1,
+                EventKind::Downgraded => counts.3 += 1,
             }
         }
         counts
     }
 }
 
-fn summarize_counts((installed, upgraded, removed): (usize, usize, usize)) -> String {
+fn summarize_counts(
+    (installed, upgraded, removed, downgraded): (usize, usize, usize, usize),
+) -> String {
     let mut parts = Vec::new();
     if upgraded > 0 {
         parts.push(format!("{upgraded} upgraded"));
+    }
+    if downgraded > 0 {
+        parts.push(format!("{downgraded} downgraded"));
     }
     if installed > 0 {
         parts.push(format!("{installed} installed"));
@@ -123,18 +129,21 @@ pub fn run_summary(run: Run<'_>) -> String {
     summarize_counts(run_counts(run))
 }
 
-fn run_counts(run: Run<'_>) -> (usize, usize, usize) {
-    run.iter().fold((0, 0, 0), |acc, tx| {
+fn run_counts(run: Run<'_>) -> (usize, usize, usize, usize) {
+    run.iter().fold((0, 0, 0, 0), |acc, tx| {
         let c = tx.counts();
-        (acc.0 + c.0, acc.1 + c.1, acc.2 + c.2)
+        (acc.0 + c.0, acc.1 + c.1, acc.2 + c.2, acc.3 + c.3)
     })
 }
 
 pub fn run_summary_compact(run: Run<'_>) -> String {
-    let (installed, upgraded, removed) = run_counts(run);
+    let (installed, upgraded, removed, downgraded) = run_counts(run);
     let mut parts = Vec::new();
     if upgraded > 0 {
         parts.push(format!("↑{upgraded}"));
+    }
+    if downgraded > 0 {
+        parts.push(format!("↓{downgraded}"));
     }
     if installed > 0 {
         parts.push(format!("+{installed}"));
@@ -472,13 +481,14 @@ mod tests {
 [2026-09-04T17:12:34+0530] [ALPM] upgraded perf (7.2.2-1 -> 7.2.3-1)
 [2026-09-04T17:12:34+0530] [ALPM] installed matugen (4.2.0-1.1)
 [2026-09-04T17:12:34+0530] [ALPM] removed gone (1.0-1)
+[2026-09-04T17:12:34+0530] [ALPM] downgraded back (2.0-1 -> 1.0-1)
 [2026-09-04T17:12:35+0530] [ALPM] transaction completed
 ";
         let txs = parse(log);
         assert_eq!(txs.len(), 1);
         let tx = &txs[0];
         assert!(tx.completed.is_some());
-        assert_eq!(tx.counts(), (1, 1, 1));
+        assert_eq!(tx.counts(), (1, 1, 1, 1));
         assert_eq!(tx.events[0].name, "perf");
         assert_eq!(tx.events[0].from.as_deref(), Some("7.2.2-1"));
         assert_eq!(tx.events[0].to.as_deref(), Some("7.2.3-1"));

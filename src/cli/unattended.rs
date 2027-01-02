@@ -23,7 +23,7 @@ use crate::config::Config;
 use crate::executor::record::{Asked, Change, Record};
 use crate::executor::{self, ExecutionReport, StepRunner, StepStatus, UpdateLog, full_auto, pty};
 use crate::format::one_line;
-use crate::model::{ActionPlan, PendingUpdate, ScanResult, SourceId};
+use crate::model::{ActionKind, ActionPlan, PendingUpdate, ScanResult, SourceId};
 use crate::providers::SystemCommandRunner;
 use crate::update_view::live::{LogTail, Transcript};
 use crate::update_view::log_line::{LogEvent, classify_log};
@@ -555,6 +555,7 @@ impl Alone {
         // Once pacman may write, nothing cuts it off until it exits: hooks run after "transaction
         // completed".
         let (mut agreed, mut writing, mut judged) = (false, false, false);
+        let mut told = false;
         let mut stop: Option<(Stop, Instant)> = None;
         let status = loop {
             while let Ok(bytes) = rx.try_recv() {
@@ -594,6 +595,10 @@ impl Alone {
             let partial = settler.partial();
             let asks = run.pty.is_some() && may_be_question(&partial) && !writing;
             let hands_off = agreed || writing;
+            if STOP.load(Ordering::Relaxed) && hands_off && !told {
+                told = true;
+                self.say("asked to stop: pacman has its yes and finishes first");
+            }
             let why = if STOP.load(Ordering::Relaxed) && !hands_off {
                 Some(Stop::Signal)
             } else if heard.elapsed() >= silence && !hands_off {
@@ -609,7 +614,9 @@ impl Alone {
             {
                 let rows = settler.tail(8);
                 let text = match partial.contains("[Y/n]") || partial.contains("[y/N]") {
-                    true => partial.clone(),
+                    true if partial.starts_with("::") => partial.clone(),
+                    // "Do you want to delete it?": the row above names it.
+                    true => rows[rows.len().saturating_sub(2)..].join(" "),
                     // A list to choose from: the rows above say what of.
                     false => rows.join(" "),
                 };
@@ -990,6 +997,10 @@ impl Report {
                 "pre-hook" | "post-hook" => "paclens update".to_string(),
                 id => format!("paclens update {id}"),
             };
+            let again = match step.kind {
+                ActionKind::Restart => "paclens restart".to_string(),
+                _ => again,
+            };
             let (result, detail) = match &done.status {
                 StepStatus::Succeeded => ("done", None),
                 StepStatus::Skipped { reason } if reason == NOT_STARTED => {
@@ -1174,7 +1185,10 @@ fn left(scan: &ScanResult, since: Option<chrono::DateTime<chrono::FixedOffset>>)
         "",
     );
     let stale = crate::analyzer::stale_units(&scan.stale_processes);
-    let stale = stale.into_iter().map(|u| u.unit).collect();
+    // Only what `paclens restart` could restart: not a login session, not this run's own unit.
+    let own = scanner::own_units();
+    let stale = stale.into_iter().filter(|u| u.restart_command().is_some());
+    let stale = stale.map(|u| u.unit).filter(|u| !own.contains(u)).collect();
     add(
         "service",
         "services still run replaced files",
@@ -1296,6 +1310,24 @@ mod tests {
         let end = alone.watch(run, &argv, silence, false).unwrap();
         assert_eq!((&end.stop, end.code), (&Some(Stop::Silent), Some(0)));
         assert!(end.last.iter().any(|l| l.ends_with("ended")) && !end.still_runs);
+    }
+
+    #[test]
+    fn a_login_session_is_no_service_to_restart() {
+        use crate::analyzer::services::{StaleProcess, UnitScope};
+        let mut scan = ScanResult::empty();
+        scan.stale_processes = ["session-8.scope", "syncthing.service"]
+            .map(|unit| StaleProcess {
+                pid: 1,
+                comm: "x".into(),
+                unit: Some(unit.into()),
+                scope: Some(UnitScope::User),
+                file: String::new(),
+            })
+            .into();
+        let needs = left(&scan, None);
+        assert_eq!(needs.len(), 1);
+        assert_eq!(needs[0].items, ["syncthing.service"]);
     }
 
     #[test]

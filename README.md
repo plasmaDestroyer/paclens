@@ -242,7 +242,7 @@ commands, what changed while it ran, the result. Private to you, 5 MiB at most.
 
 ```sh
 paclens update --unattended                 # nobody is here
-paclens update --unattended --dry-run       # what it would run, and whether it could
+paclens update --unattended --dry-run       # what it would run, and whether it could (always exit 0)
 paclens update --unattended --format json   # the report for a program
 ```
 
@@ -263,7 +263,7 @@ writes to `/etc`. With no way in, it exits 3 before anything has run.
 | Way | What it gives away |
 |---|---|
 | A sudoers rule for one command (below) | Any program running as you can start a full upgrade and answer its questions |
-| `SUDO_ASKPASS=/path/to/program` | Whatever can run that program has your password, so all of root. paclens lets it try once per command: a wrong password three times can lock the account |
+| `SUDO_ASKPASS=/path/to/program` | Whatever can run that program has your password, so all of root. paclens lets it try once per command: a wrong one counts as two failed tries, and Arch locks the account for 10 minutes after three |
 | `NOPASSWD: ALL` | Any program running as you is root, build scripts from cargo and npm included |
 | A group with a rule of its own | The same as its rule, for everyone in it |
 

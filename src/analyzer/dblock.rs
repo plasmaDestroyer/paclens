@@ -119,7 +119,7 @@ impl DbLock {
                 "pacman db lock unclear — holder not identified; check package tools".into()
             }
             DbLock::Stale => format!(
-                "pacman db likely stale; none running? {} rm {LOCK_PATH}",
+                "likely a stale lock; if no pacman runs: {} rm {LOCK_PATH}",
                 tool.unwrap_or("sudo")
             ),
         })
@@ -254,9 +254,8 @@ mod tests {
     #[test]
     fn the_stale_explanation_suggests_the_rm_as_text_under_the_tool() {
         let text = DbLock::Stale.explain(Some("doas")).unwrap_or_default();
-        assert!(text.contains("likely stale"), "{text}");
         assert!(
-            text.starts_with("pacman db likely stale; none running?"),
+            text.starts_with("likely a stale lock; if no pacman runs:"),
             "{text}"
         );
         assert!(text.ends_with("doas rm /var/lib/pacman/db.lck"), "{text}");

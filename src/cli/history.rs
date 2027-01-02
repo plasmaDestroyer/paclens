@@ -167,7 +167,7 @@ fn render(
         if runs.is_empty() {
             s.dim("no transactions in the log tail")
         } else {
-            s.summary_ok(&format!("{shown} of {} runs", runs.len()))
+            s.summary_ok(&format!("{shown} of {} pacman runs", runs.len()))
         }
     ));
 
@@ -381,7 +381,7 @@ mod tests {
     fn transactions_list_newest_first_with_counts() {
         let txs = crate::analyzer::history::parse(LOG);
         let out = render(&txs, &[], false, None, 10, &ascii());
-        assert!(out.contains("2 of 2 runs"), "{out}");
+        assert!(out.contains("2 of 2 pacman runs"), "{out}");
         let newest = out.find("2026-07-02").expect("newest listed");
         let oldest = out.find("2026-03-14").expect("oldest listed");
         assert!(newest < oldest, "not newest-first:\n{out}");
@@ -402,7 +402,7 @@ mod tests {
 ";
         let txs = crate::analyzer::history::parse(log);
         let out = render(&txs, &[], false, None, 10, &ascii());
-        assert!(out.contains("1 of 1 runs"), "{out}");
+        assert!(out.contains("1 of 1 pacman runs"), "{out}");
         assert!(out.contains("2 upgraded"), "{out}");
         assert!(out.contains("(2 transactions)"), "{out}");
     }
@@ -421,7 +421,7 @@ mod tests {
     fn the_limit_says_what_it_hid() {
         let txs = crate::analyzer::history::parse(LOG);
         let out = render(&txs, &[], false, None, 1, &ascii());
-        assert!(out.contains("1 of 2 runs"), "{out}");
+        assert!(out.contains("1 of 2 pacman runs"), "{out}");
         assert!(out.contains("1 more"), "{out}");
         assert!(!out.contains("2026-03-14"), "hid the wrong end:\n{out}");
     }
@@ -575,8 +575,8 @@ mod tests {
     }
 
     /// Captured from an older build's renderer.
-    const BEFORE_PLAIN: &str = "2 of 2 runs\n  - 2026-07-02 10:00  1 upgraded, 1 removed (did not complete)\n  - 2026-03-14 10:00  2 installed\n";
-    const BEFORE_LIMIT1: &str = "1 of 2 runs\n  - 2026-07-02 10:00  1 upgraded, 1 removed (did not complete)\n\n  1 more — paclens history --limit N\n";
+    const BEFORE_PLAIN: &str = "2 of 2 pacman runs\n  - 2026-07-02 10:00  1 upgraded, 1 removed (did not complete)\n  - 2026-03-14 10:00  2 installed\n";
+    const BEFORE_LIMIT1: &str = "1 of 2 pacman runs\n  - 2026-07-02 10:00  1 upgraded, 1 removed (did not complete)\n\n  1 more — paclens history --limit N\n";
     const BEFORE_PACKAGE: &str = "firefox - installed 2026-03-14, upgraded once, last 2026-07-02\n  - 2026-07-02 10:00  upgraded     120.0-1 -> 122.0-1\n  - 2026-03-14 10:00  installed    120.0-1\n";
 
     #[test]
