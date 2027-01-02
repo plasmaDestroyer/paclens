@@ -197,7 +197,7 @@ pub fn runs_in_background(step: &ActionStep, tool: Option<&str>) -> bool {
     step.kind != ActionKind::Migrate
         && !step.interactive
         && !step.privileged
-        && !step.pacman_db
+        && !step.system_db
         && skip_reason(step, tool).is_none()
 }
 
@@ -234,10 +234,10 @@ pub fn held_back<'a>(
     step: &ActionStep,
     earlier: impl IntoIterator<Item = (&'a ActionStep, &'a StepStatus)>,
 ) -> bool {
-    step.pacman_db
+    step.system_db
         && earlier
             .into_iter()
-            .any(|(s, status)| s.pacman_db && *status != StepStatus::Succeeded)
+            .any(|(s, status)| s.system_db && *status != StepStatus::Succeeded)
 }
 
 pub fn executable_steps(plan: &ActionPlan, tool: Option<&str>) -> usize {
@@ -447,7 +447,7 @@ pub fn end_session(
         record::Record::of(log.started, log.asked.clone(), plan, report, tool, summary);
     let mut steps = plan.steps.iter().zip(&report.steps);
     // One that failed on the lock would claim what another pacman did.
-    if wrote || steps.any(|(step, end)| step.pacman_db && end.status == StepStatus::Succeeded) {
+    if wrote || steps.any(|(step, end)| step.system_db && end.status == StepStatus::Succeeded) {
         let new = crate::scanner::pacman_log_after(&log.mark).unwrap_or_default();
         record.add(record::alpm_changes(&new));
     }
@@ -662,7 +662,7 @@ mod tests {
             command: command.iter().map(|c| c.to_string()).collect(),
             privileged,
             interactive: true,
-            pacman_db: false,
+            system_db: false,
             after: None,
         }
     }
@@ -1120,7 +1120,7 @@ mod tests {
         let mut hook = own(SourceId("post-hook".into()), "hook");
         hook.kind = ActionKind::PostHook;
         let mut helper = own(SourceId::aur(), "paru");
-        helper.pacman_db = true;
+        helper.system_db = true;
         let plan = ActionPlan {
             steps: vec![
                 step(SourceId::pacman(), &["x"], &["pacman"]),
@@ -1337,13 +1337,13 @@ mod tests {
 
     fn pacman_step() -> ActionStep {
         let mut st = step(SourceId::pacman(), &[], &["pacman", "-Syu"]);
-        st.pacman_db = true;
+        st.system_db = true;
         st
     }
 
     fn aur_step() -> ActionStep {
         let mut st = privileged_step(SourceId::aur(), &[], &["paru", "-Syu"], false);
-        st.pacman_db = true;
+        st.system_db = true;
         st
     }
 

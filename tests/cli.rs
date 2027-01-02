@@ -188,7 +188,7 @@ esac"#,
         ),
         (
             "pacman",
-            r##"shift 2
+            r##"shift
 for file do echo "error: No package owns $file" >&2; done
 exit "$#""##,
         ),

@@ -144,13 +144,13 @@ mod tests {
             targets: Vec::new(),
             privileged,
             interactive: true,
-            pacman_db: false,
+            system_db: false,
             after: None,
         };
         let at = |steps: Vec<ActionStep>, tool| lock_after(&ActionPlan { steps }, tool);
         let pacman = || step("pacman", true, ActionKind::Update);
         let aur = || ActionStep {
-            pacman_db: true,
+            system_db: true,
             ..step("aur", false, ActionKind::Update)
         };
         let cargo = || step("cargo", false, ActionKind::Update);

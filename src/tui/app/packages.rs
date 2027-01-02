@@ -445,10 +445,9 @@ impl App {
             }
             Screen::Cleanup if self.cleanup_why => {
                 let name = self.selected_orphan().unwrap_or_default();
-                let alpm = [SourceId::pacman(), SourceId::aur()];
                 let mut packages = self.scan.packages.iter();
                 (
-                    packages.find(|p| p.name == name && alpm.contains(&p.source_id)),
+                    packages.find(|p| p.name == name && p.source_id.in_system_db()),
                     self.cleanup_why_report(),
                 )
             }

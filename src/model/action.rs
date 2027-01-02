@@ -19,7 +19,7 @@ pub struct ActionStep {
     /// Needs the terminal to itself, because the tool may ask questions.
     pub interactive: bool,
     /// Takes pacman's database lock (`db.lck`).
-    pub pacman_db: bool,
+    pub system_db: bool,
     /// The source whose step must be over first when both run in the background:
     /// cargo builds with the toolchain rustup replaces.
     pub after: Option<SourceId>,
@@ -41,7 +41,7 @@ pub enum ActionKind {
 impl ActionStep {
     /// It takes pacman's database without root from paclens: the tool asks for root by itself.
     pub fn elevates(&self) -> bool {
-        self.pacman_db && !self.privileged
+        self.system_db && !self.privileged
     }
 }
 

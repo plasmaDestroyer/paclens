@@ -124,14 +124,14 @@ fn scan_and_store_inner(
 /// No package lists, no update checks, no network.
 pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult {
     let distro = distro();
-    let pacman_available = distro != Distro::Image && PacmanProvider::new(runner).is_available();
+    let system_available = distro != Distro::Image && PacmanProvider::new(runner).is_available();
     let flatpak_available = FlatpakProvider::new(runner).is_available();
     let now = Utc::now();
     let aur_helper = aur::detect(&config.general.aur_helper);
     let lanes = Lanes {
-        pacman: config.sources.pacman && pacman_available,
+        system: config.sources.pacman && system_available,
         flatpak: config.sources.flatpak && flatpak_available,
-        aur: config.sources.aur && config.sources.pacman && pacman_available,
+        aur: config.sources.aur && config.sources.pacman && system_available,
         cargo: config.sources.cargo
             && crate::providers::binary_on_path(crate::providers::cargo::CARGO_BIN),
         simple: simple_mask(|s| {
@@ -147,7 +147,7 @@ pub fn detect_sources(runner: &dyn CommandRunner, config: &Config) -> ScanResult
             config,
             distro,
             lanes,
-            pacman_available,
+            system_available,
             flatpak_available,
             checkupdates_available: crate::providers::binary_on_path(pacman::CHECKUPDATES_BIN),
             cargo_available: lanes.cargo,
@@ -173,7 +173,7 @@ fn scan_inner(
     progress: Option<&dyn Fn(Progress)>,
 ) -> ScanResult {
     let distro = distro();
-    let pacman_available = distro != Distro::Image && PacmanProvider::new(runner).is_available();
+    let system_available = distro != Distro::Image && PacmanProvider::new(runner).is_available();
     let flatpak_available = FlatpakProvider::new(runner).is_available();
     let checkupdates = crate::providers::binary_on_path(pacman::CHECKUPDATES_BIN);
     // Without cargo nothing could update or remove what its record lists.
@@ -198,7 +198,7 @@ fn scan_inner(
         config,
         Availability {
             distro,
-            pacman: pacman_available,
+            system: system_available,
             flatpak: flatpak_available,
             checkupdates,
             cargo: cargo_available,

@@ -4112,7 +4112,7 @@ fn a_command_with_wide_signs_is_wrapped_not_cut() {
                 label: "x".into(),
                 privileged: false,
                 interactive: false,
-                pacman_db: false,
+                system_db: false,
                 after: None,
             });
             let app = App::new(scan_with(Vec::new()), Theme::none(), AppOptions::test());

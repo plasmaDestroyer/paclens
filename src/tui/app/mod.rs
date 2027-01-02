@@ -510,10 +510,9 @@ fn orphans_of(
     let mut orphans = graph.orphans_ignoring(scan, ignore);
     let build_only = DepGraph::build_only(scan, &orphans);
     let size = |name: &String| {
-        let alpm = [SourceId::pacman(), SourceId::aur()];
         let mut packages = scan.packages.iter();
         packages
-            .find(|p| &p.name == name && alpm.contains(&p.source_id))
+            .find(|p| &p.name == name && p.source_id.in_system_db())
             .and_then(|p| p.size_bytes)
     };
     orphans.sort_by_cached_key(|name| {

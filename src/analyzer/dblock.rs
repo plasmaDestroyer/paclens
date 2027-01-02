@@ -77,7 +77,7 @@ impl DbLock {
     }
 
     pub fn blocks(&self, plan: &ActionPlan) -> bool {
-        self.is_locked() && plan.steps.iter().any(|s| s.pacman_db)
+        self.is_locked() && plan.steps.iter().any(|s| s.system_db)
     }
 
     pub fn label(&self) -> Option<String> {
@@ -312,7 +312,7 @@ mod tests {
         assert!(guess.contains("likely held by"), "{guess}");
     }
 
-    fn step(pacman_db: bool) -> ActionStep {
+    fn step(system_db: bool) -> ActionStep {
         ActionStep {
             source_id: SourceId::flatpak(),
             kind: ActionKind::Update,
@@ -321,7 +321,7 @@ mod tests {
             label: "x".into(),
             privileged: false,
             interactive: false,
-            pacman_db,
+            system_db,
             after: None,
         }
     }

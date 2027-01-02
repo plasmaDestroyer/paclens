@@ -57,39 +57,6 @@ pub fn cellar_formula(target: &Path) -> Option<String> {
     Some(parts.next()?.to_string_lossy().into_owned())
 }
 
-/// `pacman -Qo` counts unowned paths in its exit status, so a non-zero one can be complete.
-pub fn parse_owners(
-    paths: &[String],
-    stdout: &str,
-    stderr: &str,
-    code: i32,
-) -> (Vec<(String, String)>, bool) {
-    let mut pending: std::collections::HashSet<_> = paths.iter().map(String::as_str).collect();
-    let mut owners = Vec::new();
-    for line in stdout.lines() {
-        if let Some((path, rest)) = line.rsplit_once(" is owned by ")
-            && let Some((pkg, version)) = rest.split_once(' ')
-            && !pkg.is_empty()
-            && !version.is_empty()
-            && pending.remove(path)
-            && let Some((_, bin)) = path.rsplit_once('/')
-        {
-            owners.push((bin.to_owned(), pkg.to_owned()));
-        }
-    }
-    let mut unowned = 0;
-    for line in stderr.lines() {
-        if let Some(path) = line.strip_prefix("error: No package owns ")
-            && pending.remove(path)
-        {
-            unowned += 1;
-        } else if !line.is_empty() {
-            return (owners, false);
-        }
-    }
-    (owners, pending.is_empty() && code == unowned % 256)
-}
-
 /// `pacman` holds `(command, package)` for `/usr/bin`; a file there nobody owns is not counted.
 /// `path` entries must be resolved. `exec` picks the winner over all of `PATH`.
 pub fn find(
@@ -294,54 +261,6 @@ mod tests {
 
     fn path(dirs: &[&str]) -> Vec<PathBuf> {
         dirs.iter().map(PathBuf::from).collect()
-    }
-
-    #[test]
-    fn mixed_ownership_answers_are_complete_but_missing_answers_are_not() {
-        let out = include_str!("../../tests/fixtures/pacman/qo_mixed.out");
-        let err = include_str!("../../tests/fixtures/pacman/qo_mixed.err");
-        let unowned = err.trim().strip_prefix("error: No package owns ").unwrap();
-        let paths = ["/usr/bin/sh".into(), unowned.to_owned()];
-        let (known, complete) = parse_owners(&paths, out, err, 1);
-        assert!(complete);
-        assert_eq!(known, vec![("sh".into(), "bash".into())]);
-        for (stderr, code) in [
-            ("", 0),
-            ("", 1),
-            ("error: database unavailable", 1),
-            (err, 2),
-        ] {
-            assert_eq!(
-                parse_owners(&paths, out, stderr, code),
-                (known.clone(), false)
-            );
-        }
-        assert!(
-            parse_owners(
-                &paths,
-                "",
-                &format!("{err}error: No package owns /usr/bin/sh\n"),
-                2
-            )
-            .1
-        );
-    }
-    #[test]
-    fn owners_parse_and_unowned_paths_are_absent() {
-        let out = "/usr/bin/rustc is owned by rust 1:1.99.0-1\n/usr/bin/cargo is owned by rust 1:1.99.0-1\n";
-        assert_eq!(
-            parse_owners(
-                &["/usr/bin/rustc".into(), "/usr/bin/cargo".into()],
-                out,
-                "",
-                0
-            )
-            .0,
-            vec![
-                ("rustc".to_string(), "rust".to_string()),
-                ("cargo".to_string(), "rust".to_string())
-            ]
-        );
     }
 
     #[test]

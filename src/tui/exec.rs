@@ -135,13 +135,13 @@ fn run_session(
                 reason: "cancelled".to_string(),
             },
         });
-        let reason = match (step.pacman_db && db_skipped, skip_reason(step, tool)) {
+        let reason = match (step.system_db && db_skipped, skip_reason(step, tool)) {
             (true, _) => Some(executor::DB_NOT_FINISHED),
             (false, reason) => reason,
         };
         match reason {
             Some(reason) => {
-                db_skipped |= step.pacman_db;
+                db_skipped |= step.system_db;
                 log.line(&format!("{}: skipped — {reason}", step.label));
                 notes.push_str(&format!(
                     "printf ':: %s skipped — %s\\n' {} {}\n",
@@ -156,7 +156,7 @@ fn run_session(
                 let argv = executor::effective_command(step, tool);
                 let guard = if step.kind == crate::model::ActionKind::Migrate {
                     Guard::Migration
-                } else if step.pacman_db {
+                } else if step.system_db {
                     Guard::PacmanDb
                 } else {
                     Guard::None
@@ -626,7 +626,7 @@ fn run_step<'a>(
                     Input::Yes(asker) => {
                         let pid = pty.child.process_id();
                         // Hooks share the session: their questions are not ours.
-                        let ours = current().0.is_some_and(|step| step.pacman_db);
+                        let ours = current().0.is_some_and(|step| step.system_db);
                         if !ours || !pid.is_some_and(|pid| full_auto::may_answer(pid, asker)) {
                             let _ = events.send(ExecEvent::Unanswered);
                             continue;
@@ -719,7 +719,7 @@ mod tests {
                 command: vec!["sh".to_string(), "-c".to_string(), script.to_string()],
                 privileged: false,
                 interactive: true,
-                pacman_db: false,
+                system_db: false,
                 after: None,
             }],
         }
@@ -1116,12 +1116,12 @@ mod tests {
             let mut plan = plan_for("kill -INT $PPID");
             let mut later = plan_for("echo NEVER").steps.remove(0);
             later.label = "later".into();
-            later.pacman_db = true;
+            later.system_db = true;
             plan.steps.push(later);
             if pre {
                 plan.steps[0].kind = ActionKind::PreHook;
             } else {
-                plan.steps[0].pacman_db = true;
+                plan.steps[0].system_db = true;
             }
             let session = start(plan, None, (24, 80), Some(dir.clone()), Default::default());
             let (_, report) = drain(&session, None);
@@ -1258,7 +1258,7 @@ mod tests {
     fn a_question_from_another_program_is_left_to_the_user() {
         let dir = std::env::temp_dir().join(format!("paclens-exec-yes-{}", std::process::id()));
         let mut plan = plan_for("read -r a; echo \"got <$a>\"");
-        plan.steps[0].pacman_db = true;
+        plan.steps[0].system_db = true;
         let session = start(plan, None, (24, 80), Some(dir.clone()), Default::default());
         session.say_yes("pacman");
         let wait = std::time::Duration::from_secs(10);
@@ -1348,13 +1348,13 @@ mod tests {
         let mut plan = plan_for(pacman);
         plan.steps[0].label = "pacman".to_string();
         plan.steps[0].source_id = SourceId::pacman();
-        plan.steps[0].pacman_db = true;
+        plan.steps[0].system_db = true;
         let mut flatpak = plan_for("echo FLATPAK-RAN").steps.remove(0);
         flatpak.label = "flatpak".to_string();
         let mut aur = plan_for("echo AUR-$((40+2))").steps.remove(0);
         aur.label = "aur".to_string();
         aur.source_id = SourceId::aur();
-        aur.pacman_db = true;
+        aur.system_db = true;
         plan.steps.push(flatpak);
         plan.steps.push(aur);
         plan

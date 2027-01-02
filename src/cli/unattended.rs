@@ -1209,7 +1209,7 @@ fn left(scan: &ScanResult, since: Option<chrono::DateTime<chrono::FixedOffset>>)
 /// pacman's must have ended well or been seen to write: one that failed on the lock did nothing.
 fn sources_run(plan: &ActionPlan, ran: &ExecutionReport, wrote: bool) -> Vec<SourceId> {
     let steps = plan.steps.iter().zip(&ran.steps);
-    let ran = steps.filter(|(step, end)| match step.pacman_db {
+    let ran = steps.filter(|(step, end)| match step.system_db {
         true => wrote || end.status == StepStatus::Succeeded,
         false => end.status.ran(),
     });

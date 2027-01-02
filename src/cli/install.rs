@@ -206,16 +206,15 @@ pub fn prepare(
     update: &Update,
     tool: Option<&str>,
 ) -> anyhow::Result<Prepared> {
-    let alpm = |p: &Hit| [SourceId::pacman(), SourceId::aur()].contains(&p.source);
-    let alpm = picks.iter().any(alpm);
-    let pending = match alpm {
+    let system = picks.iter().any(|p| p.source.in_system_db());
+    let pending = match system {
         true => crate::providers::pacman::pending(runner)?,
         false => 0,
     };
     let context = InstallContext {
         helper: scan.aur_helper.helper(),
         npm_prefix: scan.npm_prefix.clone().and_then(Result::ok),
-        upgrade: alpm && (upgrade || pending > 0),
+        upgrade: system && (upgrade || pending > 0),
     };
     if context.upgrade
         && let Some(updater) = scan.distro.updater()

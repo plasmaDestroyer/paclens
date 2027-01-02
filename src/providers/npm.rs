@@ -54,21 +54,11 @@ pub fn scan(
         });
     }
     let listed = parse_ls(&out.stdout);
-    let dirs: Vec<&str> = listed.iter().map(|(d, _, _)| d.as_str()).collect();
-    let mut args = vec!["-Qo"];
-    args.extend(&dirs);
-    let owned: Vec<String> = runner
-        .run("pacman", &args)
-        .map(|o| {
-            o.stdout
-                .lines()
-                .filter_map(|l| l.split_once(" is owned by ").map(|(p, _)| p.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let dirs: Vec<String> = listed.iter().map(|(d, _, _)| d.clone()).collect();
+    let (owned, _) = super::pacman::owners(runner, &dirs).unwrap_or_default();
     let mine: Vec<&(String, String, String)> = listed
         .iter()
-        .filter(|(d, _, _)| !owned.iter().any(|o| o.trim_end_matches('/') == d))
+        .filter(|(d, _, _)| !owned.iter().any(|(path, _)| path == d))
         .collect();
     let packages: Vec<Package> = mine
         .iter()
@@ -260,14 +250,9 @@ pub fn update_prefix(runner: &dyn CommandRunner) -> Result<String, String> {
         return Err("no global modules".into());
     }
     for chunk in paths.chunks(100) {
-        let mut args = vec!["-Qo", "--"];
-        args.extend(chunk.iter().map(String::as_str));
-        let out = runner
-            .run("pacman", &args)
-            .map_err(|_| "ownership unknown")?;
         let (owners, complete) =
-            crate::analyzer::shadows::parse_owners(chunk, &out.stdout, &out.stderr, out.exit_code);
-        if !owners.is_empty() || !out.stdout.is_empty() {
+            super::pacman::owners(runner, chunk).map_err(|_| "ownership unknown")?;
+        if !owners.is_empty() {
             return Err("pacman owns modules".into());
         }
         if !complete {
@@ -292,10 +277,10 @@ mod prefix_tests {
             match (cmd, args) {
                 ("npm", ["prefix", "-g"]) => out.stdout = self.0.clone(),
                 ("npm", ["root", "-g"]) => out.stdout = format!("{}/lib/node_modules", self.0),
-                ("pacman", ["-Qo", "--", paths @ ..]) if self.1 => {
+                ("pacman", ["-Qo", paths @ ..]) if self.1 => {
                     out.stdout = format!("{} is owned by test 1\n", paths[0])
                 }
-                ("pacman", ["-Qo", "--", paths @ ..]) => {
+                ("pacman", ["-Qo", paths @ ..]) => {
                     out.exit_code = paths.len() as i32;
                     for p in paths {
                         out.stderr

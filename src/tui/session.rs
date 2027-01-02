@@ -801,7 +801,7 @@ impl<'a> Session<'a> {
         let running = plan.as_ref().ok().and_then(|p| {
             let step = p.steps.first().filter(|_| kind == app::ExecKind::Remove)?;
             // Flatpak apps are not in pacman's file lists.
-            let name = step.targets.first().filter(|_| step.pacman_db)?;
+            let name = step.targets.first().filter(|_| step.system_db)?;
             scanner::in_use(&self.runner(), name)
         });
         let plan = match running.map_or(plan, Err) {

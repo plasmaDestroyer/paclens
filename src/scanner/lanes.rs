@@ -10,7 +10,7 @@ pub(super) fn read_cargo_record(home_dir: Option<&Path>) -> Option<String> {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Availability {
     pub(super) distro: Distro,
-    pub(super) pacman: bool,
+    pub(super) system: bool,
     pub(super) flatpak: bool,
     pub(super) checkupdates: bool,
     pub(super) cargo: bool,
@@ -39,7 +39,7 @@ pub(super) enum LaneResult {
     Phase(SourceId, Phase),
     InventoryError(SourceId, String),
     Error(SourceId, String),
-    Pacman(Vec<Package>, Vec<PendingUpdate>),
+    System(Vec<Package>, Vec<PendingUpdate>),
     RepoOffers(Vec<pacman::RepoOffer>, bool),
     RepoArch(pacman::RepoArch),
     Cargo(Vec<Package>, Vec<PendingUpdate>),
@@ -57,7 +57,7 @@ pub(super) enum LaneResult {
 pub(super) struct Parts {
     pub(super) inventory_errors: std::collections::HashSet<SourceId>,
     pub(super) errors: std::collections::HashMap<SourceId, String>,
-    pub(super) pacman: Option<(Vec<Package>, Vec<PendingUpdate>)>,
+    pub(super) system: Option<(Vec<Package>, Vec<PendingUpdate>)>,
     pub(super) flatpak: Option<FlatpakLane>,
     pub(super) cargo: Option<(Vec<Package>, Vec<PendingUpdate>)>,
     /// By row of `SIMPLE`.
@@ -73,7 +73,7 @@ pub(super) struct Parts {
 /// Tells "still out" from "never asked for".
 #[derive(Clone, Copy)]
 pub(super) struct Lanes {
-    pub(super) pacman: bool,
+    pub(super) system: bool,
     pub(super) aur: bool,
     pub(super) flatpak: bool,
     pub(super) cargo: bool,
@@ -82,14 +82,14 @@ pub(super) struct Lanes {
 
 impl Parts {
     /// Needs `-Qm` too: foreign packages move to the aur, so an earlier count would drop.
-    pub(super) fn pacman_done(&self, lanes: Lanes) -> bool {
-        !lanes.pacman
-            || (self.pacman.is_some()
+    pub(super) fn system_done(&self, lanes: Lanes) -> bool {
+        !lanes.system
+            || (self.system.is_some()
                 && self.offers.is_some()
                 && (!lanes.aur || self.foreign.is_some()))
     }
     pub(super) fn aur_done(&self, lanes: Lanes) -> bool {
-        !lanes.aur || (self.pacman_done(lanes) && self.aur_updates.is_some())
+        !lanes.aur || (self.system_done(lanes) && self.aur_updates.is_some())
     }
     pub(super) fn flatpak_done(&self, lanes: Lanes) -> bool {
         !lanes.flatpak || self.flatpak.is_some()
@@ -113,7 +113,7 @@ pub(super) fn assemble(
 ) -> ScanResult {
     let Availability {
         distro,
-        pacman: pacman_available,
+        system: system_available,
         flatpak: flatpak_available,
         checkupdates: checkupdates_available,
         cargo: cargo_available,
@@ -123,14 +123,14 @@ pub(super) fn assemble(
     let flatpak_profile_dir = home_dir.map(|h| h.join(".var").join("app"));
     let flatpak_profile_dir = flatpak_profile_dir.as_deref();
     let lanes = Lanes {
-        pacman: config.sources.pacman && pacman_available,
+        system: config.sources.pacman && system_available,
         flatpak: config.sources.flatpak && flatpak_available,
-        aur: config.sources.aur && config.sources.pacman && pacman_available,
+        aur: config.sources.aur && config.sources.pacman && system_available,
         cargo: config.sources.cargo && cargo_available,
         simple: simple_available & simple_mask(|s| (s.enabled)(config)),
     };
 
-    if config.sources.pacman && !pacman_available {
+    if config.sources.pacman && !system_available {
         tracing::info!("pacman not found on PATH; skipping");
     }
     if config.sources.flatpak && !flatpak_available {
@@ -145,7 +145,7 @@ pub(super) fn assemble(
         config,
         distro,
         lanes,
-        pacman_available,
+        system_available,
         flatpak_available,
         checkupdates_available,
         cargo_available,
@@ -162,18 +162,18 @@ pub(super) fn assemble(
     let npm = lanes.simple & simple_mask(|s| s.kind == SourceKind::Npm) != 0;
     let ((news, mirror), npm_prefix) = std::thread::scope(|s| {
         // Off the source channel, so they cannot delay a row or trigger another snapshot.
-        let advisories = s.spawn(|| network(runner, config, lanes.pacman, distro));
+        let advisories = s.spawn(|| network(runner, config, lanes.system, distro));
         let npm_prefix = s.spawn(move || npm.then(|| crate::providers::npm::update_prefix(runner)));
         let (tx, rx) = std::sync::mpsc::channel::<LaneResult>();
 
-        let pacman_tx = tx.clone();
+        let system_tx = tx.clone();
         s.spawn(move || {
-            if !lanes.pacman {
+            if !lanes.system {
                 return;
             }
             let provider = PacmanProvider::with_checkupdates(runner, checkupdates_available);
             let phase = |phase| {
-                let _ = pacman_tx.send(LaneResult::Phase(SourceId::pacman(), phase));
+                let _ = system_tx.send(LaneResult::Phase(SourceId::pacman(), phase));
             };
             let (pkgs, ups, error) = collect_provider(
                 provider.scan_installed(&|n| phase(Phase::Reading(n))),
@@ -184,9 +184,9 @@ pub(super) fn assemble(
                 SourceId::pacman(),
             );
             if let Some(error) = error {
-                let _ = pacman_tx.send(error);
+                let _ = system_tx.send(error);
             }
-            let _ = pacman_tx.send(LaneResult::Pacman(pkgs, ups));
+            let _ = system_tx.send(LaneResult::System(pkgs, ups));
         });
 
         let flatpak_tx = tx.clone();
@@ -229,7 +229,7 @@ pub(super) fn assemble(
 
         let offers_tx = tx.clone();
         s.spawn(move || {
-            if !lanes.pacman {
+            if !lanes.system {
                 return;
             }
             let (offers, complete) = match pacman::sync_inventory(runner) {
@@ -307,7 +307,7 @@ pub(super) fn assemble(
         let du_tx = tx.clone();
         let helper = aur_helper.helper();
         s.spawn(move || {
-            let sizes = gather_cache_sizes(runner, lanes.pacman, helper, home_dir, &config.cleanup);
+            let sizes = gather_cache_sizes(runner, lanes.system, helper, home_dir, &config.cleanup);
             let _ = du_tx.send(LaneResult::Sizes(sizes));
         });
 
@@ -360,7 +360,7 @@ pub(super) fn assemble(
             // a good one takes.
             let (id, ok) = match &message {
                 LaneResult::Phase(id, Phase::Measuring(..)) => (Some(id.clone()), true),
-                LaneResult::Pacman(..) => (Some(SourceId::pacman()), true),
+                LaneResult::System(..) => (Some(SourceId::pacman()), true),
                 LaneResult::Flatpak(_) => (Some(SourceId::flatpak()), true),
                 LaneResult::Cargo(..) => (Some(SourceId::cargo()), true),
                 LaneResult::AurUpdates(_) => (Some(SourceId::aur()), true),
@@ -391,7 +391,7 @@ pub(super) fn assemble(
                 LaneResult::Error(id, error) => {
                     parts.errors.insert(id, error);
                 }
-                LaneResult::Pacman(pkgs, ups) => parts.pacman = Some((pkgs, ups)),
+                LaneResult::System(pkgs, ups) => parts.system = Some((pkgs, ups)),
                 LaneResult::Flatpak(lane) => parts.flatpak = Some(lane),
                 LaneResult::Cargo(pkgs, ups) => parts.cargo = Some((pkgs, ups)),
                 LaneResult::Simple(i, pkgs, ups) => {
@@ -423,7 +423,7 @@ pub(super) fn assemble(
     scan.news = news;
     scan.mirror = mirror;
     scan.npm_prefix = npm_prefix;
-    if lanes.pacman
+    if lanes.system
         && let Some(offers) = &parts.offers
     {
         scan.repo_arch = parts.repo_arch.clone();
@@ -443,7 +443,7 @@ pub(super) fn assemble(
         runner,
         home_dir,
         &scan.packages,
-        lanes.pacman,
+        lanes.system,
         &mut scan.overlap_failures,
     );
     if config.scan.stale_services {

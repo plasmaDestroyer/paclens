@@ -919,7 +919,7 @@ fn full_auto_shows_the_restart_step_in_its_plan() {
     let mut app = app();
     let after_pacman = |app: &App| {
         let steps = app.update_plan().steps;
-        let last = steps.iter().rposition(|s| s.pacman_db).unwrap();
+        let last = steps.iter().rposition(|s| s.system_db).unwrap();
         steps.get(last + 1).map(|s| s.label.clone())
     };
     assert_ne!(after_pacman(&app).as_deref(), Some("restart services"));

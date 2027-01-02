@@ -5,7 +5,7 @@ pub(super) struct ComposeInput<'a> {
     pub(super) config: &'a Config,
     pub(super) distro: Distro,
     pub(super) lanes: Lanes,
-    pub(super) pacman_available: bool,
+    pub(super) system_available: bool,
     pub(super) flatpak_available: bool,
     pub(super) checkupdates_available: bool,
     pub(super) cargo_available: bool,
@@ -21,7 +21,7 @@ pub(super) fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         config,
         distro,
         lanes,
-        pacman_available,
+        system_available,
         flatpak_available,
         checkupdates_available,
         cargo_available,
@@ -34,8 +34,8 @@ pub(super) fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         sources.push(Source {
             id: SourceId::pacman(),
             kind: SourceKind::Pacman,
-            available: pacman_available,
-            last_scanned: (lanes.pacman && parts.pacman_done(lanes)).then_some(now),
+            available: system_available,
+            last_scanned: (lanes.system && parts.system_done(lanes)).then_some(now),
             accurate_updates: checkupdates_available,
             scan_error: parts.errors.get(&SourceId::pacman()).cloned(),
         });
@@ -46,7 +46,7 @@ pub(super) fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
         sources.push(Source {
             id: SourceId::aur(),
             kind: SourceKind::Aur,
-            available: aur_helper.helper().is_some() && pacman_available,
+            available: aur_helper.helper().is_some() && system_available,
             last_scanned: (lanes.aur && parts.aur_done(lanes)).then_some(now),
             accurate_updates: true,
             scan_error: parts.errors.get(&SourceId::aur()).cloned(),
@@ -97,8 +97,8 @@ pub(super) fn compose(parts: &Parts, input: &ComposeInput) -> ScanResult {
     let mut updates = Vec::new();
 
     // Before `-Qm` is in, foreign packages would count under pacman and then move to the aur.
-    if parts.pacman_done(lanes) {
-        if let Some((pkgs, ups)) = &parts.pacman {
+    if parts.system_done(lanes) {
+        if let Some((pkgs, ups)) = &parts.system {
             packages.extend(pkgs.iter().cloned());
             updates.extend(ups.iter().cloned());
         }

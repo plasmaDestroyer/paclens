@@ -113,14 +113,14 @@ impl App {
             // Missing from a failed inventory is not removed.
             // A failed `-Qo` marks the source too, but sets no scan error.
             let unread = scan.sources.iter().any(|s| {
-                (s.id == SourceId::pacman() || s.id == SourceId::aur())
+                s.id.in_system_db()
                     && s.scan_error.is_some()
                     && scan.overlap_failures.contains(&s.id)
             });
-            let still = scan.packages.iter().find(|p| {
-                p.name == *name
-                    && (p.source_id == SourceId::pacman() || p.source_id == SourceId::aur())
-            });
+            let still = scan
+                .packages
+                .iter()
+                .find(|p| p.name == *name && p.source_id.in_system_db());
             // Only a repo version proves that pacman can take it over.
             // Holding it there would be a partial upgrade.
             let repo = still
@@ -276,9 +276,8 @@ impl App {
 
     /// Packages `pacman -Qi` listed last time; the AUR's are among them.
     pub(super) fn last_read(&self) -> usize {
-        let alpm = [SourceId::pacman(), SourceId::aur()];
         let packages = self.scan.packages.iter();
-        packages.filter(|p| alpm.contains(&p.source_id)).count()
+        packages.filter(|p| p.source_id.in_system_db()).count()
     }
 
     /// A number that does not fit is left out, never cut short.

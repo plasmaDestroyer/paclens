@@ -530,7 +530,7 @@ mod tests {
             command: vec![label.to_string()],
             privileged,
             interactive,
-            pacman_db: false,
+            system_db: false,
             after: None,
         }
     }

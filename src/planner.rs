@@ -14,7 +14,7 @@ struct Built {
     command: Vec<String>,
     privileged: bool,
     interactive: bool,
-    pacman_db: bool,
+    system_db: bool,
     after: Option<SourceId>,
     targets: Vec<String>,
     label: String,
@@ -41,7 +41,7 @@ pub fn with_hooks(
                 targets: Vec::new(),
                 privileged: false,
                 interactive: true,
-                pacman_db: false,
+                system_db: false,
                 after: None,
             })
             .collect::<Vec<_>>()
@@ -65,7 +65,7 @@ pub fn with_restarts(
     tool: Option<&str>,
     config_args: &[String],
 ) -> ActionPlan {
-    let updates = |s: &ActionStep| s.pacman_db && crate::executor::skip_reason(s, tool).is_none();
+    let updates = |s: &ActionStep| s.system_db && crate::executor::skip_reason(s, tool).is_none();
     let Some(last) = plan.steps.iter().rposition(updates) else {
         return plan;
     };
@@ -84,7 +84,7 @@ pub fn with_restarts(
         targets: Vec::new(),
         privileged: false,
         interactive: true,
-        pacman_db: false,
+        system_db: false,
         after: None,
     };
     plan.steps.insert(last + 1, restart);
@@ -125,7 +125,7 @@ fn full_upgrade(
                 // `-Syu` asks about conflicts and replacements; that is why `--noconfirm` is
                 // banned.
                 interactive: true,
-                pacman_db: true,
+                system_db: true,
                 after: None,
                 targets,
                 label: source.id.to_string(),
@@ -137,7 +137,7 @@ fn full_upgrade(
                     privileged: false,
                     // It shows PKGBUILD diffs and asks, also for the password.
                     interactive: true,
-                    pacman_db: true,
+                    system_db: true,
                     after: None,
                     targets,
                     label: source.id.to_string(),
@@ -149,7 +149,7 @@ fn full_upgrade(
                 command: cargo::update_command(),
                 privileged: false,
                 interactive: false,
-                pacman_db: false,
+                system_db: false,
                 // It compiles with the toolchain rustup replaces.
                 after: Some(SourceId::rustup()),
                 targets,
@@ -182,7 +182,7 @@ fn full_upgrade(
                         command: flatpak::update_command(root),
                         privileged: over_ssh && root != "user",
                         interactive: false,
-                        pacman_db: false,
+                        system_db: false,
                         after: None,
                         targets: targets
                             .iter()
@@ -208,7 +208,7 @@ fn full_upgrade(
                     },
                     privileged: false,
                     interactive: false,
-                    pacman_db: false,
+                    system_db: false,
                     after: None,
                     targets,
                     label: source.id.to_string(),
@@ -225,7 +225,7 @@ fn full_upgrade(
                 label: b.label,
                 privileged: b.privileged,
                 interactive: b.interactive,
-                pacman_db: b.pacman_db,
+                system_db: b.system_db,
                 after: b.after,
             });
         }
@@ -250,7 +250,7 @@ pub fn plan_rebuild(helper: aur::AurHelper, names: &[String]) -> ActionPlan {
             label: "aur · rebuild".into(),
             privileged: false,
             interactive: true,
-            pacman_db: true,
+            system_db: true,
             after: None,
         }],
     }
@@ -360,7 +360,7 @@ pub fn plan_migration(
         // Profile data under `~` is user-owned even for a system-scope app.
         privileged: false,
         interactive: false,
-        pacman_db: false,
+        system_db: false,
         after: None,
     };
     let argv = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
@@ -495,7 +495,7 @@ pub fn plan_install(
     let mut steps: Vec<ActionStep> = Vec::new();
     // pacman first, the way an update runs them. It also goes when only the system needs updating.
     let mut add = |id: &SourceId, base: Vec<String>, name: String, target: Option<&str>| {
-        let alpm = [SourceId::pacman(), SourceId::aur()].contains(id);
+        let system = id.in_system_db();
         let same = |s: &&mut ActionStep| &s.source_id == id && s.command.starts_with(&base);
         let one_each = [SourceId::uv(), SourceId::pipx()].contains(id);
         if let Some(step) = steps.iter_mut().find(same).filter(|_| !one_each) {
@@ -512,8 +512,8 @@ pub fn plan_install(
             targets: vec![name],
             privileged: *id == SourceId::pacman(),
             // These list what comes along and ask. The others just start.
-            interactive: alpm || *id == SourceId::flatpak(),
-            pacman_db: alpm,
+            interactive: system || *id == SourceId::flatpak(),
+            system_db: system,
             after: None,
             command,
         });
@@ -563,7 +563,7 @@ pub fn plan_install(
         add(&hit.source, base, hit.name.clone(), Some(&target));
     }
     // sudo is locked before the rest start: they run strangers' code.
-    steps.sort_by_key(|step| !step.privileged && step.source_id != SourceId::aur());
+    steps.sort_by_key(|step| !step.system_db);
     Ok(ActionPlan { steps })
 }
 
@@ -586,13 +586,13 @@ pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String>
         (Verdict::LikelySafe, Confidence::Confirmed) => {}
         _ => return Err(format!("{name} stays: cannot tell what would break")),
     }
-    let alpm = [SourceId::pacman(), SourceId::aur()].contains(&pkg.source_id);
-    if alpm && machine_needs(name) {
+    let system = pkg.source_id.in_system_db();
+    if system && machine_needs(name) {
         return Err(format!(
             "{name} stays: this machine may not start without it"
         ));
     }
-    let (command, target) = if alpm {
+    let (command, target) = if system {
         let command = vec!["pacman".into(), "-Rns".into(), name.clone()];
         (command, name.clone())
     } else if pkg.source_id == SourceId::flatpak() {
@@ -613,9 +613,9 @@ pub fn plan_remove(why: &WhyDetail, pkg: &Package) -> Result<ActionPlan, String>
             kind: ActionKind::Remove,
             targets: vec![target],
             command,
-            privileged: alpm,
+            privileged: system,
             interactive: true,
-            pacman_db: alpm,
+            system_db: system,
             after: None,
         }],
     })
@@ -634,7 +634,7 @@ pub fn plan_clean_pacman(sizes: &crate::model::CacheSizes) -> Option<ActionPlan>
         privileged: true,
         interactive: false,
         // Not while pacman may be downloading into the same folder.
-        pacman_db: true,
+        system_db: true,
         after: None,
     };
     // This runs as root and comes from the cache file, which any program of the user's can edit:
@@ -661,7 +661,7 @@ pub fn plan_clean_aur(helper: aur::AurHelper) -> ActionPlan {
             command: helper.clean_command(),
             privileged: false,
             interactive: true,
-            pacman_db: false,
+            system_db: false,
             after: None,
         }],
     }
@@ -682,7 +682,7 @@ pub fn plan_restart(units: &[crate::analyzer::StaleUnit], system: bool) -> Actio
         command,
         privileged,
         interactive,
-        pacman_db: false,
+        system_db: false,
         after: None,
     };
     let mut steps = Vec::new();
@@ -794,15 +794,15 @@ mod tests {
 
     #[test]
     fn restarts_follow_the_last_update_of_packages() {
-        let step = |id: &str, pacman_db| ActionStep {
+        let step = |id: &str, system_db| ActionStep {
             kind: ActionKind::Update,
             source_id: SourceId(id.into()),
             label: id.into(),
             command: vec![id.into()],
             targets: Vec::new(),
-            privileged: pacman_db,
+            privileged: system_db,
             interactive: true,
-            pacman_db,
+            system_db,
             after: None,
         };
         let plan = |steps| ActionPlan { steps };
@@ -995,7 +995,7 @@ mod tests {
         let plan = plan_rebuild(aur::AurHelper::Paru, &["foo".into()]);
         assert_eq!(plan.steps[0].command, ["paru", "-S", "--rebuild", "foo"]);
         assert!(!plan.requires_sudo());
-        assert!(plan.steps[0].pacman_db, "it waits for the database lock");
+        assert!(plan.steps[0].system_db, "it waits for the database lock");
     }
 
     #[test]
@@ -1214,9 +1214,9 @@ mod tests {
         let plan = plan_full_upgrade(&scan(), enable_all);
         for step in &plan.steps {
             let expected = matches!(step.source_id.as_str(), "pacman" | "aur");
-            assert_eq!(step.pacman_db, expected, "{}", step.label);
+            assert_eq!(step.system_db, expected, "{}", step.label);
         }
-        assert!(plan.steps.iter().any(|s| s.pacman_db));
+        assert!(plan.steps.iter().any(|s| s.system_db));
     }
 
     #[test]
@@ -1635,7 +1635,7 @@ mod tests {
 
         let step = plan_remove(&sure(&p), &p).unwrap().steps.remove(0);
         assert_eq!(step.command, ["pacman", "-Rns", "foo"]);
-        assert!(step.privileged && step.interactive && step.pacman_db);
+        assert!(step.privileged && step.interactive && step.system_db);
 
         for (verdict, confidence) in [
             (Verdict::Unclear, Confidence::Unknown),
@@ -1677,7 +1677,7 @@ mod tests {
                 "app/org.x.App/x86_64/stable"
             ]
         );
-        assert!(!step.privileged && !step.pacman_db);
+        assert!(!step.privileged && !step.system_db);
         p.flatpak_ref = None;
         assert!(plan_remove(&why, &p).is_err());
     }
@@ -1691,7 +1691,7 @@ mod tests {
         };
         let plan = plan_clean_pacman(&sizes).unwrap();
         assert_eq!(commands(&plan), ["paccache -rk2", "paccache -ruk0"]);
-        assert!(plan.steps.iter().all(|s| s.privileged && s.pacman_db));
+        assert!(plan.steps.iter().all(|s| s.privileged && s.system_db));
         for none in [Some(0), None] {
             sizes.pacman_cache_reclaimable_bytes = none;
             assert!(plan_clean_pacman(&sizes).is_none());
@@ -1863,7 +1863,7 @@ mod tests {
         );
         // A failed update holds the helper back, as in an update.
         let plan = plan_install(&[found(SourceId::aur(), "x", "aur")], &context).unwrap();
-        assert!(plan.steps.iter().all(|s| s.pacman_db));
+        assert!(plan.steps.iter().all(|s| s.system_db));
     }
 
     #[test]
@@ -2018,7 +2018,7 @@ mod tests {
             command: vec!["cp".to_string()],
             privileged: false,
             interactive: false,
-            pacman_db: false,
+            system_db: false,
             after: None,
         };
         assert!(!step.privileged);

@@ -94,12 +94,12 @@ pub(super) fn measure_profile_dirs(
 
 pub(super) fn gather_cache_sizes(
     runner: &dyn CommandRunner,
-    pacman_available: bool,
+    system_available: bool,
     aur_helper: Option<aur::AurHelper>,
     home: Option<&Path>,
     cleanup: &crate::config::schema::Cleanup,
 ) -> CacheSizes {
-    let pacman_cache_bytes = pacman_available
+    let pacman_cache_bytes = system_available
         .then(|| {
             // Only root can read what pacman is downloading right now.
             let skip = "--exclude=download-*";
@@ -116,7 +116,7 @@ pub(super) fn gather_cache_sizes(
     let old = cleanup.keep_old_packages;
     let gone = cleanup.keep_uninstalled_packages;
     let mut paccache = format!("paccache -rk{old}");
-    let mut pacman_cache_reclaimable_bytes = pacman_available
+    let mut pacman_cache_reclaimable_bytes = system_available
         .then(|| saved(&format!("-dk{old}")))
         .flatten();
     if gone < old {

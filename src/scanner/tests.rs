@@ -79,7 +79,7 @@ fn news_can_start_before_the_update_check_finishes() {
         &config,
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: false,
             checkupdates: true,
             cargo: false,
@@ -359,7 +359,7 @@ fn profile_sizes_measured_per_app_missing_dirs_absent() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -417,7 +417,7 @@ fn migration_probe_measures_existing_profile_dirs() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -449,7 +449,7 @@ fn migration_probe_skips_without_a_home_dir_or_overlaps() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -466,7 +466,7 @@ fn migration_probe_skips_without_a_home_dir_or_overlaps() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -486,7 +486,7 @@ fn profile_sizes_empty_without_a_base_dir() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -539,7 +539,7 @@ fn holds_require_complete_repo_absence_even_for_equal_versions() {
             &Config::default(),
             Availability {
                 distro: Distro::Arch,
-                pacman: true,
+                system: true,
                 flatpak: false,
                 checkupdates: true,
                 cargo: false,
@@ -565,7 +565,7 @@ fn foreign_packages_move_to_the_aur_source_with_updates() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -618,7 +618,7 @@ fn the_scan_records_which_helper_it_used_and_calls_that_one() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: false,
             checkupdates: false,
             cargo: false,
@@ -646,7 +646,7 @@ fn no_helper_is_recorded_as_none_and_the_source_is_unavailable() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: false,
             checkupdates: false,
             cargo: false,
@@ -676,7 +676,7 @@ fn missing_paru_lists_foreign_packages_but_no_updates() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -715,7 +715,7 @@ fn sources_aur_false_keeps_foreign_under_pacman() {
         &config,
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -740,7 +740,7 @@ fn aur_fixtures_parse_end_to_end() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -788,7 +788,7 @@ fn each_lane_names_its_phases_in_order() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -829,7 +829,7 @@ fn the_scan_reports_its_sources_before_it_counts_anything() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -872,29 +872,29 @@ fn the_scan_reports_its_sources_before_it_counts_anything() {
 #[test]
 fn a_source_is_only_marked_scanned_once_its_own_data_has_settled() {
     let lanes = Lanes {
-        pacman: true,
+        system: true,
         aur: true,
         flatpak: true,
         cargo: false,
         simple: 0,
     };
     let mut parts = Parts::default();
-    assert!(!parts.pacman_done(lanes), "nothing has landed");
+    assert!(!parts.system_done(lanes), "nothing has landed");
 
-    parts.pacman = Some((Vec::new(), Vec::new()));
+    parts.system = Some((Vec::new(), Vec::new()));
     assert!(
-        !parts.pacman_done(lanes),
+        !parts.system_done(lanes),
         "-Qi alone is not enough while the aur source exists"
     );
 
     parts.foreign = Some(Default::default());
     assert!(
-        !parts.pacman_done(lanes),
+        !parts.system_done(lanes),
         "what the repos offer is part of pacman's own answer (#78)"
     );
 
     parts.offers = Some(Vec::new());
-    assert!(parts.pacman_done(lanes), "-Qm and -Sl settle it");
+    assert!(parts.system_done(lanes), "-Qm and -Sl settle it");
     assert!(
         !parts.aur_done(lanes),
         "the aur still owes its update check"
@@ -908,18 +908,18 @@ fn a_source_is_only_marked_scanned_once_its_own_data_has_settled() {
 #[test]
 fn a_source_that_is_not_being_scanned_never_holds_the_others_up() {
     let lanes = Lanes {
-        pacman: true,
+        system: true,
         aur: false,
         flatpak: false,
         cargo: false,
         simple: 0,
     };
     let parts = Parts {
-        pacman: Some((Vec::new(), Vec::new())),
+        system: Some((Vec::new(), Vec::new())),
         offers: Some(Vec::new()),
         ..Default::default()
     };
-    assert!(parts.pacman_done(lanes));
+    assert!(parts.system_done(lanes));
     assert!(parts.aur_done(lanes), "a lane that never runs is not owed");
     assert!(parts.flatpak_done(lanes));
 }
@@ -931,7 +931,7 @@ fn assemble_full_pipeline_combines_both_sources() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -979,7 +979,7 @@ fn brew_zero_from_a_cached_index_is_a_floor_not_up_to_date() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -1027,7 +1027,7 @@ fn brew_counts_are_marked_as_read_from_a_cached_index() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -1061,7 +1061,7 @@ fn accurate_updates_flag_follows_checkupdates_availability() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -1083,7 +1083,7 @@ fn accurate_updates_flag_follows_checkupdates_availability() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: false,
             cargo: false,
@@ -1119,7 +1119,7 @@ fn assemble_respects_disabled_pacman_source() {
         &config,
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -1147,7 +1147,7 @@ fn excluding_a_flatpak_scope_hides_its_packages_not_the_source() {
         &config,
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -1195,7 +1195,7 @@ fn assemble_isolates_a_failing_provider() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -1235,7 +1235,7 @@ fn assemble_skips_unavailable_binaries() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: false,
+            system: false,
             flatpak: false,
             checkupdates: false,
             cargo: false,
@@ -1310,7 +1310,7 @@ fn cache_sizes_include_reclaimable_and_the_aur_build_cache() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -1331,7 +1331,7 @@ fn cache_sizes_include_reclaimable_and_the_aur_build_cache() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -1359,7 +1359,7 @@ fn the_build_cache_measured_follows_the_detected_helper() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,
@@ -1384,7 +1384,7 @@ fn no_helper_means_no_build_cache_figure() {
         &Config::default(),
         Availability {
             distro: Distro::Arch,
-            pacman: true,
+            system: true,
             flatpak: true,
             checkupdates: true,
             cargo: false,

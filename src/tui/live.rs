@@ -353,7 +353,7 @@ mod tests {
             command: vec!["sh".into(), "-c".into(), script.into()],
             privileged: false,
             interactive: true,
-            pacman_db: false,
+            system_db: false,
             after: None,
         }
     }

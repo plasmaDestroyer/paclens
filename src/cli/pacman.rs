@@ -44,7 +44,7 @@ pub fn run(
             label: "pacman".into(),
             privileged: true,
             interactive: true,
-            pacman_db: true,
+            system_db: true,
             after: None,
         }],
     };
@@ -107,7 +107,7 @@ fn installed(config: &Config) -> HashMap<String, String> {
 fn pacman_versions(packages: Vec<Package>) -> HashMap<String, String> {
     packages
         .into_iter()
-        .filter(|p| p.source_id == SourceId::pacman() || p.source_id == SourceId::aur())
+        .filter(|p| p.source_id.in_system_db())
         .map(|p| (p.name, p.version))
         .collect()
 }

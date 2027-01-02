@@ -111,7 +111,7 @@ impl<'a> Preview<'a> {
             cannot_run: executor::skip_reason(step, tool),
         });
         let asks = asks
-            && plan.steps.iter().any(|s| s.pacman_db)
+            && plan.steps.iter().any(|s| s.system_db)
             && config.update.restart_services() == RestartServices::Ask;
         Self {
             authenticate,

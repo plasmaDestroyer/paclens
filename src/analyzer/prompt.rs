@@ -191,7 +191,7 @@ fn packages_section(out: &mut String, scan: &ScanResult, error: &[String]) {
         .collect();
     let named = |p: &&Package| {
         let provides = |s: &String| words.contains(&s.split('=').next().unwrap_or(s));
-        (p.source_id == SourceId::pacman() || p.source_id == SourceId::aur())
+        p.source_id.in_system_db()
             && (words.contains(&p.name.as_str()) || p.provides.iter().any(provides))
     };
     let found: Vec<&Package> = scan.packages.iter().filter(named).collect();

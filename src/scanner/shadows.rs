@@ -5,10 +5,10 @@ pub(super) fn find_shadows(
     runner: &dyn CommandRunner,
     home: Option<&Path>,
     packages: &[crate::model::Package],
-    pacman_present: bool,
+    system_present: bool,
     failures: &mut std::collections::HashSet<SourceId>,
 ) -> Vec<crate::analyzer::shadows::Shadow> {
-    use crate::analyzer::shadows::{BinDir, cellar_formula, find, parse_owners};
+    use crate::analyzer::shadows::{BinDir, cellar_formula, find};
     use std::os::unix::fs::MetadataExt;
     let exec = executable_in;
     let real = |d: PathBuf| std::fs::canonicalize(&d).unwrap_or(d);
@@ -100,29 +100,20 @@ pub(super) fn find_shadows(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    let owned = if pacman_present && !usr.is_empty() {
-        let args: Vec<&str> = std::iter::once("-Qo")
-            .chain(usr.iter().map(String::as_str))
-            .collect();
-        match runner.run(pacman::PACMAN_BIN, &args) {
-            Ok(out) => {
-                let (owners, complete) =
-                    parse_owners(&usr, &out.stdout, &out.stderr, out.exit_code);
-                if !complete {
-                    failures.insert(SourceId::pacman());
-                    tracing::warn!(
-                        code = out.exit_code,
-                        "incomplete pacman -Qo ownership lookup"
-                    );
-                }
-                owners
-            }
-            Err(err) => {
-                failures.insert(SourceId::pacman());
-                tracing::warn!(error=%err,"pacman -Qo ownership lookup failed");
-                Vec::new()
-            }
+    let owned = if system_present && !usr.is_empty() {
+        let (owners, complete) = pacman::owners(runner, &usr).unwrap_or_else(|err| {
+            tracing::warn!(error=%err, "file owner lookup failed");
+            Default::default()
+        });
+        if !complete {
+            failures.insert(SourceId::pacman());
+            tracing::warn!("incomplete file owner lookup");
         }
+        let bin = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+        owners
+            .iter()
+            .map(|(p, pkg)| (bin(p), pkg.clone()))
+            .collect()
     } else {
         Vec::new()
     };

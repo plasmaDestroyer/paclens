@@ -52,6 +52,12 @@ impl SourceId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Its packages are in the system's own database: one lock, one dependency graph, and no
+    /// install while updates are pending.
+    pub fn in_system_db(&self) -> bool {
+        [Self::pacman(), Self::aur()].contains(self)
+    }
 }
 
 impl std::fmt::Display for SourceId {
