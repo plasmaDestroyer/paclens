@@ -32,6 +32,16 @@ pub fn pin_command(runtime: &RuntimeRef) -> Vec<String> {
     ]
 }
 
+/// Long enough to type a password: in the system's installation the desktop can ask for one.
+pub fn keep(runtime: &RuntimeRef) -> bool {
+    let command = pin_command(runtime);
+    let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
+    let runner = super::SystemCommandRunner::new(120);
+    runner
+        .run(&command[0], &args)
+        .is_ok_and(|o| o.exit_code == 0)
+}
+
 fn flag(installation: &str) -> String {
     match installation {
         "user" => FlatpakScope::User.flag().to_owned(),
@@ -570,6 +580,27 @@ mod tests {
             command,
             "flatpak pin --user org.gtk.Gtk3theme.Breeze-Dark//3.22"
         );
+    }
+
+    #[test]
+    fn an_unused_runtime_is_of_one_architecture() {
+        let runner = runner_with_lists(
+            "",
+            "org.a\tA\t\tflathub\tuser\t\t1 MB\torg.a/i386/47\norg.a\tA\t\tflathub\tuser\t\t1 MB\torg.a/x/47\n",
+        );
+        let text = std::env::consts::ARCH;
+        let mut packages = FlatpakProvider::new(&runner).scan_installed().unwrap();
+        packages[1].flatpak_ref = Some(format!("org.a/{text}/47"));
+        let mut one = RuntimeRef {
+            installation: "user".into(),
+            name: "org.a".into(),
+            arch: String::new(),
+            branch: "47".into(),
+        };
+        let is = |one: &RuntimeRef| packages.iter().map(|p| one.is(p)).collect::<Vec<_>>();
+        assert_eq!(is(&one), [false, true]);
+        one.arch = "i386".into();
+        assert_eq!(is(&one), [true, false]);
     }
 
     #[test]

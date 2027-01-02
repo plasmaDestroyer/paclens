@@ -82,7 +82,7 @@ pub struct RuntimeRef {
     /// "user", "system" or a named installation.
     pub installation: String,
     pub name: String,
-    /// Empty: this machine's own.
+    /// Empty: this machine's own, which flatpak leaves out.
     #[serde(default)]
     pub arch: String,
     pub branch: String,
@@ -95,12 +95,21 @@ impl RuntimeRef {
 
     pub fn is(&self, pkg: &Package) -> bool {
         // "org.gnome.Platform/x86_64/50"
+        let own = match std::env::consts::ARCH {
+            "x86" => "i386",
+            arch => arch,
+        };
         let mut parts = pkg.flatpak_ref.as_deref().unwrap_or_default().rsplit('/');
         let (branch, arch) = (parts.next(), parts.next());
         pkg.runtime
             && pkg.name == self.name
             && pkg.installation.as_deref() == Some(&self.installation)
             && branch == Some(&self.branch)
-            && (self.arch.is_empty() || arch == Some(&self.arch))
+            && arch
+                == Some(if self.arch.is_empty() {
+                    own
+                } else {
+                    &self.arch
+                })
     }
 }

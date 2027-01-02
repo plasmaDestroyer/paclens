@@ -23,12 +23,12 @@ pub fn scan(
     }
     // The dry run calls an extension up to date when GitHub does not answer.
     let left = ["api", "rate_limit", "--jq", ".resources.core.remaining"];
-    let reached = checked(runner, "gh", &left, 0).and_then(|o| match o.stdout.trim() {
-        "0" => Err(ProviderError::Incomplete {
+    let reached = checked(runner, "gh", &left, 0).and_then(|o| match o.stdout.trim().parse() {
+        Ok(1u32..) => Ok(()),
+        _ => Err(ProviderError::Incomplete {
             packages: Vec::new(),
-            reason: "GitHub's request limit is used up".into(),
+            reason: "GitHub did not answer, or its request limit is used up".into(),
         }),
-        _ => Ok(()),
     });
     if let Err(err) = reached {
         return with_updates(packages, Err(err));
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn no_answer_from_github_is_not_up_to_date() {
         let list = include_str!("../../tests/fixtures/gh/list.txt");
-        for (out, code) in [("0\n", 0), ("", 1)] {
+        for (out, code) in [("0\n", 0), ("", 1), ("", 0)] {
             let runner = MockRunner::new()
                 .with("gh extension list", list, 0)
                 .with(LEFT, out, code);
