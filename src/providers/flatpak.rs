@@ -131,7 +131,10 @@ impl FlatpakProvider<'_> {
         if out.stdout.contains("in favor of") || out.stdout.contains("Replace?") {
             return None;
         }
-        let looked = out.stdout.contains("Nothing to update") || out.stdout.contains("[Y/n]");
+        // Not any `[Y/n]`: it can ask about a missing runtime before it has a list.
+        let looked = ["Nothing to update", "Proceed with these changes"]
+            .iter()
+            .any(|end| out.stdout.contains(end));
         looked.then(|| parse_removals(&out.stdout, installation))
     }
 
@@ -540,12 +543,18 @@ mod tests {
                 "Looking for updates…\n",
                 1,
             )
-            .with("flatpak update --installation=b", "Nothing to update.\n", 0);
+            .with("flatpak update --installation=b", "Nothing to update.\n", 0)
+            .with(
+                "flatpak update --installation=c",
+                "Required runtime for org.a/x86_64/stable found in remote flathub\nDo you want to install it? [Y/n]: n\n",
+                1,
+            );
         let provider = FlatpakProvider::new(&runner);
         assert_eq!(provider.update_removes("user"), Some(gone("user")));
         assert_eq!(provider.update_removes("system"), Some(Vec::new()));
         assert_eq!(provider.update_removes("a"), None, "it never got to a list");
         assert_eq!(provider.update_removes("b"), Some(Vec::new()));
+        assert_eq!(provider.update_removes("c"), None, "asked too early");
     }
 
     #[test]

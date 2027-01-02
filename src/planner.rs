@@ -1334,6 +1334,9 @@ mod tests {
         s.flatpak_removes = Some(vec![gone("user", "org.a"), gone("user", "org.b")]);
         let both = "also removes 2 unused runtimes: org.a 47, org.b 47 · to keep one: flatpak pin --user org.a//47";
         assert_eq!(note(&s).as_deref(), Some(both));
+        let mut root = plan.steps[0].clone();
+        root.privileged = true;
+        assert!(s.removed_by(&root).is_empty() && s.may_remove_more(&root));
     }
 
     #[test]

@@ -192,11 +192,21 @@ impl ScanResult {
         self.packages.iter().filter(unused).collect()
     }
 
+    /// Flatpak did not say what this update removes. As root it looks in root's home for the apps
+    /// that need a runtime, so the list made as you does not hold.
+    pub fn may_remove_more(&self, step: &super::ActionStep) -> bool {
+        step.kind == super::ActionKind::Update
+            && step.source_id == super::SourceId::flatpak()
+            && (step.privileged || self.flatpak_removes.is_none())
+    }
+
     /// The unused runtimes this Flatpak update takes away, as flatpak listed them.
     pub fn removed_by(&self, step: &super::ActionStep) -> Vec<&super::RuntimeRef> {
         let here = |r: &&super::RuntimeRef| {
             let whole = crate::providers::flatpak::update_command(&r.installation);
-            step.kind == super::ActionKind::Update && step.command.starts_with(&whole)
+            !self.may_remove_more(step)
+                && step.kind == super::ActionKind::Update
+                && step.command.starts_with(&whole)
         };
         self.flatpak_removes.iter().flatten().filter(here).collect()
     }
@@ -218,7 +228,7 @@ impl ScanResult {
         if step.source_id != super::SourceId::flatpak() {
             return None;
         }
-        if self.flatpak_removes.is_none() {
+        if self.may_remove_more(step) {
             return Some("may also remove unused end-of-life runtimes and old drivers, and replace renamed apps".into());
         }
         let goes = self.removed_by(step);
